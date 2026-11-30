@@ -27,6 +27,7 @@ import android.view.*;
 import android.widget.*;
 import java.util.*;
 import org.recompile.freej2me.lite.R;
+import eightbitlab.com.blurview.BlurTarget;
 import org.recompile.freej2me.protocol.NativeScreen;
 
 final class NativeFormContent extends ScrollView {
@@ -37,25 +38,40 @@ final class NativeFormContent extends ScrollView {
     private final Runnable changed;
     private final ItemActions itemAction;
     private final NativeLcdUiView.TextFieldFocusListener textFieldFocusListener;
+    private final BlurTarget popupBlurTarget;
     private boolean updating;
 
     NativeFormContent(Context context, Runnable changed, ItemActions itemAction,
-            NativeLcdUiView.TextFieldFocusListener textFieldFocusListener) {
+            NativeLcdUiView.TextFieldFocusListener textFieldFocusListener,
+            BlurTarget popupBlurTarget) {
         super(context);
         this.changed = changed; this.itemAction = itemAction;
         this.textFieldFocusListener = textFieldFocusListener;
+        this.popupBlurTarget = popupBlurTarget;
         layout = new LinearLayout(context);
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setPadding(NativeUiStyle.dp(context, 12), NativeUiStyle.dp(context, 6),
                 NativeUiStyle.dp(context, 12), NativeUiStyle.dp(context, 6));
         layout.setFocusableInTouchMode(true);
-        layout.setBackgroundColor(NativeUiStyle.GROUPED_BACKGROUND);
+        layout.setBackgroundColor(NativeUiStyle.backgroundColor(
+                NativeUiStyle.GROUPED_BACKGROUND));
         addView(layout);
         surface = new LinearLayout(context);
         surface.setOrientation(LinearLayout.VERTICAL);
-        surface.setBackgroundColor(NativeUiStyle.GROUPED_BACKGROUND);
+        surface.setBackgroundColor(NativeUiStyle.backgroundColor(
+                NativeUiStyle.GROUPED_BACKGROUND));
         layout.addView(surface, new LinearLayout.LayoutParams(-1, -2));
         setFillViewport(true);
+        setBackgroundColor(NativeUiStyle.backgroundColor(
+                NativeUiStyle.GROUPED_BACKGROUND));
+    }
+
+    void setFrostedGlassEnabled(boolean enabled) {
+        int background = NativeUiStyle.backgroundColor(NativeUiStyle.GROUPED_BACKGROUND);
+        setBackgroundColor(background);
+        layout.setBackgroundColor(background);
+        surface.setBackgroundColor(background);
+        for (Binding binding : bindings) binding.refreshGlassStyle();
     }
     void update(List<NativeScreen.Entry> entries, boolean preserveInput) {
         updating = true;
@@ -189,7 +205,8 @@ final class NativeFormContent extends ScrollView {
                 GradientDrawable swatch = new GradientDrawable();
                 swatch.setColor(previewColor);
                 swatch.setCornerRadius(NativeUiStyle.dp(context, 5));
-                swatch.setStroke(NativeUiStyle.dp(context, 1), NativeUiStyle.FIELD_OUTLINE);
+                swatch.setStroke(NativeUiStyle.dp(context, 1),
+                        NativeUiStyle.themedOutlineColor(NativeUiStyle.FIELD_OUTLINE));
                 color.setBackground(swatch);
                 color.setVisibility(VISIBLE);
                 image.setVisibility(GONE);
@@ -472,6 +489,8 @@ final class NativeFormContent extends ScrollView {
                         image.setLayoutParams(imageParams);
                     }
                 }
+                image.setImageAlpha(next.kind == NativeScreen.CUSTOM
+                        && NativeUiStyle.isFrostedGlassEnabled() ? 0xD9 : 0xFF);
                 boolean hasImage = next.image != null && next.image.length > 0
                         && image.getDrawable() != null;
                 imageFrame.setVisibility(hasImage ? VISIBLE : GONE);
@@ -528,6 +547,30 @@ final class NativeFormContent extends ScrollView {
             if (progress != null) {
                 progress.setIndeterminate(next.maximum <= 0);
                 progress.setMax(Math.max(1, next.maximum)); progress.setProgress(next.value);
+            }
+        }
+        void refreshGlassStyle() {
+            boolean buttonItem = isButtonItem(entry);
+            boolean imageButton = isImageButton(entry);
+            boolean containerAction = entry.actionId != 0 && !buttonItem && !imageButton;
+            container.setBackground(containerAction
+                    ? NativeUiStyle.itemPress(getContext()) : null);
+            if (editor != null) editor.setBackground(NativeUiStyle.control(getContext()));
+            if (dateControl != null)
+                dateControl.setBackground(NativeUiStyle.spinnerControl(getContext()));
+            if (buttonItem && body != null)
+                NativeUiStyle.styleFormButton(getContext(), body, entry.actionId != 0);
+            if (imageButtonContent != null)
+                imageButtonContent.setBackground(NativeUiStyle.formButton(
+                        getContext(), entry.actionId != 0));
+            if (choices != null) {
+                if (popup != null) popup.setBackground(
+                        NativeUiStyle.spinnerControl(getContext()));
+                else for (int i = 0; i < choices.getChildCount(); i++)
+                    choices.getChildAt(i).setBackground(NativeUiStyle.choiceRow(getContext()));
+            }
+            if (image != null && entry.kind == NativeScreen.CUSTOM) {
+                image.setImageAlpha(NativeUiStyle.isFrostedGlassEnabled() ? 0xD9 : 0xFF);
             }
         }
         void updateChoices(NativeScreen.Entry next, boolean preserveInput) {
@@ -615,7 +658,10 @@ final class NativeFormContent extends ScrollView {
                     Math.max(0, Math.min(popupSelection, entry.children.size() - 1))
             };
             ListView options = new ListView(getContext());
-            options.setBackground(NativeUiStyle.menuSurface(getContext()));
+            if (NativeUiStyle.isFrostedGlassEnabled() && popupBlurTarget != null)
+                options.setBackgroundColor(Color.TRANSPARENT);
+            else
+                options.setBackground(NativeUiStyle.menuSurface(getContext()));
             options.setClipToOutline(true);
             options.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
             options.setPadding(NativeUiStyle.dp(getContext(), 1),
@@ -661,18 +707,15 @@ final class NativeFormContent extends ScrollView {
                 if (choicePopup != null) choicePopup.dismiss();
             });
 
-            CharSequence[] labels = new CharSequence[entry.children.size()];
-            for (int i = 0; i < labels.length; i++) labels[i] = entry.children.get(i).text;
             android.graphics.Rect visibleFrame = new android.graphics.Rect();
             popup.getWindowVisibleDisplayFrame(visibleFrame);
             int[] anchorLocation = new int[2];
             popup.getLocationOnScreen(anchorLocation);
             int[] anchorWindowLocation = new int[2];
             popup.getLocationInWindow(anchorWindowLocation);
-            int leftInset = Math.max(NativeUiStyle.dp(getContext(), 8),
-                    anchorLocation[0] - visibleFrame.left);
+            int horizontalEdgeInset = NativeUiStyle.dp(getContext(), 8);
             int width = NativeUiStyle.menuWidth(
-                    getContext(), labels, visibleFrame.width(), leftInset);
+                    getContext(), visibleFrame.width(), horizontalEdgeInset);
             int anchorTop = anchorLocation[1];
             int anchorBottom = anchorTop + popup.getHeight();
             int spaceAbove = anchorTop - visibleFrame.top;
@@ -692,10 +735,18 @@ final class NativeFormContent extends ScrollView {
                     : anchorBottom + popupGap;
             int windowScreenLeft = anchorLocation[0] - anchorWindowLocation[0];
             int windowScreenTop = anchorLocation[1] - anchorWindowLocation[1];
-            int popupWindowLeft = visibleFrame.left + leftInset - windowScreenLeft;
+            int popupScreenLeft = Math.max(visibleFrame.left + horizontalEdgeInset,
+                    Math.min(anchorLocation[0],
+                            visibleFrame.right - horizontalEdgeInset - width));
+            int popupWindowLeft = popupScreenLeft - windowScreenLeft;
             int popupWindowTop = popupScreenTop - windowScreenTop;
 
-            PopupWindow window = new PopupWindow(options, width, height, true);
+            NativeGlassPopupSurface glass = NativeUiStyle.isFrostedGlassEnabled()
+                    && popupBlurTarget != null
+                    ? new NativeGlassPopupSurface(getContext(), popupBlurTarget, options,
+                            NativeUiStyle.MENU_RADIUS_DP) : null;
+            PopupWindow window = new PopupWindow(glass == null ? options : glass,
+                    width, height, true);
             choicePopup = window;
             window.setBackgroundDrawable(
                     new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
@@ -707,6 +758,7 @@ final class NativeFormContent extends ScrollView {
             window.setInputMethodMode(PopupWindow.INPUT_METHOD_NOT_NEEDED);
             window.setClippingEnabled(true);
             window.setOnDismissListener(() -> {
+                if (glass != null) glass.stopBlur();
                 if (choicePopup == window) choicePopup = null;
             });
             options.setSelection(focus[0]);

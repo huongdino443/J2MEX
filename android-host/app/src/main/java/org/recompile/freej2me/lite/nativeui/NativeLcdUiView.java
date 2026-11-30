@@ -11,6 +11,7 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
 import java.util.*;
 import org.recompile.freej2me.protocol.NativeScreen;
+import eightbitlab.com.blurview.BlurTarget;
 
 /** Android-only screen controller; no MIDlet classes or Canvas rendering here. */
 public final class NativeLcdUiView extends LinearLayout {
@@ -18,8 +19,10 @@ public final class NativeLcdUiView extends LinearLayout {
     public interface TextFieldFocusListener { void onFocusChanged(boolean focused); }
     private final Events events;
     private final TextFieldFocusListener textFieldFocusListener;
+    private final BlurTarget popupBlurTarget;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final TextView title, ticker;
+    private final View titleDivider;
     private final FrameLayout content;
     private final NativeCommandBar commandBar;
     private final Runnable flush = () -> dispatch(NativeScreen.Event.CHANGE, 0);
@@ -49,11 +52,24 @@ public final class NativeLcdUiView extends LinearLayout {
 
     public NativeLcdUiView(Context context, Events events,
             TextFieldFocusListener textFieldFocusListener) {
+        this(context, events, textFieldFocusListener, false);
+    }
+
+    public NativeLcdUiView(Context context, Events events,
+            TextFieldFocusListener textFieldFocusListener, boolean frostedGlassEnabled) {
+        this(context, events, textFieldFocusListener, frostedGlassEnabled, null);
+    }
+
+    public NativeLcdUiView(Context context, Events events,
+            TextFieldFocusListener textFieldFocusListener, boolean frostedGlassEnabled,
+            BlurTarget popupBlurTarget) {
         super(new ContextThemeWrapper(context, R.style.NativeLcdUiTheme));
         this.events = events;
         this.textFieldFocusListener = textFieldFocusListener;
+        this.popupBlurTarget = popupBlurTarget;
+        NativeUiStyle.setFrostedGlassEnabled(frostedGlassEnabled);
         setOrientation(VERTICAL);
-        setBackgroundColor(NativeUiStyle.GROUPED_BACKGROUND);
+        setBackgroundColor(NativeUiStyle.backgroundColor(NativeUiStyle.GROUPED_BACKGROUND));
         title = new TextView(getContext());
         title.setLineSpacing(NativeUiStyle.dp(getContext(),
                 NativeUiStyle.TEXT_LINE_SPACING_DP), 1.0f);
@@ -65,7 +81,7 @@ public final class NativeLcdUiView extends LinearLayout {
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         title.setTextColor(NativeUiStyle.primaryText(getContext()));
         title.setPadding(dp(12), 0, dp(12), 0);
-        title.setBackgroundColor(NativeUiStyle.GROUPED_BACKGROUND);
+        title.setBackgroundColor(NativeUiStyle.backgroundColor(NativeUiStyle.GROUPED_BACKGROUND));
         addView(title, new LayoutParams(-1, dp(NativeUiStyle.TITLE_BAR_HEIGHT_DP)));
         ticker = new TextView(getContext());
         ticker.setLineSpacing(NativeUiStyle.dp(getContext(),
@@ -74,22 +90,46 @@ public final class NativeLcdUiView extends LinearLayout {
         ticker.setIncludeFontPadding(false);
         ticker.setTextColor(NativeUiStyle.secondaryText(getContext()));
         ticker.setPadding(dp(12), dp(2), dp(12), dp(4));
-        ticker.setBackgroundColor(NativeUiStyle.GROUPED_BACKGROUND);
+        ticker.setBackgroundColor(NativeUiStyle.backgroundColor(NativeUiStyle.GROUPED_BACKGROUND));
         addView(ticker);
-        View titleDivider = new View(getContext());
-        titleDivider.setBackgroundColor(NativeUiStyle.DIVIDER);
+        titleDivider = new View(getContext());
+        titleDivider.setBackgroundColor(NativeUiStyle.dividerColor());
         LayoutParams titleDividerParams = new LayoutParams(-1, dp(1));
         titleDividerParams.leftMargin = dp(NativeUiStyle.TITLE_DIVIDER_INSET_DP);
         titleDividerParams.rightMargin = dp(NativeUiStyle.TITLE_DIVIDER_INSET_DP);
         addView(titleDivider, titleDividerParams);
         content = new FrameLayout(getContext());
-        content.setBackgroundColor(NativeUiStyle.GROUPED_BACKGROUND);
+        content.setBackgroundColor(NativeUiStyle.backgroundColor(NativeUiStyle.GROUPED_BACKGROUND));
         addView(content, new LayoutParams(-1, 0, 1));
         commandBar = new NativeCommandBar(getContext(),
-                id -> dispatch(NativeScreen.Event.COMMAND, id));
+                id -> dispatch(NativeScreen.Event.COMMAND, id), 16,
+                NativeUiStyle.COMMAND_DIVIDER_INSET_DP, popupBlurTarget);
         addView(commandBar, new LayoutParams(-1, -2));
     }
     private int dp(int value) { return NativeChoiceAdapter.dp(getContext(), value); }
+
+    public void setFrostedGlassEnabled(boolean enabled) {
+        NativeUiStyle.setFrostedGlassEnabled(enabled);
+        int background = NativeUiStyle.backgroundColor(NativeUiStyle.GROUPED_BACKGROUND);
+        setBackgroundColor(background);
+        title.setBackgroundColor(background);
+        ticker.setBackgroundColor(background);
+        titleDivider.setBackgroundColor(NativeUiStyle.dividerColor());
+        content.setBackgroundColor(background);
+        if (list != null) {
+            list.setBackgroundColor(background);
+            list.setSelector(NativeUiStyle.commandMenuRow(getContext()));
+            if (adapter != null) adapter.notifyDataSetChanged();
+        }
+        if (form != null) form.setFrostedGlassEnabled(enabled);
+        if (alert != null) alert.setFrostedGlassEnabled(enabled);
+        commandBar.setFrostedGlassEnabled(enabled);
+        invalidate();
+    }
+
+    public void refreshCommandMenuForCurrentViewport() {
+        commandBar.refreshForCurrentViewport();
+    }
     private void finishLongPress(int rowId) {
         contextMenuOpen = false;
         if (adapter != null) {
@@ -138,7 +178,8 @@ public final class NativeLcdUiView extends LinearLayout {
         if (screen.kind == NativeScreen.LIST) {
             if (list == null) {
                 list = new ListView(getContext());
-                list.setBackgroundColor(NativeUiStyle.GROUPED_BACKGROUND);
+                list.setBackgroundColor(NativeUiStyle.backgroundColor(
+                        NativeUiStyle.GROUPED_BACKGROUND));
                 list.setPadding(dp(12), dp(8), dp(12), dp(8));
                 list.setClipToPadding(false);
                 list.setDivider(new ColorDrawable(Color.TRANSPARENT));
@@ -212,7 +253,8 @@ public final class NativeLcdUiView extends LinearLayout {
         } else {
             if (form == null) {
                 form = new NativeFormContent(getContext(), this::changed,
-                        id -> dispatch(NativeScreen.Event.ITEM, id), textFieldFocusListener);
+                        id -> dispatch(NativeScreen.Event.ITEM, id),
+                        textFieldFocusListener, popupBlurTarget);
                 content.addView(form, new FrameLayout.LayoutParams(-1, -1));
             }
             form.update(screen.items, preserve);

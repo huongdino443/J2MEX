@@ -192,6 +192,10 @@ public class BackgroundGameService extends Service {
     }
 
     @Override public void onTaskRemoved(Intent rootIntent) {
+        if (BuildConfig.DIAGNOSTIC_BUILD) {
+            J2MEXApplication.record("[task-route] BackgroundGameService.onTaskRemoved"
+                    + " session=" + sessionId + " slot=" + sessionSlot);
+        }
         if (sessionId != null) {
             RuntimeSessionStore.remove(this, sessionId);
         }
@@ -218,26 +222,23 @@ public class BackgroundGameService extends Service {
     private Notification createNotification() {
         Intent returnIntent;
         if (sessionId != null) {
-            RuntimeSessionStore.Session session = RuntimeSessionStore.find(this, sessionId);
-            Class<? extends RuntimeActivity> activityClass =
-                    RuntimeSessionStore.activityClassForSession(session);
-            if (activityClass != null && session.slot == sessionSlot) {
-                returnIntent = new Intent(this, activityClass);
-                returnIntent.putExtra("jar", session.jarPath);
-                returnIntent.putExtra("title", session.title);
-                returnIntent.putExtra(RuntimeSessionStore.EXTRA_SESSION_ID, session.id);
-                returnIntent.putExtra(RuntimeSessionStore.EXTRA_SESSION_SLOT, session.slot);
-                returnIntent.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-                        | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-            } else {
-                returnIntent = new Intent(this, MainActivity.class);
-                returnIntent.putExtra(RuntimeSessionStore.EXTRA_RETURN_TO_SESSION, sessionId);
-                returnIntent.putExtra(RuntimeSessionStore.EXTRA_SESSION_SLOT, sessionSlot);
-                returnIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP
-                        | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
-            }
+            returnIntent = new Intent(this, MainActivity.class);
+            returnIntent.putExtra(RuntimeSessionStore.EXTRA_RETURN_TO_SESSION, sessionId);
+            returnIntent.putExtra(RuntimeSessionStore.EXTRA_SESSION_SLOT, sessionSlot);
+            returnIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
         } else {
             returnIntent = sessionManagerIntent(this);
+        }
+        if (BuildConfig.DIAGNOSTIC_BUILD) {
+            android.util.Log.i("J2MEX", "[notification-route] session=" + sessionId
+                    + " slot=" + sessionSlot
+                    + " activity=" + returnIntent.getComponent()
+                    + " flags=0x" + Integer.toHexString(returnIntent.getFlags()));
+            J2MEXApplication.record("[notification-route] session=" + sessionId
+                    + " slot=" + sessionSlot
+                    + " activity=" + returnIntent.getComponent()
+                    + " flags=0x" + Integer.toHexString(returnIntent.getFlags()));
         }
         int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= 23) pendingFlags |= PendingIntent.FLAG_IMMUTABLE;

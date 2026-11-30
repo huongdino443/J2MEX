@@ -21,7 +21,8 @@
     <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE"/>
     <uses-feature android:name="android.hardware.bluetooth" android:required="false"/>
     <uses-feature android:glEsVersion="0x00020000" android:required="false"/>
-    <application android:label="J2MEX" android:icon="@mipmap/ic_launcher"
+    <application android:name=".J2MEXApplication" android:label="J2MEX"
+        android:icon="@mipmap/ic_launcher"
         android:theme="@style/J2MEXTheme"
         android:allowNativeHeapPointerTagging="false"
         android:allowBackup="false" android:extractNativeLibs="true"

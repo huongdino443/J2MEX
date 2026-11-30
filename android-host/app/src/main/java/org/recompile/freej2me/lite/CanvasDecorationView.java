@@ -8,13 +8,17 @@ import android.graphics.Path;
 import android.graphics.RectF;
 import android.view.View;
 
-/** Draws optional rounded canvas corners and an outline without touching game pixels. */
+/** Masks the letterbox area with the selected wallpaper and draws the optional outline. */
 final class CanvasDecorationView extends View {
-    private static final int BACKGROUND = Color.rgb(14, 24, 38);
+    private static final int FALLBACK_BACKGROUND = Color.rgb(14, 24, 38);
+
     private final Paint maskPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint wallpaperPaint =
+            new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF destination = new RectF();
     private final Path outsidePath = new Path();
+    private LauncherWallpaperView wallpaperBackdrop;
     private volatile int sourceWidth;
     private volatile int sourceHeight;
     private volatile int scalePercent = 100;
@@ -23,7 +27,8 @@ final class CanvasDecorationView extends View {
 
     CanvasDecorationView(Context context) {
         super(context);
-        maskPaint.setColor(BACKGROUND);
+        maskPaint.setColor(FALLBACK_BACKGROUND);
+        wallpaperPaint.setAlpha(255);
         borderPaint.setColor(Color.BLACK);
         borderPaint.setStyle(Paint.Style.STROKE);
         borderPaint.setStrokeWidth(dp(2));
@@ -45,9 +50,15 @@ final class CanvasDecorationView extends View {
         invalidate();
     }
 
+    void setWallpaperBackdrop(LauncherWallpaperView backdrop) {
+        wallpaperBackdrop = backdrop;
+        setVisibility(enabled || backdrop != null ? View.VISIBLE : View.GONE);
+        invalidate();
+    }
+
     void setOutlineEnabled(boolean value) {
         enabled = value;
-        setVisibility(value ? View.VISIBLE : View.GONE);
+        setVisibility(value || wallpaperBackdrop != null ? View.VISIBLE : View.GONE);
         invalidate();
     }
 
@@ -57,8 +68,7 @@ final class CanvasDecorationView extends View {
         int height = sourceHeight;
         int viewportWidth = getWidth();
         int viewportHeight = getHeight();
-        if (!enabled || width <= 0 || height <= 0
-                || viewportWidth <= 0 || viewportHeight <= 0) return;
+        if (width <= 0 || height <= 0 || viewportWidth <= 0 || viewportHeight <= 0) return;
 
         float scale = Math.min(viewportWidth / (float) width,
                 viewportHeight / (float) height) * scalePercent / 100f;
@@ -69,19 +79,38 @@ final class CanvasDecorationView extends View {
         destination.set((viewportWidth - canvasWidth) / 2f, top,
                 (viewportWidth + canvasWidth) / 2f, top + canvasHeight);
 
-        float radius = Math.min(dp(10), Math.min(destination.width(),
-                destination.height()) / 2f);
+        float radius = enabled
+                ? Math.min(dp(10), Math.min(destination.width(),
+                        destination.height()) / 2f)
+                : 0f;
+        LauncherWallpaperView backdrop = wallpaperBackdrop;
         outsidePath.reset();
         outsidePath.setFillType(Path.FillType.EVEN_ODD);
         outsidePath.addRect(0, 0, viewportWidth, viewportHeight, Path.Direction.CW);
-        outsidePath.addRoundRect(destination, radius, radius, Path.Direction.CW);
-        canvas.drawPath(outsidePath, maskPaint);
+        if (enabled) {
+            outsidePath.addRoundRect(destination, radius, radius, Path.Direction.CW);
+        } else {
+            outsidePath.addRect(destination, Path.Direction.CW);
+        }
+        if (backdrop != null && backdrop.hasLoadedWallpaper()) {
+            int[] location = new int[2];
+            getLocationOnScreen(location);
+            canvas.save();
+            canvas.clipPath(outsidePath);
+            backdrop.drawWallpaper(
+                    canvas, location[0], location[1], wallpaperPaint.getAlpha());
+            canvas.restore();
+        } else {
+            canvas.drawPath(outsidePath, maskPaint);
+        }
 
-        float inset = borderPaint.getStrokeWidth() / 2f;
-        RectF border = new RectF(destination);
-        border.inset(inset, inset);
-        canvas.drawRoundRect(border, Math.max(0, radius - inset),
-                Math.max(0, radius - inset), borderPaint);
+        if (enabled) {
+            float inset = borderPaint.getStrokeWidth() / 2f;
+            RectF border = new RectF(destination);
+            border.inset(inset, inset);
+            float borderRadius = Math.max(0f, radius - inset);
+            canvas.drawRoundRect(border, borderRadius, borderRadius, borderPaint);
+        }
     }
 
     private float dp(float value) {

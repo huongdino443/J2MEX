@@ -65,7 +65,7 @@ final class FrameView extends View implements FramePresentation {
             drawSamples++;
         }
         lastDrawNanos = drawStarted;
-        super.onDraw(canvas); canvas.drawColor(Color.rgb(14, 24, 38));
+        super.onDraw(canvas);
         if (bitmap == null) return;
         updateDestination(bitmap.getWidth(), bitmap.getHeight());
         long drawCostStarted = System.nanoTime();

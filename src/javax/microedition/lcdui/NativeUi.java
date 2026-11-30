@@ -304,8 +304,10 @@ public final class NativeUi {
                 Form form = (Form)target;
                 for (int i = 0; i < form.size(); i++) {
                     Item item = form.get(i);
-                    if (hasId(item, event.target) && item.getDefaultCommand() != null && item.getItemCommandListener() != null) {
-                        item.getItemCommandListener().commandAction(item.getDefaultCommand(), item);
+                    if (hasId(item, event.target) && item.getDefaultCommand() != null
+                            && item.getItemCommandListener() != null) {
+                        item.getItemCommandListener().commandAction(
+                                item.getDefaultCommand(), item);
                         break;
                     }
                 }

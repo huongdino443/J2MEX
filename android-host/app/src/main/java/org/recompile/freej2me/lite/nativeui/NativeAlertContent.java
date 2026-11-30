@@ -19,7 +19,8 @@ final class NativeAlertContent extends FrameLayout {
 
     NativeAlertContent(Context context) {
         super(context);
-        setBackgroundColor(NativeUiStyle.GROUPED_BACKGROUND);
+        setBackgroundColor(NativeUiStyle.backgroundColor(
+                NativeUiStyle.GROUPED_BACKGROUND));
 
         maxItemsHeight = Math.min(dp(520),
                 context.getResources().getDisplayMetrics().heightPixels * 75 / 100);
@@ -95,6 +96,11 @@ final class NativeAlertContent extends FrameLayout {
                 items.addView(message, messageParams);
             }
         }
+    }
+
+    void setFrostedGlassEnabled(boolean enabled) {
+        setBackgroundColor(NativeUiStyle.backgroundColor(
+                NativeUiStyle.GROUPED_BACKGROUND));
     }
 
     private int dp(int value) {

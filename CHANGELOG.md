@@ -1,5 +1,26 @@
 # J2MEX Changelog
 
+## J2MEX 0.1.7
+
+#### Game data and library
+
+- Add a data-sync option to copy saves from an existing compatible game into a new installation without changing the source game.
+- Keep data sync unavailable after the new game has created real save data, and improve game-library responsiveness after launch and rotation.
+
+#### Game sessions and compatibility
+
+- Fix returning to a running game from its foreground notification on Android 10 after returning to the J2MEX launcher.
+- Fix launcher rotation crashes on Android 10.
+- Add compatibility for the Vodafone V10 3D graphics API and improve selected-game feedback in Micro3D titles.
+
+#### Interface
+
+- Size supported popups and native LCDUI dropdowns using the shortest screen edge.
+- Improve frosted-glass backgrounds, game lists, and dialog layouts, including keyboard and landscape behavior.
+- Improve memory editing and emulation-speed controls, including immediate keyboard access for batch edits.
+
+**Install this update over 0.1.6 without uninstalling; existing app and game data will be retained.**
+
 ## J2MEX 0.1.6
 
 #### Multiple game sessions

@@ -670,7 +670,7 @@ return output.toByteArray();
 
 		if(
 			name.startsWith("java.") || name.startsWith("javax.") || name.startsWith("com.nokia") ||
-			name.startsWith("com.mascotcapsule") || name.startsWith("com.samsung") || name.startsWith("sun.") ||
+name.startsWith("com.mascotcapsule") || name.startsWith("com.vodafone") || name.startsWith("com.samsung") || name.startsWith("sun.") ||
 			name.startsWith("com.siemens") || name.startsWith("org.recompile")
 			)
 		{

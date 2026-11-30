@@ -2,6 +2,7 @@ package org.recompile.freej2me.lite.nativeui;
 
 import org.recompile.freej2me.lite.AppLocalization;
 import org.recompile.freej2me.lite.R;
+import eightbitlab.com.blurview.BlurTarget;
 
 import android.content.Context;
 import android.text.InputFilter;
@@ -26,11 +27,19 @@ public final class NativeTextInputView extends LinearLayout {
     }
 
     private final EditText editor;
+    private final NativeCommandBar commandBar;
     private final Listener listener;
     private final int defaultCommand;
 
     public NativeTextInputView(Context context, String title, String value, int maxSize, int constraints,
             String[] commands, int[] commandTypes, int defaultCommand, Listener listener) {
+        this(context, title, value, maxSize, constraints, commands, commandTypes,
+                defaultCommand, listener, null);
+    }
+
+    public NativeTextInputView(Context context, String title, String value, int maxSize, int constraints,
+            String[] commands, int[] commandTypes, int defaultCommand, Listener listener,
+            BlurTarget popupBlurTarget) {
         super(new ContextThemeWrapper(context, R.style.NativeLcdUiTheme));
         Context uiContext = getContext();
         this.listener = listener;
@@ -38,9 +47,11 @@ public final class NativeTextInputView extends LinearLayout {
         setOrientation(VERTICAL);
         setFocusableInTouchMode(true);
         setPadding(dp(16), 0, dp(16), dp(6));
-        setBackgroundColor(NativeUiStyle.GROUPED_BACKGROUND);
+        setBackgroundColor(NativeUiStyle.backgroundColor(
+                NativeUiStyle.GROUPED_BACKGROUND));
 
-        TextView heading = text(title == null || title.trim().isEmpty() ? "Nhập văn bản" : title, 22);
+        TextView heading = text(title == null || title.trim().isEmpty()
+                ? "Nhập văn bản" : title, 22);
         heading.setTextSize(21);
         heading.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
         heading.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
@@ -111,8 +122,9 @@ public final class NativeTextInputView extends LinearLayout {
         if (defaultCommand < 0) {
             actions.add(0, new NativeCommandBar.Action(-1, 4, Integer.MIN_VALUE, "Xong"));
         }
-        NativeCommandBar commandBar = new NativeCommandBar(uiContext,
-                index -> listener.submit(editor.getText().toString(), index), 0, 0);
+        commandBar = new NativeCommandBar(uiContext,
+                index -> listener.submit(editor.getText().toString(), index),
+                0, 0, popupBlurTarget);
         commandBar.setActions(actions);
         addView(commandBar, new LayoutParams(-1, -2));
 
@@ -121,6 +133,14 @@ public final class NativeTextInputView extends LinearLayout {
             InputMethodManager manager = (InputMethodManager)context.getSystemService(Context.INPUT_METHOD_SERVICE);
             if (manager != null) manager.showSoftInput(editor, InputMethodManager.SHOW_IMPLICIT);
         });
+    }
+
+    public void setFrostedGlassEnabled(boolean enabled) {
+        NativeUiStyle.setFrostedGlassEnabled(enabled);
+        setBackgroundColor(NativeUiStyle.backgroundColor(
+                NativeUiStyle.GROUPED_BACKGROUND));
+        editor.setBackground(NativeUiStyle.control(getContext()));
+        commandBar.setFrostedGlassEnabled(enabled);
     }
 
     private void clampScrollToExpandedViewport() {

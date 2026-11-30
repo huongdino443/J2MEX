@@ -26,17 +26,26 @@ final class GameLibrary {
         final String sourceName;
         final Bitmap icon;
         final String previousJarPath;
+        final String vendor;
+        final String version;
 
         Game(File jar, String title, String sourceName, Bitmap icon) {
-            this(jar, title, sourceName, icon, null);
+            this(jar, title, sourceName, icon, null, null, null);
         }
 
         Game(File jar, String title, String sourceName, Bitmap icon, String previousJarPath) {
+            this(jar, title, sourceName, icon, previousJarPath, null, null);
+        }
+
+        Game(File jar, String title, String sourceName, Bitmap icon, String previousJarPath,
+                String vendor, String version) {
             this.jar = jar;
             this.title = title;
             this.sourceName = sourceName;
             this.icon = icon;
             this.previousJarPath = previousJarPath;
+            this.vendor = vendor == null ? "" : vendor.trim();
+            this.version = version == null ? "" : version.trim();
         }
     }
 
@@ -121,7 +130,8 @@ final class GameLibrary {
             if (renamedDirectory != directory) {
                 String previousJarPath = jar.getAbsolutePath();
                 jar = new File(renamedDirectory, "game.jar");
-                game = new Game(jar, game.title, game.sourceName, game.icon, previousJarPath);
+                game = new Game(jar, game.title, game.sourceName, game.icon, previousJarPath,
+                        game.vendor, game.version);
             }
             games.add(game);
         }
@@ -192,7 +202,8 @@ final class GameLibrary {
             String iconPath = attributes == null ? null : attributes.getValue("MIDlet-Icon");
             if (iconPath == null || iconPath.trim().isEmpty()) iconPath = descriptorIcon(descriptor);
             Bitmap icon = readIcon(jar, iconPath);
-            return new Game(jarFile, title, sourceName, icon);
+            return new Game(jarFile, title, sourceName, icon, null,
+                    value(attributes, "MIDlet-Vendor"), value(attributes, "MIDlet-Version"));
         }
     }
 

@@ -4,9 +4,11 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.view.View;
 
@@ -21,12 +23,15 @@ final class GameIconView extends View {
     private String title = "MIDlet";
     private boolean fullBleedSquare;
     private boolean sessionIconStyle;
+    private boolean glassAppearance;
     private float cornerRadiusDp = 14f;
     private int artworkSurface = SURFACE;
+    private final Paint glassEdgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     GameIconView(Context context) {
         super(context);
-        setLayerType(View.LAYER_TYPE_SOFTWARE, null);
+        glassEdgePaint.setStyle(Paint.Style.STROKE);
+        glassEdgePaint.setStrokeWidth(dp(1.1f));
     }
 
     void setArtwork(Bitmap artwork, String gameTitle) {
@@ -49,6 +54,12 @@ final class GameIconView extends View {
         invalidate();
     }
 
+    void setGlassAppearance(boolean enabled) {
+        if (glassAppearance == enabled) return;
+        glassAppearance = enabled;
+        invalidate();
+    }
+
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
         float inset = dp(1);
@@ -63,7 +74,9 @@ final class GameIconView extends View {
 
         paint.setColor(artworkSurface);
         paint.setStyle(Paint.Style.FILL);
+        paint.setAlpha(glassAppearance ? 112 : 255);
         canvas.drawRect(bounds, paint);
+        paint.setAlpha(255);
         if (bitmap != null && !bitmap.isRecycled()) {
             float scale;
             if (sessionIconStyle) {
@@ -92,9 +105,17 @@ final class GameIconView extends View {
         canvas.restore();
 
         paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(dp(1));
-        paint.setColor(0x55B9C3FF);
-        canvas.drawRoundRect(bounds, radius, radius, paint);
+        if (glassAppearance) {
+            glassEdgePaint.setShader(new LinearGradient(0f, bounds.top, 0f, bounds.bottom,
+                    new int[]{0x75F5F8FF, 0x38E8F0FC, 0x20E8F0FC, 0x50A9B6CA},
+                    new float[]{0f, 0.28f, 0.72f, 1f}, Shader.TileMode.CLAMP));
+            canvas.drawRoundRect(bounds, radius, radius, glassEdgePaint);
+            glassEdgePaint.setShader(null);
+        } else {
+            paint.setStrokeWidth(dp(1));
+            paint.setColor(0x55B9C3FF);
+            canvas.drawRoundRect(bounds, radius, radius, paint);
+        }
     }
 
     private boolean hasOpaqueSquareEdges(Bitmap image) {

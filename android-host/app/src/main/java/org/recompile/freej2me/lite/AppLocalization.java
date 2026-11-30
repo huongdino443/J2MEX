@@ -104,6 +104,9 @@ public final class AppLocalization {
         add("Mới thêm trước", "Recently added");
         add("Tên A–Z", "Name A–Z");
         add("Tên Z–A", "Name Z–A");
+        add("Hiển thị dạng danh sách", "Show list view");
+        add("Hiển thị dạng lưới", "Show grid view");
+        add("Không rõ nhà cung cấp", "Unknown vendor");
         add("Tìm ứng dụng", "Search games");
         add("Không tìm thấy ứng dụng", "No games found");
         add("Thư viện đang trống", "Your library is empty");
@@ -118,6 +121,28 @@ public final class AppLocalization {
         add("Chọn tệp", "Choose files");
         add("Chọn thư mục", "Choose folder");
         add("Chọn MIDlet", "Choose MIDlet");
+        add("Đồng bộ dữ liệu", "Sync data");
+        add("Tìm game nguồn...", "Search source games...");
+        add("Không tìm thấy game nguồn phù hợp.", "No matching source games found.");
+        add("Chưa có game nào có dữ liệu để đồng bộ.",
+                "No games with saved data are available to sync.");
+        add("Dữ liệu cần kiểm tra", "Data needs review");
+        add("Tệp", "Files");
+        add("Sao chép dữ liệu?", "Copy saved data?");
+        add("Đã đồng bộ dữ liệu game.", "Game data synced.");
+        add("Game này đã có dữ liệu lưu.", "This game already has saved data.");
+        add("Game nguồn chưa có dữ liệu để đồng bộ.",
+                "The source game has no saved data to sync.");
+        add("Game đích đã có dữ liệu lưu.", "The destination game already has saved data.");
+        add("Game đang chạy không thể nhận dữ liệu đồng bộ.",
+                "A running game cannot receive synced data.");
+        add("Game đang chạy không thể làm nguồn đồng bộ.",
+                "A running game cannot be used as a sync source.");
+        add("Không thể đồng bộ dữ liệu game.", "Couldn't sync game data.");
+        add("Game nguồn", "Source game");
+        add("Game đích", "Destination game");
+        add("Dữ liệu cũ sẽ được giữ nguyên. Tương thích dữ liệu không được đảm bảo.",
+                "The source data will remain unchanged. Save compatibility is not guaranteed.");
         add("Mở thư mục", "Open folder");
         add("Đường dẫn hiện tại, chạm để lên thư mục cha",
                 "Current path. Tap to go to the parent folder.");
@@ -293,6 +318,7 @@ public final class AppLocalization {
         add("Hiển thị tốc độ khung hình.", "Show the frame rate.");
         add("Ghi log để gỡ lỗi", "Diagnostic logging");
         add("Cài đặt", "Settings");
+        add("Cài đặt nhanh", "Quick settings");
         add("Menu nhanh", "Quick menu");
         add("Chụp màn hình", "Screenshot");
         add("Đã lưu ảnh vào thư mục Pictures/J2MEX.",
@@ -318,6 +344,24 @@ public final class AppLocalization {
         add("Dữ liệu game", "Game data");
         add("Thông tin", "Information");
         add("Phiên bản, nền tảng và thông tin dự án.", "Version, platform, and project details.");
+        add("Kính mờ", "Frosted Glass");
+        add("Hiệu ứng Frosted Glass được áp dụng cho các thành phần trong giao diện",
+                "Frosted Glass effects are applied to interface elements.");
+        add("Đổi hình nền", "Change wallpaper");
+        add("Chọn một hình nền có sẵn trong thư viện điện thoại",
+                "Choose an existing wallpaper from your phone's library.");
+        add("Làm mờ hình nền", "Blur wallpaper");
+        add("Thêm hiệu ứng blur cho hình nền", "Add a blur effect to the wallpaper.");
+        add("Chọn ảnh", "Choose photo");
+        add("Khôi phục mặc định", "Restore default");
+        add("Loại bỏ nền hiện tại, quay về nền gốc của J2MEX",
+                "Remove the current background and return to J2MEX's original background.");
+        add("Khôi phục", "Restore");
+        add("Đã khôi phục nền mặc định.", "Default background restored.");
+        add("Yêu cầu Android 5.0 trở lên.", "Android 5.0 or later is required.");
+        add("Đã áp dụng hình nền.", "Wallpaper applied.");
+        add("Không thể mở bộ chọn ảnh.", "Couldn't open the photo picker.");
+        add("Không thể tải hình nền đã chọn.", "Couldn't load the selected wallpaper.");
         add("Cập nhật", "Updates");
         add("Kiểm tra phiên bản mới và tải bản phát hành từ GitHub.",
                 "Check for a newer version and download the GitHub release.");
@@ -421,8 +465,8 @@ public final class AppLocalization {
         add("Thiết lập lại", "Reset");
         add("Trình sửa bộ nhớ", "Memory editor");
         add("Tiếp tục", "Continue");
-        add("Chỉ dùng với game offline. Trình sửa chỉ tìm và thay đổi giá trị số trong bộ nhớ Java của game đang chạy. Thiết bị phải ngắt Wi-Fi và dữ liệu di động trước khi mở. Sau khi mở, kết nối đến máy chủ bên ngoài sẽ bị chặn đến khi khởi động lại game; kết nối local hoặc mạng nội bộ vẫn được phép.",
-                "For offline games only. This editor searches and changes numeric values in the running game's Java heap. Turn off Wi-Fi and mobile data before opening it. External server connections stay blocked until the game restarts; local and private-network connections remain available.");
+        add("Chỉ dành cho game offline. Khi xác nhận, kết nối Internet bên ngoài của game bị chặn đến khi khởi động lại; Wi-Fi/dữ liệu di động và các ứng dụng khác vẫn hoạt động, kết nối local/LAN vẫn được phép. Có xác nhận không?",
+                "For offline games only. Confirming blocks this game's external Internet access until restart; your device's Wi-Fi/mobile data and other apps remain online, while local/LAN connections are allowed. Do you confirm?");
         add("Tìm giá trị số trong heap Java của MIDlet đang chạy. Kết quả bị giới hạn để tránh làm chậm game.",
                 "Search numeric values in the running MIDlet's Java heap. Results are bounded to limit impact on gameplay.");
         add("Tìm kiếm", "Search");
@@ -463,8 +507,8 @@ public final class AppLocalization {
         add("Giá trị này không còn khả dụng.", "This result is no longer available.");
         add("Không thể thay đổi giá trị này.", "This value could not be changed.");
         add("Trình sửa bộ nhớ phải được mở trước.", "Open the memory editor first.");
-        add("Thiết bị đang kết nối mạng. Hãy tắt Wi-Fi và dữ liệu di động rồi thử lại.",
-                "The device is connected to a network. Turn off Wi-Fi and mobile data, then try again.");
+        add("Hãy xác nhận điều kiện sử dụng trình sửa bộ nhớ.",
+                "Confirm the memory-editor use notice first.");
         add("Game đang bắt đầu kết nối mạng bên ngoài. Hãy thử lại sau.",
                 "The game is starting an external network connection. Try again after it finishes.");
         add("Không xác định thao tác trình sửa bộ nhớ.", "Unknown memory-editor action.");

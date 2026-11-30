@@ -18,6 +18,7 @@ import android.util.TypedValue;
 import android.widget.Button;
 import android.widget.TextView;
 import android.widget.ProgressBar;
+import org.recompile.freej2me.lite.GlassEdgeDrawable;
 
 /** Shared visual tokens for Android's native LCDUI presentation. */
 final class NativeUiStyle {
@@ -42,16 +43,53 @@ final class NativeUiStyle {
     static final int MENU_RADIUS_DP = 14;
     static final int COMMAND_BUTTON_HEIGHT_DP = 48;
     static final int COMMAND_MENU_ROW_HEIGHT_DP = 52;
-    static final int COMMAND_BUTTON_RADIUS_DP = COMMAND_BUTTON_HEIGHT_DP / 2;
+    static final int COMMAND_BUTTON_RADIUS_DP = 24;
+    static final int COMMAND_MENU_SCREEN_EDGE_INSET_DP = 12;
     static final int TEXT_LINE_SPACING_DP = 3;
     static final int COMMAND_MENU_BUTTON_GAP_DP = 24;
+    private static final int FOCUS_ACCENT = 0xFF8797EF;
+    // Match the launcher's low-opacity active row tint in frosted mode.
+    private static final int GLASS_ACTIVE_OVERLAY = 0x33808080;
+    // Level 2 uses the same blur radius as level 1 with this lighter tint.
+    private static final int GLASS_LEVEL_2_OVERLAY = 0x33FFFFFF;
+    private static final int GLASS_CONTROL_OUTLINE = 0x80DCE1EB;
+    private static final int GLASS_DIVIDER = 0x33FFFFFF;
     static final int ON_ACCENT_CONTAINER = 0xFFE5E1E9;
     private static final int PRIMARY_TEXT = 0xFFE8EFF7;
-    private static final int SECONDARY_TEXT = 0xFF9DAABB;
+    private static final int SECONDARY_TEXT = 0x80FFFFFF;
+    private static final int SECONDARY_CONTROL = 0xFF9DAABB;
     private static final int CHOICE_PRIMARY_TEXT = 0xFFE5E1E9;
     private static final int MENU_PRIMARY_TEXT = 0xFFE8EFF7;
+    private static boolean frostedGlassEnabled;
 
     private NativeUiStyle() { }
+
+    static void setFrostedGlassEnabled(boolean enabled) {
+        frostedGlassEnabled = enabled;
+    }
+
+    static boolean isFrostedGlassEnabled() {
+        return frostedGlassEnabled;
+    }
+
+    static int dividerColor() {
+        return frostedGlassEnabled ? GLASS_DIVIDER : DIVIDER;
+    }
+
+    static Drawable glassEdge(Context context, int radiusDp) {
+        float strokeWidth = Math.max(0.5f,
+                context.getResources().getDisplayMetrics().density);
+        return new GlassEdgeDrawable(dp(context, radiusDp), strokeWidth);
+    }
+
+    static int themedOutlineColor(int fallback) {
+        return outline(fallback);
+    }
+
+    static int backgroundColor(int color) {
+        return frostedGlassEnabled && color == GROUPED_BACKGROUND
+                ? Color.TRANSPARENT : color;
+    }
 
     static int dp(Context context, int value) {
         return Math.round(value * context.getResources().getDisplayMetrics().density);
@@ -78,34 +116,37 @@ final class NativeUiStyle {
     }
 
     static Drawable card(Context context, int radiusDp) {
-        return shape(context, SURFACE, BUTTON_OUTLINE, radiusDp);
+        return shape(context, SURFACE, outline(BUTTON_OUTLINE), radiusDp);
     }
 
     static Drawable menuSurface(Context context) {
-        return shape(context, MENU_SURFACE, MENU_OUTLINE, MENU_RADIUS_DP);
+        return shape(context, MENU_SURFACE, outline(MENU_OUTLINE), MENU_RADIUS_DP);
     }
 
     static Drawable dropdownSurface(Context context) {
         return menuSurface(context);
     }
 
-    static int menuWidth(Context context, CharSequence[] labels,
-            int availableWidth, int leftInset) {
-        Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
-        text.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 16,
-                context.getResources().getDisplayMetrics()));
-        text.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
-        float widest = 0;
-        if (labels != null) for (CharSequence label : labels) {
-            if (label != null) widest = Math.max(widest, text.measureText(label.toString()));
-        }
+    static int menuWidth(Context context, int availableWidth, int leftInset) {
+        return commandMenuWidth(context, availableWidth, leftInset);
+    }
+
+    static int commandMenuWidth(Context context, int availableWidth, int leftInset) {
+        android.util.DisplayMetrics metrics = context.getResources().getDisplayMetrics();
+        int shortSide = Math.min(metrics.widthPixels, metrics.heightPixels);
         int viewport = availableWidth > 0
-                ? availableWidth : context.getResources().getDisplayMetrics().widthPixels;
+                ? Math.min(availableWidth, shortSide) : shortSide;
         int inset = Math.max(0, leftInset);
-        int minimum = Math.round(viewport * 0.6f);
-        int maximum = Math.max(minimum, viewport - inset * 2);
-        int desired = (int)Math.ceil(widest) + dp(context, 38);
-        return Math.min(maximum, Math.max(minimum, desired));
+        int maximum = Math.max(1, viewport - inset * 2);
+        // Anchor width to the shorter display side so rotation cannot widen it.
+        int fixedWidth = Math.round(shortSide * 0.6f);
+        return Math.min(fixedWidth, maximum);
+    }
+
+    static int commandMenuHeight(Context context, int rowCount, int availableHeight) {
+        int rowHeight = dp(context, COMMAND_MENU_ROW_HEIGHT_DP);
+        int desired = Math.max(rowHeight, Math.max(0, rowCount) * rowHeight) + dp(context, 2);
+        return Math.max(1, Math.min(desired, Math.max(1, availableHeight)));
     }
 
     static int menuHeight(Context context, int rowCount, int availableHeight) {
@@ -116,7 +157,7 @@ final class NativeUiStyle {
 
     static Drawable spinnerControl(Context context) {
         return new LayerDrawable(new Drawable[]{
-                control(context), new DropdownArrowDrawable(context, SECONDARY_TEXT, ACCENT)
+                control(context), new DropdownArrowDrawable(context, SECONDARY_CONTROL, ACCENT)
         });
     }
 
@@ -127,23 +168,22 @@ final class NativeUiStyle {
     static Drawable control(Context context, int focusedSurface) {
         StateListDrawable states = new StateListDrawable();
         states.addState(new int[]{android.R.attr.state_focused},
-                shape(context, focusedSurface, ACCENT, 8));
+                shape(context, focusedSurface,
+                        frostedGlassEnabled ? FOCUS_ACCENT : ACCENT, 8));
         states.addState(new int[]{android.R.attr.state_pressed},
-                shape(context, FIELD_SURFACE, FIELD_OUTLINE, 8));
-        states.addState(new int[0], shape(context, FIELD_SURFACE, FIELD_OUTLINE, 8));
+                frostedGlassEnabled
+                        ? activeControl(context, FIELD_SURFACE, outline(FIELD_OUTLINE), 8)
+                        : shape(context, FIELD_SURFACE, FIELD_OUTLINE, 8));
+        states.addState(new int[0],
+                shape(context, FIELD_SURFACE, outline(FIELD_OUTLINE), 8));
         return states;
     }
 
     static Drawable choiceRow(Context context) {
         StateListDrawable states = new StateListDrawable();
-        states.addState(new int[]{android.R.attr.state_focused},
-                shape(context, LIST_SELECTED_SURFACE, Color.TRANSPARENT, 0));
-        states.addState(new int[]{android.R.attr.state_activated},
-                shape(context, LIST_SELECTED_SURFACE, Color.TRANSPARENT, 0));
-        states.addState(new int[]{android.R.attr.state_selected},
-                shape(context, LIST_SELECTED_SURFACE, Color.TRANSPARENT, 0));
+        int activeFill = frostedGlassEnabled ? GLASS_ACTIVE_OVERLAY : LIST_SELECTED_SURFACE;
         states.addState(new int[]{android.R.attr.state_pressed},
-                shape(context, LIST_SELECTED_SURFACE, Color.TRANSPARENT, 0));
+                shape(context, activeFill, Color.TRANSPARENT, 0));
         states.addState(new int[0], shape(context, Color.TRANSPARENT, Color.TRANSPARENT, 0));
         return states;
     }
@@ -156,9 +196,10 @@ final class NativeUiStyle {
                 {android.R.attr.state_selected},
                 {android.R.attr.state_pressed}
         };
+        int activeFill = frostedGlassEnabled ? GLASS_ACTIVE_OVERLAY : LIST_SELECTED_SURFACE;
         for (int[] state : selected) {
             states.addState(state,
-                    shape(context, LIST_SELECTED_SURFACE, Color.TRANSPARENT, 0));
+                    shape(context, activeFill, Color.TRANSPARENT, 0));
         }
         states.addState(new int[0],
                 shape(context, Color.TRANSPARENT, Color.TRANSPARENT, 0));
@@ -166,14 +207,17 @@ final class NativeUiStyle {
     }
 
     static Drawable activeListRow(Context context) {
-        return shape(context, LIST_SELECTED_SURFACE, Color.TRANSPARENT, 0);
+        return shape(context,
+                frostedGlassEnabled ? GLASS_ACTIVE_OVERLAY : LIST_SELECTED_SURFACE,
+                Color.TRANSPARENT, 0);
     }
 
     static void styleProgress(Context context, ProgressBar progress) {
         ColorStateList accent = ColorStateList.valueOf(ACCENT);
         progress.setIndeterminateTintList(accent);
         progress.setProgressTintList(accent);
-        progress.setProgressBackgroundTintList(ColorStateList.valueOf(BUTTON_OUTLINE));
+        progress.setProgressBackgroundTintList(
+                ColorStateList.valueOf(outline(BUTTON_OUTLINE)));
     }
 
     static void styleSlider(Context context, android.widget.SeekBar slider) {
@@ -183,21 +227,25 @@ final class NativeUiStyle {
                 thumbSafeInset, slider.getPaddingBottom());
         slider.setProgressTintList(accent);
         slider.setThumbTintList(accent);
-        slider.setProgressBackgroundTintList(ColorStateList.valueOf(INTERACTIVE_OUTLINE));
+        slider.setProgressBackgroundTintList(
+                ColorStateList.valueOf(outline(INTERACTIVE_OUTLINE)));
     }
 
     static Drawable interactive(Context context) {
-        return ripple(context, INTERACTIVE_SURFACE, INTERACTIVE_OUTLINE, 10);
+        return ripple(context, INTERACTIVE_SURFACE, outline(INTERACTIVE_OUTLINE), 10);
     }
 
     static Drawable itemPress(Context context) {
-        return ripple(context, Color.TRANSPARENT, Color.TRANSPARENT, 8, 0xAA2B3548);
+        return ripple(context, Color.TRANSPARENT, Color.TRANSPARENT, 8,
+                frostedGlassEnabled ? GLASS_ACTIVE_OVERLAY : 0xAA2B3548);
     }
 
     static Drawable formButton(Context context, boolean enabled) {
-        if (enabled) return ripple(context, ACCENT, FILTER_BUTTON_OUTLINE,
+        int stroke = Color.TRANSPARENT;
+        if (enabled) return ripple(context, ACCENT, stroke,
                 COMMAND_BUTTON_RADIUS_DP, 0x33B9C3FF);
-        return shape(context, ACCENT, FILTER_BUTTON_OUTLINE, COMMAND_BUTTON_RADIUS_DP);
+        return shape(context, ACCENT, stroke,
+                COMMAND_BUTTON_RADIUS_DP);
     }
 
     static void styleFormButton(Context context, TextView button, boolean enabled) {
@@ -213,7 +261,35 @@ final class NativeUiStyle {
     }
 
     private static Drawable buttonBackground(Context context) {
-        return ripple(context, BUTTON_SURFACE, FILTER_BUTTON_OUTLINE, 22);
+        if (!frostedGlassEnabled) {
+            return ripple(context, BUTTON_SURFACE, FILTER_BUTTON_OUTLINE,
+                    COMMAND_BUTTON_RADIUS_DP);
+        }
+        StateListDrawable states = new StateListDrawable();
+        int[][] activeStates = {
+                {android.R.attr.state_focused},
+                {android.R.attr.state_activated},
+                {android.R.attr.state_selected},
+                {android.R.attr.state_pressed}
+        };
+        for (int[] state : activeStates) {
+            states.addState(state, activeControl(context, BUTTON_SURFACE,
+                    outline(FILTER_BUTTON_OUTLINE), COMMAND_BUTTON_RADIUS_DP));
+        }
+        states.addState(new int[0],
+                ripple(context, BUTTON_SURFACE, outline(FILTER_BUTTON_OUTLINE),
+                        COMMAND_BUTTON_RADIUS_DP));
+        return states;
+    }
+
+    private static Drawable activeControl(Context context, int fill, int outline,
+            int radiusDp) {
+        if (!frostedGlassEnabled) return shape(context, fill, outline, radiusDp);
+        return new LayerDrawable(new Drawable[]{
+                shape(context, fill, Color.TRANSPARENT, radiusDp),
+                shape(context, GLASS_ACTIVE_OVERLAY, Color.TRANSPARENT, radiusDp),
+                shape(context, Color.TRANSPARENT, outline, radiusDp)
+        });
     }
 
     private static Drawable ripple(Context context, int fill, int stroke, int radiusDp) {
@@ -225,10 +301,41 @@ final class NativeUiStyle {
         return new RippleDrawable(ColorStateList.valueOf(rippleColor), content, null);
     }
 
-    private static GradientDrawable shape(Context context, int fill, int stroke, int radiusDp) {
+    private static Drawable shape(Context context, int fill, int stroke, int radiusDp) {
+        int radius = dp(context, radiusDp);
+        if (frostedGlassEnabled && stroke == GLASS_CONTROL_OUTLINE && fill != ACCENT) {
+            Drawable edge = glassEdge(context, radiusDp);
+            if (Color.alpha(fill) != 0xFF) return edge;
+            Drawable levelTwoTint = gradient(context, GLASS_LEVEL_2_OVERLAY,
+                    Color.TRANSPARENT, radius);
+            return new LayerDrawable(new Drawable[]{levelTwoTint, edge});
+        }
+        if (!frostedGlassEnabled || Color.alpha(fill) != 0xFF) {
+            return gradient(context, fill, stroke, radius);
+        }
+
+        // Primary actions keep their lavender fill; dark glass surfaces must
+        // not retain an almost-opaque legacy fill over the blurred backdrop.
+        if (fill == ACCENT) {
+            int accentFill = (fill & 0x00FFFFFF) | 0xD9000000;
+            return gradient(context, accentFill, stroke, radius);
+        }
+        Drawable levelTwoTint = gradient(context, GLASS_LEVEL_2_OVERLAY,
+                Color.TRANSPARENT, radius);
+        if (stroke == Color.TRANSPARENT) return levelTwoTint;
+        Drawable outline = gradient(context, Color.TRANSPARENT, stroke, radius);
+        return new LayerDrawable(new Drawable[]{levelTwoTint, outline});
+    }
+
+    private static int outline(int fallback) {
+        return frostedGlassEnabled ? GLASS_CONTROL_OUTLINE : fallback;
+    }
+
+    private static GradientDrawable gradient(Context context, int fill, int stroke,
+            int radiusPx) {
         GradientDrawable shape = new GradientDrawable();
         shape.setColor(fill);
-        shape.setCornerRadius(dp(context, radiusDp));
+        shape.setCornerRadius(radiusPx);
         if (stroke != Color.TRANSPARENT) {
             shape.setStroke(Math.max(1, dp(context, 1)), stroke);
         }
@@ -327,8 +434,7 @@ final class NativeUiStyle {
             button.setBackground(formButton(context, true));
         } else {
             button.setTextColor(PRIMARY_TEXT);
-            button.setBackground(ripple(context, BUTTON_SURFACE, FILTER_BUTTON_OUTLINE,
-                    COMMAND_BUTTON_RADIUS_DP));
+            button.setBackground(buttonBackground(context));
         }
     }
 }

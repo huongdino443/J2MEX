@@ -520,9 +520,9 @@ Material material=appearance==null?null:appearance.getMaterial();
 if(colors==null || colors.getComponentCount()<3) {
 	if(material!=null) defaultColor=material.getColor(Material.DIFFUSE);
 	else if(texture!=null) {
-		// A textured mesh without a material is unlit. Use an opaque white
-		// modulation color instead of the serialized material-path alpha.
-		defaultColor=0xffffffff;
+		// A textured mesh without a material is unlit. Preserve the vertex
+		// buffer's RGB modulation, but ignore its serialized alpha channel.
+		defaultColor=0xff000000|(defaultColor&0x00ffffff);
 	}
 }
 

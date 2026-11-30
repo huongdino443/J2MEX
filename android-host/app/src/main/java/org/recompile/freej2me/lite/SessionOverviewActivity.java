@@ -10,10 +10,12 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -24,6 +26,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
@@ -32,6 +35,9 @@ import android.widget.LinearLayout;
 import android.widget.PopupWindow;
 import android.widget.TextView;
 import android.widget.Toast;
+import eightbitlab.com.blurview.BlurTarget;
+import eightbitlab.com.blurview.BlurView;
+import eightbitlab.com.blurview.BlurViewFacade;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -51,7 +57,7 @@ public final class SessionOverviewActivity extends LocalizedActivity {
     private static final int COLOR_BACKGROUND = Color.rgb(14, 24, 38);
     private static final int COLOR_SURFACE = Color.rgb(25, 36, 52);
     private static final int COLOR_TEXT = Color.rgb(232, 239, 247);
-    private static final int COLOR_MUTED = Color.rgb(157, 170, 187);
+    private static final int COLOR_MUTED = 0x80FFFFFF;
     private static final int COLOR_ACCENT = Color.rgb(185, 195, 255);
     private static final int COLOR_BORDER = 0xFF56647A;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -62,7 +68,13 @@ public final class SessionOverviewActivity extends LocalizedActivity {
     private final Map<String, Bitmap> gameIcons = new HashMap<>();
     private final Map<String, SessionCard> cards = new HashMap<>();
     private final Set<String> loadingAssets = new HashSet<>();
+    private final ArrayList<BlurViewFacade> glassControllers = new ArrayList<>();
+    private BlurTarget windowRoot;
+    private BlurTarget taskContentTarget;
     private FrameLayout root;
+    private BlurTarget backdropTarget;
+    private LauncherWallpaperView wallpaperView;
+    private ExecutorService wallpaperWorker;
     private CarouselStage carousel;
     private LinearLayout portraitHeader;
     private GameIconView portraitHeaderIcon;
@@ -71,12 +83,15 @@ public final class SessionOverviewActivity extends LocalizedActivity {
     private TextView homeButton;
     private TextView heapValue;
     private PopupWindow activeTaskPopup;
+    private BlurViewFacade activeTaskPopupGlassController;
     private View activeTaskPopupDim;
     private String selectedSessionId;
     private boolean homeLaunchPending;
     private boolean emptyReturnScheduled;
     private boolean heapUpdateReceiverRegistered;
     private boolean sessionRegistryReceiverRegistered;
+    private boolean frostedGlassActive;
+    private boolean overviewResumed;
     private String heapSampleSessionId;
     private long heapSampleAt;
     private final Runnable heapQueryAction = new Runnable() {
@@ -118,31 +133,73 @@ public final class SessionOverviewActivity extends LocalizedActivity {
         refreshSessions();
         if (sessions.isEmpty()) returnToHome();
     };
-
     static int dp(Context context, float value) {
         return Math.round(value * context.getResources().getDisplayMetrics().density);
     }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        frostedGlassActive = AppPreferences.frostedGlassEnabled(this);
+        String selectedWallpaper = frostedGlassActive
+                ? AppPreferences.launcherWallpaperUri(this) : null;
+        boolean customWallpaper = selectedWallpaper != null && !selectedWallpaper.isEmpty();
         if (state != null) selectedSessionId = state.getString("overview.selectedSession");
         if (selectedSessionId == null && getIntent() != null)
             selectedSessionId = getIntent().getStringExtra(RuntimeSessionStore.EXTRA_SESSION_ID);
 
         Window window = getWindow();
-        window.setStatusBarColor(COLOR_BACKGROUND);
-        window.setNavigationBarColor(COLOR_BACKGROUND);
+        window.setStatusBarColor(customWallpaper ? Color.TRANSPARENT : COLOR_BACKGROUND);
+        window.setNavigationBarColor(customWallpaper
+                ? Color.TRANSPARENT : COLOR_BACKGROUND);
         window.setBackgroundDrawable(new ColorDrawable(COLOR_BACKGROUND));
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
         CutoutSafeArea.configureWindow(window);
+        View decor = window.getDecorView();
+        decor.setSystemUiVisibility(decor.getSystemUiVisibility()
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
         if (android.os.Build.VERSION.SDK_INT >= 29) {
             window.setStatusBarContrastEnforced(false);
             window.setNavigationBarContrastEnforced(false);
         }
 
+        windowRoot = new BlurTarget(this);
+        windowRoot.setBackgroundColor(COLOR_BACKGROUND);
+        windowRoot.setClipChildren(false);
+        taskContentTarget = new BlurTarget(this);
+        taskContentTarget.setBackgroundColor(Color.TRANSPARENT);
+        taskContentTarget.setClipChildren(false);
+        windowRoot.addView(taskContentTarget, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (frostedGlassActive) {
+            backdropTarget = new BlurTarget(this);
+            backdropTarget.setBackgroundColor(Color.TRANSPARENT);
+            View background = new View(this);
+            background.setBackgroundColor(COLOR_BACKGROUND);
+            backdropTarget.addView(background, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            if (customWallpaper) {
+                wallpaperView = new LauncherWallpaperView(this);
+                backdropTarget.addView(wallpaperView, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+                View dimmer = new View(this);
+                dimmer.setBackgroundColor(0x1A000000);
+                dimmer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                backdropTarget.addView(dimmer, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+            }
+            taskContentTarget.addView(backdropTarget, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+
         root = new FrameLayout(this);
-        root.setBackgroundColor(COLOR_BACKGROUND);
+        root.setBackgroundColor(frostedGlassActive ? Color.TRANSPARENT : COLOR_BACKGROUND);
         root.setClipChildren(false);
+        CutoutSafeArea.install(root, true);
+        taskContentTarget.addView(root, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         carousel = new CarouselStage(this);
         carousel.setClipChildren(false);
         carousel.setClipToPadding(false);
@@ -183,6 +240,7 @@ public final class SessionOverviewActivity extends LocalizedActivity {
         homeButton.setGravity(Gravity.CENTER);
         homeButton.setPadding(dp(this, 24), 0, dp(this, 24), 0);
         homeButton.setBackground(pill(COLOR_ACCENT, dp(this, 40), 0));
+        homeButton.setElevation(0f);
         homeButton.setClickable(true);
         homeButton.setFocusable(true);
         homeButton.setOnClickListener(view -> returnToHome());
@@ -197,9 +255,20 @@ public final class SessionOverviewActivity extends LocalizedActivity {
         heapValue.setElevation(dp(this, 16));
         heapValue.setVisibility(View.GONE);
 
-        CutoutSafeArea.install(root);
-        setContentView(root);
+        setContentView(windowRoot);
         root.requestApplyInsets();
+        if (customWallpaper && wallpaperView != null) {
+            wallpaperWorker = Executors.newSingleThreadExecutor();
+            wallpaperView.load(Uri.parse(selectedWallpaper), wallpaperWorker,
+                    new LauncherWallpaperView.LoadCallback() {
+                        @Override public void onLoaded() { }
+
+                        @Override public void onFailed(Exception error) {
+                            android.util.Log.e("SessionOverviewActivity",
+                                    "Could not load selected launcher wallpaper.", error);
+                        }
+                    });
+        }
 
         refreshSessions();
         // A PixelCopy callback may finish just after the overview starts.
@@ -214,15 +283,25 @@ public final class SessionOverviewActivity extends LocalizedActivity {
 
     @Override protected void onResume() {
         super.onResume();
+        overviewResumed = true;
         RuntimeSessionStore.Session audioOwner = RuntimeSessionStore.foreground(this);
         RuntimeSessionStore.publishAudioOwner(this,
                 audioOwner == null ? null : audioOwner.id);
         refreshSessions();
+        for (BlurViewFacade controller : glassControllers)
+            controller.setBlurAutoUpdate(true);
+        if (activeTaskPopupGlassController != null)
+            activeTaskPopupGlassController.setBlurAutoUpdate(true);
         mainHandler.removeCallbacks(heapQueryAction);
         mainHandler.post(heapQueryAction);
     }
 
     @Override protected void onPause() {
+        overviewResumed = false;
+        for (BlurViewFacade controller : glassControllers)
+            controller.setBlurAutoUpdate(false);
+        if (activeTaskPopupGlassController != null)
+            activeTaskPopupGlassController.setBlurAutoUpdate(false);
         mainHandler.removeCallbacks(heapQueryAction);
         super.onPause();
     }
@@ -267,6 +346,15 @@ public final class SessionOverviewActivity extends LocalizedActivity {
 
     @Override protected void onDestroy() {
         mainHandler.removeCallbacksAndMessages(null);
+        for (BlurViewFacade controller : glassControllers)
+            controller.setBlurAutoUpdate(false);
+        glassControllers.clear();
+        if (activeTaskPopupGlassController != null) {
+            activeTaskPopupGlassController.setBlurAutoUpdate(false);
+            activeTaskPopupGlassController = null;
+        }
+        if (wallpaperView != null) wallpaperView.clear();
+        if (wallpaperWorker != null) wallpaperWorker.shutdownNow();
         if (heapUpdateReceiverRegistered) {
             try {
                 unregisterReceiver(heapUpdateReceiver);
@@ -371,9 +459,14 @@ public final class SessionOverviewActivity extends LocalizedActivity {
 
     private void renderCards() {
         if (carousel == null) return;
+        for (BlurViewFacade controller : glassControllers)
+            controller.setBlurAutoUpdate(false);
+        glassControllers.clear();
+        for (SessionCard card : cards.values()) card.disposeFallbackGlassView();
         carousel.removeAllViews();
         cards.clear();
         if (sessions.isEmpty()) {
+            homeButton.setVisibility(View.GONE);
             if (!emptyReturnScheduled) {
                 emptyReturnScheduled = true;
                 mainHandler.postDelayed(emptyReturnAction, 1_000L);
@@ -414,7 +507,10 @@ public final class SessionOverviewActivity extends LocalizedActivity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, dp(this, 42),
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         homeParams.bottomMargin = dp(this, 24);
-        carousel.addView(homeButton, homeParams);
+        if (homeButton.getParent() == null) root.addView(homeButton, homeParams);
+        else homeButton.setLayoutParams(homeParams);
+        homeButton.bringToFront();
+        homeButton.setVisibility(View.VISIBLE);
         carousel.addView(heapValue, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         heapValue.setVisibility(View.VISIBLE);
@@ -656,6 +752,13 @@ public final class SessionOverviewActivity extends LocalizedActivity {
         intent.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
                 | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         intent.putExtra(EXTRA_OPEN_HOME, true);
+        if (BuildConfig.DIAGNOSTIC_BUILD) {
+            J2MEXApplication.record("[task-route] SessionOverview.returnToHome"
+                    + " taskId=" + getTaskId()
+                    + " taskRoot=" + isTaskRoot()
+                    + " selectedSession=" + selectedSessionId
+                    + " mainFlags=0x" + Integer.toHexString(intent.getFlags()));
+        }
         startActivity(intent);
         finish();
     }
@@ -685,9 +788,13 @@ public final class SessionOverviewActivity extends LocalizedActivity {
                 dp(this, AppPopupDimensions.PANEL_TOP_PADDING_DP),
                 dp(this, AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP),
                 dp(this, AppPopupDimensions.PANEL_BOTTOM_PADDING_DP));
-        panel.setBackground(pill(COLOR_SURFACE,
-                dp(this, AppPopupDimensions.PANEL_CORNER_RADIUS_DP), COLOR_BORDER));
-        panel.setElevation(dp(this, AppPopupDimensions.PANEL_ELEVATION_DP));
+        panel.setBackground(frostedGlassActive
+                ? pill(Color.TRANSPARENT,
+                        dp(this, AppPopupDimensions.PANEL_CORNER_RADIUS_DP), 0)
+                : pill(COLOR_SURFACE,
+                        dp(this, AppPopupDimensions.PANEL_CORNER_RADIUS_DP), COLOR_BORDER));
+        panel.setElevation(frostedGlassActive ? 0
+                : dp(this, AppPopupDimensions.PANEL_ELEVATION_DP));
 
         TextView heading = new TextView(this);
         heading.setText(title);
@@ -715,13 +822,36 @@ public final class SessionOverviewActivity extends LocalizedActivity {
         actionsParams.topMargin = dp(this, AppPopupDimensions.SECTION_GAP_DP);
         panel.addView(actions, actionsParams);
 
-        PopupWindow popup = new PopupWindow(panel,
+        View popupContent = panel;
+        if (frostedGlassActive && windowRoot != null) {
+            int radius = AppPopupDimensions.PANEL_CORNER_RADIUS_DP;
+            FrameLayout surface = new FrameLayout(this);
+            surface.setBackground(pill(Color.TRANSPARENT, dp(this, radius), 0));
+            surface.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+            surface.setClipToOutline(true);
+            BlurView glass = createGlassView(
+                    this, radius, GlassEffectLevels.POPUP, windowRoot, true);
+            if (glass != null) {
+                surface.addView(glass, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+                surface.addView(panel, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT));
+                popupContent = surface;
+            }
+        } else if (frostedGlassActive) {
+            panel.setBackground(pill(0xD9192434,
+                    dp(this, AppPopupDimensions.PANEL_CORNER_RADIUS_DP), COLOR_BORDER));
+        }
+        PopupWindow popup = new PopupWindow(popupContent,
                 Math.min(dp(this, AppPopupDimensions.MAX_POPUP_WIDTH_DP),
                         getResources().getDisplayMetrics().widthPixels
                                 - dp(this, AppPopupDimensions.SCREEN_EDGE_GUTTER_DP * 2)),
                 ViewGroup.LayoutParams.WRAP_CONTENT, true);
         popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        popup.setElevation(dp(this, AppPopupDimensions.POPUP_ELEVATION_DP));
+        popup.setElevation(frostedGlassActive ? 0
+                : dp(this, AppPopupDimensions.POPUP_ELEVATION_DP));
         popup.setOutsideTouchable(true);
         popup.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
 
@@ -752,9 +882,16 @@ public final class SessionOverviewActivity extends LocalizedActivity {
         dim.setOnClickListener(view -> popup.dismiss());
         activeTaskPopup = popup;
         activeTaskPopupDim = dim;
+        BlurViewFacade popupGlassController = activeTaskPopupGlassController;
         popup.setOnDismissListener(() -> {
             if (dim.getParent() instanceof ViewGroup)
                 ((ViewGroup) dim.getParent()).removeView(dim);
+            if (popupGlassController != null) {
+                popupGlassController.setBlurAutoUpdate(false);
+            }
+            if (activeTaskPopupGlassController == popupGlassController) {
+                activeTaskPopupGlassController = null;
+            }
             if (activeTaskPopup == popup) {
                 activeTaskPopup = null;
                 activeTaskPopupDim = null;
@@ -780,6 +917,57 @@ public final class SessionOverviewActivity extends LocalizedActivity {
         button.setClickable(true);
         button.setFocusable(true);
         return button;
+    }
+
+    private void addGlassLayer(FrameLayout surface, int cornerRadiusDp, int glassLevel,
+            BlurTarget source) {
+        if (!frostedGlassActive || source == null) return;
+        int radius = dp(this, cornerRadiusDp);
+        surface.setBackground(topBarShape(Color.TRANSPARENT, radius, 0));
+        surface.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+        surface.setClipToOutline(true);
+        BlurView glass = createGlassView(this, cornerRadiusDp, glassLevel, source, false);
+        if (glass == null) {
+            surface.setBackground(topBarShape(0xD9192434, radius, COLOR_BORDER));
+            return;
+        }
+        glass.setBackground(topBarShape(Color.TRANSPARENT, radius, 0));
+        glass.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+        glass.setClipToOutline(true);
+        surface.addView(glass, 0, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private BlurView createGlassView(Context context, int cornerRadiusDp, int glassLevel,
+            BlurTarget source, boolean popup) {
+        return createGlassView(new BlurView(context), context, cornerRadiusDp,
+                glassLevel, source, popup);
+    }
+
+    private BlurView createGlassView(BlurView glass, Context context, int cornerRadiusDp,
+            int glassLevel, BlurTarget source, boolean popup) {
+        if (!frostedGlassActive || source == null) return null;
+        int radius = dp(context, cornerRadiusDp);
+        glass.setBackground(pill(Color.TRANSPARENT, radius, 0));
+        glass.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+        glass.setClipToOutline(true);
+        glass.setClickable(false);
+        glass.setFocusable(false);
+        glass.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        try {
+            BlurViewFacade controller = glass.setupWith(source)
+                    .setFrameClearDrawable(new ColorDrawable(Color.TRANSPARENT))
+                    .setBlurRadius(GlassEffectLevels.blurRadius(glassLevel))
+                    .setOverlayColor(GlassEffectLevels.overlayColor(glassLevel))
+                    .setBlurAutoUpdate(overviewResumed);
+            if (popup) activeTaskPopupGlassController = controller;
+            else glassControllers.add(controller);
+            return glass;
+        } catch (RuntimeException error) {
+            android.util.Log.e("SessionOverviewActivity",
+                    "Could not initialize a task overview glass surface.", error);
+            return null;
+        }
     }
 
     private static void recycle(Bitmap bitmap) {
@@ -809,6 +997,28 @@ public final class SessionOverviewActivity extends LocalizedActivity {
         return result;
     }
 
+    private static GradientDrawable topBarShape(int color, int radius, int stroke) {
+        GradientDrawable result = new GradientDrawable();
+        result.setColor(color);
+        float corner = radius;
+        result.setCornerRadii(new float[]{
+                corner, corner, corner, corner, 0f, 0f, 0f, 0f
+        });
+        if (stroke != 0) result.setStroke(1, stroke);
+        return result;
+    }
+
+    private static GradientDrawable bottomRoundedShape(int color, int radius, int stroke) {
+        GradientDrawable result = new GradientDrawable();
+        result.setColor(color);
+        float corner = radius;
+        result.setCornerRadii(new float[]{
+                0f, 0f, 0f, 0f, corner, corner, corner, corner
+        });
+        if (stroke != 0) result.setStroke(1, stroke);
+        return result;
+    }
+
     private TextView createPlainCloseButton(Context context) {
         TextView close = new TextView(context);
         close.setText(AppLocalization.text(context, "Đóng"));
@@ -822,6 +1032,15 @@ public final class SessionOverviewActivity extends LocalizedActivity {
         close.setClickable(true);
         close.setFocusable(true);
         return close;
+    }
+
+    private final class TaskCardGlassView extends BlurView {
+        final SessionCard owner;
+
+        TaskCardGlassView(Context context, SessionCard owner) {
+            super(context);
+            this.owner = owner;
+        }
     }
 
     private final class CarouselStage extends FrameLayout {
@@ -844,7 +1063,7 @@ public final class SessionOverviewActivity extends LocalizedActivity {
             int cardHeight = Math.round(height * (landscape ? 0.78f : 0.70f));
             for (int index = 0; index < getChildCount(); index++) {
                 View child = getChildAt(index);
-                if (child instanceof SessionCard) {
+                if (child instanceof SessionCard || child instanceof TaskCardGlassView) {
                     child.measure(MeasureSpec.makeMeasureSpec(cardWidth, MeasureSpec.EXACTLY),
                             MeasureSpec.makeMeasureSpec(cardHeight, MeasureSpec.EXACTLY));
                 } else if (child == heapValue) {
@@ -854,12 +1073,6 @@ public final class SessionOverviewActivity extends LocalizedActivity {
                 } else if (child == portraitHeader) {
                     child.measure(MeasureSpec.makeMeasureSpec(cardWidth, MeasureSpec.EXACTLY),
                             MeasureSpec.makeMeasureSpec(dp(SessionOverviewActivity.this, 48),
-                                    MeasureSpec.EXACTLY));
-                } else if (child == homeButton) {
-                    child.measure(MeasureSpec.makeMeasureSpec(
-                                    Math.max(0, width - dp(SessionOverviewActivity.this, 32)),
-                                    MeasureSpec.AT_MOST),
-                            MeasureSpec.makeMeasureSpec(dp(SessionOverviewActivity.this, 42),
                                     MeasureSpec.EXACTLY));
                 } else {
                     child.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
@@ -894,18 +1107,6 @@ public final class SessionOverviewActivity extends LocalizedActivity {
                     }
                     continue;
                 }
-                if (child == homeButton) {
-                    FrameLayout.LayoutParams params =
-                            (FrameLayout.LayoutParams) child.getLayoutParams();
-                    int buttonWidth = child.getMeasuredWidth();
-                    int buttonHeight = child.getMeasuredHeight();
-                    int buttonLeft = (width - buttonWidth) / 2;
-                    int buttonTop = height - params.bottomMargin - buttonHeight;
-                    child.layout(buttonLeft, buttonTop,
-                            buttonLeft + buttonWidth, buttonTop + buttonHeight);
-                    child.setElevation(dp(SessionOverviewActivity.this, 16));
-                    continue;
-                }
                 if (child == heapValue) {
                     if (sessions.isEmpty() || child.getVisibility() != View.VISIBLE) {
                         child.layout(0, 0, 0, 0);
@@ -937,6 +1138,28 @@ public final class SessionOverviewActivity extends LocalizedActivity {
                     child.setElevation(dp(SessionOverviewActivity.this, 16));
                     continue;
                 }
+                if (child instanceof TaskCardGlassView) {
+                    SessionCard owner = ((TaskCardGlassView) child).owner;
+                    int cardIndex = sessions.indexOf(owner.session);
+                    boolean selected = cardIndex == selectedIndex;
+                    int glassLeft = (width - cardWidth) / 2;
+                    int glassTop = (height - cardHeight) / 2
+                            - dp(SessionOverviewActivity.this, 16);
+                    child.layout(glassLeft, glassTop,
+                            glassLeft + cardWidth, glassTop + cardHeight);
+                    float scale = selected ? 1f : 0.83f;
+                    int relativeIndex = cardIndex - selectedIndex;
+                    float translationX = selected ? 0f : relativeIndex * width * 0.58f;
+                    float translationY = selected ? 0f
+                            : dp(SessionOverviewActivity.this, 4);
+                    float alpha = selected ? 1f : 0.76f;
+                    float glassZ = dp(SessionOverviewActivity.this,
+                            selected ? 12 : 3) - 1f;
+                    owner.updateFallbackGlassPlacement(cardWidth, cardHeight,
+                            translationX, translationY, scale, alpha,
+                            glassZ, animateNextLayout);
+                    continue;
+                }
                 if (!(child instanceof SessionCard)) {
                     child.layout(0, 0, width, height);
                     continue;
@@ -952,18 +1175,19 @@ public final class SessionOverviewActivity extends LocalizedActivity {
                 int relativeIndex = cardIndex - selectedIndex;
                 float translationX = selected ? 0f : relativeIndex * offset;
                 float translationY = selected ? 0f : dp(SessionOverviewActivity.this, 4);
+                float alpha = selected ? 1f : 0.76f;
                 child.setElevation(dp(SessionOverviewActivity.this, selected ? 12 : 3));
                 if (animateNextLayout) {
                     child.animate().cancel();
                     child.animate().translationX(translationX)
                             .translationY(translationY)
                             .scaleX(scale).scaleY(scale)
-                            .alpha(selected ? 1f : 0.76f)
+                            .alpha(alpha)
                             .setDuration(220).start();
                 } else {
                     child.setScaleX(scale);
                     child.setScaleY(scale);
-                    child.setAlpha(selected ? 1f : 0.76f);
+                    child.setAlpha(alpha);
                     child.setTranslationX(translationX);
                     child.setTranslationY(translationY);
                 }
@@ -1034,32 +1258,63 @@ public final class SessionOverviewActivity extends LocalizedActivity {
 
     private final class SessionCard extends FrameLayout {
         final RuntimeSessionStore.Session session;
+        private final BlurTarget cardContentTarget;
         private final ImageView previewView;
+        private TaskCardGlassView fallbackGlassView;
         private final GameIconView iconView;
         private final View fallbackView;
         private final TextView stateView;
-        private final LinearLayout topBar;
+        private final FrameLayout topBar;
         private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path cardClipPath = new Path();
+        private final RectF cardClipBounds = new RectF();
 
         SessionCard(Context context, RuntimeSessionStore.Session session) {
             super(context);
             this.session = session;
-            setBackground(pill(COLOR_SURFACE, dp(context, 26), 0));
+            setBackground(pill(frostedGlassActive ? Color.TRANSPARENT : COLOR_SURFACE,
+                    dp(context, 26), 0));
+            setOutlineProvider(ViewOutlineProvider.BACKGROUND);
             setClipToOutline(true);
             setClickable(true);
             setFocusable(true);
             setContentDescription(session.title);
 
+            ViewGroup previewContainer = this;
+            if (frostedGlassActive && backdropTarget != null) {
+                cardContentTarget = new BlurTarget(context);
+                cardContentTarget.setBackground(pill(
+                        Color.TRANSPARENT, dp(context, 26), 0));
+                cardContentTarget.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+                cardContentTarget.setClipToOutline(true);
+                View cardBackground = new View(context);
+                cardBackground.setBackgroundColor(Color.TRANSPARENT);
+                cardContentTarget.addView(cardBackground, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+                addView(cardContentTarget, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+                previewContainer = cardContentTarget;
+            } else {
+                cardContentTarget = null;
+            }
+
             previewView = new ImageView(context);
-            previewView.setBackgroundColor(COLOR_SURFACE);
+            previewView.setBackground(pill(
+                    frostedGlassActive ? Color.TRANSPARENT : COLOR_SURFACE,
+                    dp(context, 26), 0));
+            previewView.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+            previewView.setClipToOutline(true);
             previewView.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            addView(previewView, new FrameLayout.LayoutParams(
+            previewView.setVisibility(View.GONE);
+            previewContainer.addView(previewView, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
             LinearLayout fallback = new LinearLayout(context);
             fallback.setGravity(Gravity.CENTER);
             fallback.setOrientation(LinearLayout.VERTICAL);
-            fallback.setBackgroundColor(COLOR_SURFACE);
+            fallback.setBackgroundColor(frostedGlassActive ? Color.TRANSPARENT : COLOR_SURFACE);
             iconView = new GameIconView(context);
             fallback.addView(iconView, new LinearLayout.LayoutParams(
                     dp(context, 72), dp(context, 72)));
@@ -1072,26 +1327,35 @@ public final class SessionOverviewActivity extends LocalizedActivity {
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             unavailableParams.topMargin = dp(context, 10);
             fallback.addView(unavailable, unavailableParams);
-            addView(fallback, new FrameLayout.LayoutParams(
+            previewContainer.addView(fallback, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             fallbackView = fallback;
 
-            topBar = new LinearLayout(context);
-            topBar.setGravity(Gravity.CENTER_VERTICAL);
-            topBar.setPadding(dp(context, 14), dp(context, 12),
+            topBar = new FrameLayout(context);
+            topBar.setBackground(frostedGlassActive
+                    ? topBarShape(Color.TRANSPARENT, dp(context, 26), 0)
+                    : new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                            new int[]{0xE60E1826, 0xA60E1826}));
+            if (frostedGlassActive)
+                addGlassLayer(topBar, 26, GlassEffectLevels.LEVEL_2,
+                        cardContentTarget == null ? backdropTarget : cardContentTarget);
+            LinearLayout topBarContent = new LinearLayout(context);
+            topBarContent.setGravity(Gravity.CENTER_VERTICAL);
+            topBarContent.setPadding(dp(context, 14), dp(context, 12),
                     dp(context, 8), dp(context, 12));
-            topBar.setBackground(new GradientDrawable(
-                    GradientDrawable.Orientation.TOP_BOTTOM,
-                    new int[]{0xE60E1826, 0xA60E1826}));
+            topBarContent.setBackgroundColor(Color.TRANSPARENT);
+            topBar.addView(topBarContent, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT, Gravity.TOP));
             FrameLayout.LayoutParams topParams = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(context, 64),
                     Gravity.TOP);
             addView(topBar, topParams);
 
             GameIconView headerIcon = new GameIconView(context);
             headerIcon.setContentDescription(
                     AppLocalization.text(context, "Icon game"));
-            topBar.addView(headerIcon, new LinearLayout.LayoutParams(
+            topBarContent.addView(headerIcon, new LinearLayout.LayoutParams(
                     dp(context, 30), dp(context, 30)));
             // Keep the fallback and header artwork in sync without retaining a second view.
             this.headerIcon = headerIcon;
@@ -1106,22 +1370,24 @@ public final class SessionOverviewActivity extends LocalizedActivity {
             LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             titleParams.setMargins(dp(context, 10), 0, dp(context, 8), 0);
-            topBar.addView(title, titleParams);
+            topBarContent.addView(title, titleParams);
 
             TextView close = createPlainCloseButton(context);
             close.setOnClickListener(view -> confirmClose(session));
-            topBar.addView(close);
+            topBarContent.addView(close);
 
             stateView = new TextView(context);
             stateView.setTextColor(COLOR_TEXT);
             stateView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
             stateView.setPadding(dp(context, 12), dp(context, 7),
                     dp(context, 12), dp(context, 7));
-            stateView.setBackground(pill(0xCC0E1826, dp(context, 16), 0));
             FrameLayout.LayoutParams stateParams = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                    Gravity.BOTTOM | Gravity.LEFT);
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.LEFT);
             stateParams.setMargins(dp(context, 14), 0, 0, dp(context, 14));
+            stateView.setBackground(pill(
+                    frostedGlassActive ? 0x4DFFFFFF : 0xCC0E1826,
+                    dp(context, 16), 0));
             addView(stateView, stateParams);
 
             updateHighlight();
@@ -1135,12 +1401,79 @@ public final class SessionOverviewActivity extends LocalizedActivity {
                         previewForOverview(session.id, bitmap));
                 previewView.setVisibility(View.VISIBLE);
                 fallbackView.setVisibility(View.GONE);
+                if (fallbackGlassView != null)
+                    fallbackGlassView.setVisibility(View.GONE);
             } else {
                 previewView.setImageDrawable(null);
                 previewView.setVisibility(View.GONE);
                 fallbackView.setVisibility(View.VISIBLE);
+                if (frostedGlassActive && cardContentTarget != null)
+                    ensureFallbackGlassView();
+                if (fallbackGlassView != null)
+                    fallbackGlassView.setVisibility(View.VISIBLE);
             }
             requestLayout();
+        }
+
+        private void ensureFallbackGlassView() {
+            if (fallbackGlassView != null || carousel == null
+                    || backdropTarget == null) return;
+            fallbackGlassView = (TaskCardGlassView) createGlassView(
+                    new TaskCardGlassView(getContext(), this), getContext(), 26,
+                    GlassEffectLevels.LEVEL_1, backdropTarget, false);
+            if (fallbackGlassView == null) return;
+            fallbackGlassView.setClickable(false);
+            fallbackGlassView.setFocusable(false);
+            fallbackGlassView.setImportantForAccessibility(
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            fallbackGlassView.setBackground(pill(
+                    Color.TRANSPARENT, dp(getContext(), 26), 0));
+            fallbackGlassView.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+            fallbackGlassView.setClipToOutline(true);
+            carousel.addView(fallbackGlassView, new FrameLayout.LayoutParams(0, 0));
+        }
+
+        void updateFallbackGlassPlacement(int width, int height, float translationX,
+                float translationY, float scale, float alpha, float glassZ,
+                boolean animate) {
+            if (fallbackGlassView == null || fallbackView.getVisibility() != View.VISIBLE)
+                return;
+            float pivotX = width / 2f;
+            float pivotY = height / 2f;
+            if (fallbackGlassView.getPivotX() != pivotX)
+                fallbackGlassView.setPivotX(pivotX);
+            if (fallbackGlassView.getPivotY() != pivotY)
+                fallbackGlassView.setPivotY(pivotY);
+            if (animate) {
+                fallbackGlassView.animate().cancel();
+                fallbackGlassView.animate()
+                        .translationX(translationX)
+                        .translationY(translationY)
+                        .scaleX(scale)
+                        .scaleY(scale)
+                        .alpha(alpha)
+                        .setDuration(220L)
+                        .start();
+            } else {
+                fallbackGlassView.animate().cancel();
+                fallbackGlassView.setTranslationX(translationX);
+                fallbackGlassView.setTranslationY(translationY);
+                fallbackGlassView.setScaleX(scale);
+                fallbackGlassView.setScaleY(scale);
+                fallbackGlassView.setAlpha(alpha);
+            }
+            fallbackGlassView.setZ(glassZ);
+            fallbackGlassView.setVisibility(View.VISIBLE);
+        }
+
+        void disposeFallbackGlassView() {
+            if (fallbackGlassView != null) {
+                if (fallbackGlassView.getParent() instanceof ViewGroup) {
+                    ViewGroup parent = (ViewGroup) fallbackGlassView.getParent();
+                    parent.removeView(fallbackGlassView);
+                }
+                fallbackGlassView = null;
+            }
         }
 
         void setSelected(boolean selected, boolean externalPortraitHeader) {
@@ -1156,7 +1489,8 @@ public final class SessionOverviewActivity extends LocalizedActivity {
         void setHighlighted(boolean active) {
             stateView.setText(AppLocalization.text(SessionOverviewActivity.this,
                     active ? "Đang hiển thị" : "Đang chạy nền"));
-            stateView.setTextColor(active ? COLOR_ACCENT : COLOR_MUTED);
+            stateView.setTextColor(frostedGlassActive
+                    ? COLOR_BACKGROUND : active ? COLOR_ACCENT : COLOR_MUTED);
             updateHighlight();
         }
 
@@ -1165,14 +1499,22 @@ public final class SessionOverviewActivity extends LocalizedActivity {
         }
 
         @Override protected void dispatchDraw(Canvas canvas) {
+            float radius = dp(getContext(), 26);
+            cardClipBounds.set(0, 0, getWidth(), getHeight());
+            cardClipPath.reset();
+            cardClipPath.addRoundRect(cardClipBounds, radius, radius, Path.Direction.CW);
+            int clipSave = canvas.save();
+            canvas.clipPath(cardClipPath);
             super.dispatchDraw(canvas);
+            canvas.restoreToCount(clipSave);
             float inset = dp(getContext(), 1);
             borderPaint.setStyle(Paint.Style.STROKE);
             borderPaint.setStrokeWidth(dp(getContext(), session.foreground ? 1.7f : 1f));
-            borderPaint.setColor(session.foreground ? COLOR_ACCENT : COLOR_BORDER);
+            borderPaint.setColor(session.foreground ? COLOR_ACCENT
+                    : frostedGlassActive ? 0x88FFFFFF : COLOR_BORDER);
             RectF bounds = new RectF(inset, inset, getWidth() - inset, getHeight() - inset);
-            float radius = dp(getContext(), 26);
-            canvas.drawRoundRect(bounds, radius, radius, borderPaint);
+            float borderRadius = Math.max(0f, radius - inset);
+            canvas.drawRoundRect(bounds, borderRadius, borderRadius, borderPaint);
         }
 
     }

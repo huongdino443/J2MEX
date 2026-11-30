@@ -3,6 +3,7 @@ package org.recompile.freej2me.lite;
 import android.content.Context;
 import android.opengl.GLES20;
 import android.opengl.GLSurfaceView;
+import android.graphics.PixelFormat;
 import android.graphics.RectF;
 import android.util.Log;
 import android.view.MotionEvent;
@@ -22,9 +23,6 @@ import javax.microedition.khronos.opengles.GL10;
 /** GLES2 two-pass presentation for the optional PhoneME Turbo CRT Grid filter. */
 final class ShaderFrameView extends GLSurfaceView implements FramePresentation {
     private static final String TAG = "J2MEX-CRT";
-    private static final float BACKGROUND_RED = 14f / 255f;
-    private static final float BACKGROUND_GREEN = 24f / 255f;
-    private static final float BACKGROUND_BLUE = 38f / 255f;
     private final FrameView.Pointer pointer;
     private final RendererImpl renderer;
     private volatile int sourceWidth;
@@ -41,6 +39,8 @@ final class ShaderFrameView extends GLSurfaceView implements FramePresentation {
         sourceWidth = Math.max(1, initialSourceWidth);
         sourceHeight = Math.max(1, initialSourceHeight);
         setEGLContextClientVersion(2);
+        setEGLConfigChooser(8, 8, 8, 8, 16, 0);
+        getHolder().setFormat(PixelFormat.TRANSLUCENT);
         setPreserveEGLContextOnPause(true);
         renderer = new RendererImpl(this);
         setRenderer(renderer);
@@ -306,8 +306,7 @@ final class ShaderFrameView extends GLSurfaceView implements FramePresentation {
                 hasFrame = true;
             }
             if (!hasFrame || viewportWidth <= 0 || viewportHeight <= 0) {
-                GLES20.glClearColor(BACKGROUND_RED, BACKGROUND_GREEN, BACKGROUND_BLUE, 1f);
-                GLES20.glClear(GL_COLOR_BUFFER_BIT);
+                clearViewport();
                 recordDraw(started);
                 return;
             }
@@ -322,28 +321,30 @@ final class ShaderFrameView extends GLSurfaceView implements FramePresentation {
 
                 GLES20.glBindFramebuffer(GL_FRAMEBUFFER, 0);
                 GLES20.glViewport(0, 0, viewportWidth, viewportHeight);
-                GLES20.glClearColor(BACKGROUND_RED, BACKGROUND_GREEN, BACKGROUND_BLUE, 1f);
-                GLES20.glClear(GL_COLOR_BUFFER_BIT);
+                clearViewport();
                 drawProgram(lcdProgram, upscaleTexture, viewportWidth, viewportHeight,
                         outputX, outputY, outputWidth, outputHeight, sourceWidth, sourceHeight);
             } else if (directPassthroughProgram != null) {
                 GLES20.glBindFramebuffer(GL_FRAMEBUFFER, 0);
                 GLES20.glViewport(0, 0, viewportWidth, viewportHeight);
-                GLES20.glClearColor(BACKGROUND_RED, BACKGROUND_GREEN, BACKGROUND_BLUE, 1f);
-                GLES20.glClear(GL_COLOR_BUFFER_BIT);
+                clearViewport();
                 drawProgram(directPassthroughProgram, sourceTexture,
                         viewportWidth, viewportHeight, outputX, outputY,
                         outputWidth, outputHeight, sourceWidth, sourceHeight);
             } else {
                 GLES20.glBindFramebuffer(GL_FRAMEBUFFER, 0);
                 GLES20.glViewport(0, 0, viewportWidth, viewportHeight);
-                GLES20.glClearColor(BACKGROUND_RED, BACKGROUND_GREEN, BACKGROUND_BLUE, 1f);
-                GLES20.glClear(GL_COLOR_BUFFER_BIT);
+                clearViewport();
                 Log.e(TAG, "No usable GL program is available");
             }
             GLES20.glBindTexture(GL_TEXTURE_2D, 0);
             GLES20.glBindFramebuffer(GL_FRAMEBUFFER, 0);
             recordDraw(started);
+        }
+
+        private void clearViewport() {
+            GLES20.glClearColor(0f, 0f, 0f, 0f);
+            GLES20.glClear(GL_COLOR_BUFFER_BIT);
         }
 
         String drainFrameStats() {

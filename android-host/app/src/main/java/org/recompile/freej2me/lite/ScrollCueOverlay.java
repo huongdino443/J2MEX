@@ -6,11 +6,17 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.widget.FrameLayout;
 import android.widget.ScrollView;
+import eightbitlab.com.blurview.BlurTarget;
+import eightbitlab.com.blurview.BlurView;
+import eightbitlab.com.blurview.BlurViewFacade;
 
 /** Shows a small down-arrow cue only while more vertical content is available. */
 final class ScrollCueOverlay {
@@ -20,6 +26,11 @@ final class ScrollCueOverlay {
     private ScrollCueOverlay() { }
 
     static void install(Activity activity, ScrollView scrollView, int bottomInsetDp) {
+        install(activity, scrollView, bottomInsetDp, null);
+    }
+
+    static void install(Activity activity, ScrollView scrollView, int bottomInsetDp,
+            BlurTarget blurTarget) {
         if (scrollView == null || !(scrollView.getParent() instanceof ViewGroup)) return;
 
         ViewGroup parent = (ViewGroup) scrollView.getParent();
@@ -33,13 +44,42 @@ final class ScrollCueOverlay {
         container.addView(scrollView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        CueView cue = new CueView(activity);
+        int cueWidth = dp(activity, 42);
+        int cueHeight = dp(activity, 34);
+        FrameLayout cue = new FrameLayout(activity);
         cue.setVisibility(View.GONE);
         cue.setAlpha(0f);
         cue.setElevation(dp(activity, 4));
         cue.setContentDescription("Cuộn xuống để xem thêm");
-        int cueWidth = dp(activity, 42);
-        int cueHeight = dp(activity, 34);
+        final BlurViewFacade[] blurController = {null};
+        if (blurTarget != null) {
+            BlurView glass = new BlurView(activity);
+            GradientDrawable glassShape = new GradientDrawable();
+            glassShape.setColor(Color.TRANSPARENT);
+            glassShape.setCornerRadius(cueHeight * 0.5f);
+            glass.setBackground(glassShape);
+            glass.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+            glass.setClipToOutline(true);
+            glass.setClickable(false);
+            glass.setFocusable(false);
+            glass.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            try {
+                blurController[0] = glass.setupWith(blurTarget)
+                        .setFrameClearDrawable(new ColorDrawable(Color.TRANSPARENT))
+                        .setBlurRadius(GlassEffectLevels.blurRadius(GlassEffectLevels.LEVEL_2))
+                        .setOverlayColor(
+                                GlassEffectLevels.overlayColor(GlassEffectLevels.LEVEL_2))
+                        .setBlurAutoUpdate(false);
+                cue.addView(glass, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+            } catch (RuntimeException ignored) {
+                blurController[0] = null;
+            }
+        }
+        CueView cueContent = new CueView(activity, blurController[0] == null);
+        cue.addView(cueContent, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         FrameLayout.LayoutParams cueParams = new FrameLayout.LayoutParams(
                 cueWidth, cueHeight, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         cueParams.bottomMargin = dp(activity, Math.max(0, bottomInsetDp));
@@ -58,13 +98,30 @@ final class ScrollCueOverlay {
             if (shouldShow) {
                 cue.setVisibility(View.VISIBLE);
                 cue.setAlpha(0f);
+                if (blurController[0] != null)
+                    blurController[0].setBlurAutoUpdate(true);
                 cue.animate().alpha(1f).setDuration(140).start();
             } else {
                 cue.animate().alpha(0f).setDuration(120).withEndAction(() -> {
-                    if (!cueVisible[0]) cue.setVisibility(View.GONE);
+                    if (!cueVisible[0]) {
+                        cue.setVisibility(View.GONE);
+                        if (blurController[0] != null)
+                            blurController[0].setBlurAutoUpdate(false);
+                    }
                 }).start();
             }
         };
+        cue.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View view) {
+                if (cueVisible[0] && blurController[0] != null)
+                    blurController[0].setBlurAutoUpdate(true);
+            }
+
+            @Override public void onViewDetachedFromWindow(View view) {
+                if (blurController[0] != null)
+                    blurController[0].setBlurAutoUpdate(false);
+            }
+        });
 
         scrollView.getViewTreeObserver().addOnScrollChangedListener(updateCue::run);
         scrollView.getViewTreeObserver().addOnGlobalLayoutListener(updateCue::run);
@@ -84,13 +141,19 @@ final class ScrollCueOverlay {
 
     private static final class CueView extends View {
         private final Paint backgroundPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint arrowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path arrowPath = new Path();
         private final RectF capsuleBounds = new RectF();
+        private final boolean drawBackground;
 
-        CueView(Activity activity) {
+        CueView(Activity activity, boolean drawBackground) {
             super(activity);
+            this.drawBackground = drawBackground;
             backgroundPaint.setColor(COLOR_CUE_BACKGROUND);
+            borderPaint.setColor(0x66FFFFFF);
+            borderPaint.setStyle(Paint.Style.STROKE);
+            borderPaint.setStrokeWidth(dp(activity, 1));
             arrowPaint.setColor(COLOR_CUE_ARROW);
             arrowPaint.setStyle(Paint.Style.STROKE);
             arrowPaint.setStrokeWidth(dp(activity, 2.5f));
@@ -106,8 +169,15 @@ final class ScrollCueOverlay {
             float centerX = getWidth() * 0.5f;
             float centerY = getHeight() * 0.5f;
             capsuleBounds.set(0, 0, getWidth(), getHeight());
-            canvas.drawRoundRect(capsuleBounds, getHeight() * 0.5f,
-                    getHeight() * 0.5f, backgroundPaint);
+            if (drawBackground) {
+                canvas.drawRoundRect(capsuleBounds, getHeight() * 0.5f,
+                        getHeight() * 0.5f, backgroundPaint);
+            } else {
+                float inset = borderPaint.getStrokeWidth() * 0.5f;
+                capsuleBounds.inset(inset, inset);
+                canvas.drawRoundRect(capsuleBounds, getHeight() * 0.5f,
+                        getHeight() * 0.5f, borderPaint);
+            }
 
             float shaftTop = centerY - getHeight() * 0.19f;
             float shaftBottom = centerY + getHeight() * 0.13f;

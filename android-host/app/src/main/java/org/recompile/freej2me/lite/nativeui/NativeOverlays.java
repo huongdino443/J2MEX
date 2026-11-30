@@ -1,71 +1,129 @@
 package org.recompile.freej2me.lite.nativeui;
 
 import org.recompile.freej2me.lite.R;
+import org.recompile.freej2me.lite.GlassEffectLevels;
 
 import android.content.Context;
 import android.view.ContextThemeWrapper;
 import android.graphics.drawable.ColorDrawable;
 import android.view.*;
 import android.widget.*;
+import eightbitlab.com.blurview.BlurTarget;
+import eightbitlab.com.blurview.BlurView;
 import java.util.ArrayList;
 import org.recompile.freej2me.protocol.NativeScreen;
 
 /** Native command popup and Alert/progress presentation; never writes Canvas pixels. */
 public final class NativeOverlays {
+    private static final int OUTSIDE_DIM_COLOR = 0x4D000000;
+    private static final int GAMEPAD_COMMAND_SAFE_GAP_DP = 8;
     public interface Events { void send(NativeScreen.Event event); }
+    public interface GlassListener {
+        void onPopupBlurChanged(BlurView blurView, boolean shown, int cornerRadiusDp);
+    }
     private final Context context;
     private final Events events;
+    private final GlassListener glassListener;
+    private final BlurTarget popupBlurTarget;
+    private final BlurTarget gameplayBlurTarget;
+    private final FrameLayout dimHost;
     private NativeScreen shown;
     private PopupWindow popup;
+    private NativeGlassPopupSurface popupGlass;
+    private View dimLayer;
     private ListView list;
     private int focus;
     private long sequence;
     private boolean programmatic;
 
-    public NativeOverlays(Context context, Events events) {
+    public NativeOverlays(Context context, Events events, BlurTarget popupBlurTarget,
+            BlurTarget gameplayBlurTarget, FrameLayout dimHost,
+            GlassListener glassListener) {
         this.context = new ContextThemeWrapper(context, R.style.NativeLcdUiTheme);
         this.events = events;
+        this.popupBlurTarget = popupBlurTarget;
+        this.gameplayBlurTarget = gameplayBlurTarget;
+        this.dimHost = dimHost;
+        this.glassListener = glassListener;
     }
+
     private int dp(int n) { return Math.round(n * context.getResources().getDisplayMetrics().density); }
     private void bind(NativeScreen next) {
         if (shown == null || shown.epoch != next.epoch) sequence = next.acknowledgedSequence;
         else sequence = Math.max(sequence, next.acknowledgedSequence);
         shown = next;
     }
-    public void showCommands(NativeScreen next, View anchor, int bottomInset) {
-        boolean same = shown != null && shown.epoch == next.epoch && popup != null && popup.isShowing();
+    public void showCommands(NativeScreen next, View anchor, int bottomInset,
+            boolean gameplayVisible, int landscapeLeftSafeInset,
+            boolean landscapeWideDisplay) {
+        boolean same = shown != null && shown.epoch == next.epoch
+                && popup != null && popup.isShowing();
         if (!same) clear();
         bind(next);
 
         final ArrayList<NativeScreen.Action> actions = new ArrayList<>(next.commands);
-        CharSequence[] labels = new CharSequence[actions.size()];
-        for (int i = 0; i < actions.size(); i++) labels[i] = actions.get(i).label;
         android.graphics.Rect visibleFrame = new android.graphics.Rect();
         anchor.getWindowVisibleDisplayFrame(visibleFrame);
         int[] anchorLocation = new int[2];
         anchor.getLocationOnScreen(anchorLocation);
         int leftInset = Math.max(dp(8), anchorLocation[0] - visibleFrame.left);
-        int width = NativeUiStyle.menuWidth(
-                context, labels, visibleFrame.width(), leftInset);
+        boolean landscape = visibleFrame.width() > visibleFrame.height();
         int topInset = dp(8);
+        int popupBottomInset = Math.max(0, bottomInset) + (landscape ? topInset : 0);
+        if (landscape && landscapeWideDisplay) {
+            int[] hostLocation = new int[2];
+            if (dimHost != null) dimHost.getLocationOnScreen(hostLocation);
+            int desiredScreenLeft = visibleFrame.left + leftInset;
+            // Insets are window-local; showAtLocation offsets are relative to
+            // the host, so convert before adding the extra landscape breathing room.
+            int safeScreenLeft = Math.max(visibleFrame.left,
+                    hostLocation[0] + Math.max(0, landscapeLeftSafeInset))
+                    + dp(GAMEPAD_COMMAND_SAFE_GAP_DP);
+            leftInset = Math.max(0,
+                    Math.max(desiredScreenLeft, safeScreenLeft) - hostLocation[0]);
+        }
+        int width = NativeUiStyle.commandMenuWidth(
+                context, visibleFrame.width(), leftInset);
         int availableHeight = Math.max(0,
-                visibleFrame.height() - Math.max(0, bottomInset) - topInset);
+                visibleFrame.height() - popupBottomInset - topInset);
         int height = NativeUiStyle.menuHeight(context, actions.size(), availableHeight);
 
         if (!same) {
             focus = 0;
             list = new ListView(context);
-            list.setBackground(NativeUiStyle.menuSurface(context));
+            BlurTarget blurTarget = gameplayVisible && gameplayBlurTarget != null
+                    ? gameplayBlurTarget : popupBlurTarget;
+            if (NativeUiStyle.isFrostedGlassEnabled() && blurTarget != null) {
+                list.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+                popupGlass = new NativeGlassPopupSurface(context, blurTarget, list,
+                        NativeUiStyle.MENU_RADIUS_DP, false, GlassEffectLevels.LEVEL_1);
+            } else {
+                list.setBackground(NativeUiStyle.menuSurface(context));
+                popupGlass = null;
+            }
             list.setClipToOutline(true);
             list.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
             list.setPadding(dp(1), dp(1), dp(1), dp(1));
             list.setDivider(new ColorDrawable(android.graphics.Color.TRANSPARENT));
             list.setDividerHeight(0);
-            popup = new PopupWindow(list, width, height, false);
+            View popupContent = popupGlass == null ? list : popupGlass;
+            popup = new PopupWindow(popupContent, width, height, false);
             popup.setBackgroundDrawable(new ColorDrawable(android.graphics.Color.TRANSPARENT));
             popup.setElevation(dp(8));
-            popup.setOutsideTouchable(true);
-            popup.setOnDismissListener(() -> { if (!programmatic) dispatch(NativeScreen.Event.BACK, 0); });
+            popup.setOutsideTouchable(false);
+            popup.setOnDismissListener(() -> {
+                removeDimLayer();
+                if (popupGlass != null) {
+                    popupGlass.stopBlur();
+                    if (glassListener != null)
+                        glassListener.onPopupBlurChanged(popupGlass.blurView(), false,
+                                NativeUiStyle.MENU_RADIUS_DP);
+                }
+                popupGlass = null;
+                popup = null;
+                list = null;
+                if (!programmatic) dispatch(NativeScreen.Event.BACK, 0);
+            });
             list.setOnItemClickListener((parent, view, position, id) -> select(position));
         } else {
             popup.setWidth(width);
@@ -87,10 +145,46 @@ public final class NativeOverlays {
                 return view;
             }
         });
-        if (!same) popup.showAtLocation(anchor,
-                Gravity.BOTTOM | Gravity.LEFT, leftInset, bottomInset);
-        else popup.update(leftInset, bottomInset, width, height);
+        if (!same) showDimLayer();
+        if (!same) {
+            popup.showAtLocation(anchor, Gravity.BOTTOM | Gravity.LEFT,
+                    leftInset, popupBottomInset);
+        } else {
+            popup.update(leftInset, popupBottomInset, width, height);
+        }
+        if (!same && popupGlass != null) {
+            if (glassListener != null)
+                glassListener.onPopupBlurChanged(popupGlass.blurView(), true,
+                        NativeUiStyle.MENU_RADIUS_DP);
+            popupGlass.invalidateBlur();
+        }
         list.setSelection(focus);
+    }
+
+    public void refreshForCurrentViewport(View anchor, int bottomInset,
+            boolean gameplayVisible, int landscapeLeftSafeInset,
+            boolean landscapeWideDisplay) {
+        if (shown == null || popup == null || !popup.isShowing()) return;
+        showCommands(shown, anchor, bottomInset, gameplayVisible,
+                landscapeLeftSafeInset, landscapeWideDisplay);
+    }
+
+    private void showDimLayer() {
+        if (dimHost == null) return;
+        removeDimLayer();
+        dimLayer = new View(context);
+        dimLayer.setBackgroundColor(OUTSIDE_DIM_COLOR);
+        dimLayer.setClickable(true);
+        dimLayer.setOnClickListener(view -> back());
+        dimHost.addView(dimLayer, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private void removeDimLayer() {
+        if (dimLayer != null && dimLayer.getParent() instanceof ViewGroup)
+            ((ViewGroup) dimLayer.getParent()).removeView(dimLayer);
+        dimLayer = null;
     }
     private void select(int position) {
         if (shown == null || position < 0 || position >= shown.commands.size()) return;
@@ -99,7 +193,7 @@ public final class NativeOverlays {
         closePopup();
     }
     public boolean key(int code, boolean down) {
-        if (popup == null || !popup.isShowing()) return false;
+        if (!isOpen()) return false;
         if (!down) return true;
         if (code == -1 || code == 50) focus--;
         else if (code == -2 || code == 56) focus++;
@@ -113,10 +207,13 @@ public final class NativeOverlays {
         return true;
     }
     public boolean back() {
-        if (popup != null && popup.isShowing()) {
+        if (isOpen()) {
             dispatch(NativeScreen.Event.BACK, 0); closePopup(); return true;
         }
         return false;
+    }
+    private boolean isOpen() {
+        return popup != null && popup.isShowing();
     }
     private void dispatch(int action, int target) {
         if (shown == null) return;
@@ -127,6 +224,14 @@ public final class NativeOverlays {
     private void closePopup() {
         programmatic = true;
         if (popup != null) popup.dismiss();
+        removeDimLayer();
+        if (popupGlass != null) {
+            popupGlass.stopBlur();
+            if (glassListener != null)
+                glassListener.onPopupBlurChanged(popupGlass.blurView(), false,
+                        NativeUiStyle.MENU_RADIUS_DP);
+        }
+        popupGlass = null;
         popup = null; list = null;
         programmatic = false;
     }

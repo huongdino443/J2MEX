@@ -205,6 +205,10 @@ public final class GamepadEditorActivity extends LocalizedActivity {
         button.setMinimumHeight(0);
         button.setMinWidth(0);
         button.setMinimumWidth(0);
+        if (action == 3) {
+            button.setElevation(0f);
+            button.setStateListAnimator(null);
+        }
         button.setSelected(action == 0 && gridEnabled);
         if (action == 0 && gridEnabled) button.setTextColor(TOOL_TEXT_ON_ACCENT);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -1, 1);

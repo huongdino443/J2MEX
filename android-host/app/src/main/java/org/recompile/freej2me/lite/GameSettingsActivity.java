@@ -8,6 +8,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -16,6 +17,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.view.WindowManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -26,7 +28,16 @@ import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
+import eightbitlab.com.blurview.BlurTarget;
+import eightbitlab.com.blurview.BlurView;
+import eightbitlab.com.blurview.BlurViewFacade;
 import java.io.File;
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public final class GameSettingsActivity extends LocalizedActivity {
     static final String EXTRA_JAR = "game_settings.jar";
@@ -39,9 +50,11 @@ public final class GameSettingsActivity extends LocalizedActivity {
     private static final int COLOR_ROW_ACTIVE = Color.rgb(35, 46, 62);
     private static final int COLOR_BORDER = Color.rgb(61, 74, 94);
     private static final int COLOR_TEXT = Color.rgb(232, 239, 247);
-    private static final int COLOR_MUTED = Color.rgb(157, 170, 187);
+    private static final int COLOR_MUTED = 0x80FFFFFF;
+    private static final int COLOR_CONTROL_MUTED = Color.rgb(157, 170, 187);
     private static final int COLOR_ACCENT = Color.rgb(185, 195, 255);
     private static final int VALUE_BUTTON_WIDTH_DP = 150;
+    private static final int BACKDROP_DIM_COLOR = 0x1A000000;
     private static final String[] PRESETS = {
             "240 × 320", "320 × 240", "320 × 480", "352 × 416", "360 × 640", "480 × 800"
     };
@@ -75,13 +88,28 @@ public final class GameSettingsActivity extends LocalizedActivity {
     private TextView deleteTemplateButton;
     private PopupWindow activePopup;
     private View activePopupDim;
+    private boolean frostedGlassActive;
+    private BlurTarget settingsBackdropTarget;
+    private LauncherWallpaperView settingsWallpaperView;
+    private ExecutorService wallpaperWorker;
+    private final ArrayList<BlurViewFacade> settingsBlurControllers = new ArrayList<>();
+    private final Map<View, BlurViewFacade> glassControllerByContent = new IdentityHashMap<>();
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        getWindow().setStatusBarColor(COLOR_BACKGROUND);
-        getWindow().setNavigationBarColor(COLOR_BACKGROUND);
+        frostedGlassActive = AppPreferences.frostedGlassEnabled(this);
+        String selectedWallpaper = frostedGlassActive
+                ? AppPreferences.launcherWallpaperUri(this) : null;
+        boolean customWallpaper = selectedWallpaper != null && !selectedWallpaper.isEmpty();
+        getWindow().setStatusBarColor(customWallpaper ? Color.TRANSPARENT : COLOR_BACKGROUND);
+        getWindow().setNavigationBarColor(customWallpaper
+                ? Color.TRANSPARENT : COLOR_BACKGROUND);
         CutoutSafeArea.configureWindow(getWindow());
+        View decor = getWindow().getDecorView();
+        decor.setSystemUiVisibility(decor.getSystemUiVisibility()
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
 
         String jarPath = getIntent().getStringExtra(EXTRA_JAR);
         if (jarPath == null || jarPath.isEmpty()) {
@@ -99,10 +127,37 @@ public final class GameSettingsActivity extends LocalizedActivity {
                 this, settings.gamepadLayoutId);
         restoreTransientSettings(state);
 
+        FrameLayout screenRoot = new FrameLayout(this);
+        if (frostedGlassActive) {
+            settingsBackdropTarget = new BlurTarget(this);
+            settingsBackdropTarget.setBackgroundColor(Color.TRANSPARENT);
+            View background = new View(this);
+            background.setBackgroundColor(COLOR_BACKGROUND);
+            settingsBackdropTarget.addView(background, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            screenRoot.addView(settingsBackdropTarget, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            if (customWallpaper) {
+                wallpaperWorker = Executors.newSingleThreadExecutor();
+                settingsWallpaperView = new LauncherWallpaperView(this);
+                settingsBackdropTarget.addView(settingsWallpaperView,
+                        new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT));
+                View dimmer = new View(this);
+                dimmer.setBackgroundColor(BACKDROP_DIM_COLOR);
+                dimmer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                settingsBackdropTarget.addView(dimmer, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+            }
+        }
+
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(COLOR_BACKGROUND);
-        CutoutSafeArea.install(root);
+        root.setBackgroundColor(frostedGlassActive ? Color.TRANSPARENT : COLOR_BACKGROUND);
+        CutoutSafeArea.install(root, true);
+        screenRoot.addView(root, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         LinearLayout toolbar = new LinearLayout(this);
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
@@ -111,15 +166,15 @@ public final class GameSettingsActivity extends LocalizedActivity {
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(60)));
 
         TextView cancel = actionButton("Hủy", false);
-        toolbar.addView(cancel, new LinearLayout.LayoutParams(dp(82), dp(42)));
+        toolbar.addView(wrapGlassActionButton(cancel, 24),
+                new LinearLayout.LayoutParams(dp(82), dp(42)));
         TextView title = new TextView(this);
-        title.setText(gameTitle);
+        MainActivity.setTextWithLiteralDots(title, gameTitle, 1);
         title.setTextColor(COLOR_TEXT);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         title.setGravity(Gravity.CENTER);
         title.setSingleLine(true);
-        title.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         titleParams.setMargins(dp(8), 0, dp(8), 0);
@@ -129,7 +184,7 @@ public final class GameSettingsActivity extends LocalizedActivity {
         save.setOnClickListener(view -> saveAndReturn());
         cancel.setOnClickListener(view -> finish());
 
-        settingsScroll = new ScrollView(this);
+        settingsScroll = new EdgeFadeScrollView(this);
         settingsScroll.setFillViewport(true);
         settingsScroll.setClipToPadding(false);
         LinearLayout.LayoutParams scrollParams = new LinearLayout.LayoutParams(
@@ -232,13 +287,15 @@ public final class GameSettingsActivity extends LocalizedActivity {
         actionsParams.topMargin = dp(4);
         gamepadCard.addView(templateActions, actionsParams);
         TextView createTemplateButton = actionButton("Tạo mẫu", false);
-        templateActions.addView(createTemplateButton, new LinearLayout.LayoutParams(0, dp(42), 1f));
+        templateActions.addView(wrapGlassActionButton(createTemplateButton, 24),
+                new LinearLayout.LayoutParams(0, dp(42), 1f));
         editTemplateButton = actionButton("Sửa", false);
         LinearLayout.LayoutParams editParams = new LinearLayout.LayoutParams(0, dp(42), .75f);
         editParams.setMargins(dp(6), 0, dp(6), 0);
-        templateActions.addView(editTemplateButton, editParams);
+        templateActions.addView(wrapGlassActionButton(editTemplateButton, 24), editParams);
         deleteTemplateButton = actionButton("Xóa", false);
-        templateActions.addView(deleteTemplateButton, new LinearLayout.LayoutParams(0, dp(42), .75f));
+        templateActions.addView(wrapGlassActionButton(deleteTemplateButton, 24),
+                new LinearLayout.LayoutParams(0, dp(42), .75f));
         createTemplateButton.setOnClickListener(view -> openGamepadEditor(null));
         editTemplateButton.setOnClickListener(view -> chooseCustomTemplate(false));
         deleteTemplateButton.setOnClickListener(view -> chooseCustomTemplate(true));
@@ -252,7 +309,19 @@ public final class GameSettingsActivity extends LocalizedActivity {
             heightInput.setText(state.getString("game_settings.height_input",
                     heightInput.getText().toString()));
         }
-        setContentView(root);
+        setContentView(screenRoot);
+        if (customWallpaper && settingsWallpaperView != null && wallpaperWorker != null) {
+            Uri wallpaperUri = Uri.parse(selectedWallpaper);
+            settingsWallpaperView.load(wallpaperUri, wallpaperWorker,
+                    new LauncherWallpaperView.LoadCallback() {
+                        @Override public void onLoaded() { }
+
+                        @Override public void onFailed(Exception error) {
+                            android.util.Log.e("GameSettingsActivity",
+                                    "Could not load selected launcher wallpaper.", error);
+                        }
+                    });
+        }
         if (state != null) {
             int scrollY = Math.max(0, state.getInt("game_settings.scroll_y", 0));
             settingsScroll.post(() -> settingsScroll.scrollTo(0, scrollY));
@@ -327,7 +396,8 @@ public final class GameSettingsActivity extends LocalizedActivity {
         content.addView(row, rowParams);
 
         widthInput = dimensionInput(settings.canvasWidth);
-        row.addView(widthInput, new LinearLayout.LayoutParams(0, dp(44), 1f));
+        row.addView(wrapGlassInput(widthInput, 12),
+                new LinearLayout.LayoutParams(0, dp(44), 1f));
 
         TextView swap = bodyText("↔", 22);
         swap.setGravity(Gravity.CENTER);
@@ -340,7 +410,8 @@ public final class GameSettingsActivity extends LocalizedActivity {
         });
 
         heightInput = dimensionInput(settings.canvasHeight);
-        row.addView(heightInput, new LinearLayout.LayoutParams(0, dp(44), 1f));
+        row.addView(wrapGlassInput(heightInput, 12),
+                new LinearLayout.LayoutParams(0, dp(44), 1f));
 
         TextView preset = bodyText("☰", 22);
         preset.setGravity(Gravity.CENTER);
@@ -360,8 +431,99 @@ public final class GameSettingsActivity extends LocalizedActivity {
         input.setInputType(InputType.TYPE_CLASS_NUMBER);
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(4)});
         input.setPadding(dp(8), 0, dp(8), 0);
-        input.setBackground(round(COLOR_SURFACE, 12, COLOR_BORDER));
+        input.setBackground(frostedGlassActive && settingsBackdropTarget != null
+                ? glassInputOutline(12)
+                : round(COLOR_SURFACE, 12, COLOR_BORDER));
         return input;
+    }
+
+    private View wrapGlassInput(EditText input, int cornerRadius) {
+        if (!frostedGlassActive || settingsBackdropTarget == null) return input;
+        FrameLayout surface = new FrameLayout(this);
+        surface.setBackground(round(Color.TRANSPARENT, cornerRadius, Color.TRANSPARENT));
+        surface.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+        surface.setClipToOutline(true);
+        surface.setElevation(dp(7));
+
+        BlurView glass = new BlurView(this);
+        glass.setBackground(round(Color.TRANSPARENT, cornerRadius, 0));
+        glass.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+        glass.setClipToOutline(true);
+        glass.setClickable(false);
+        glass.setFocusable(false);
+        glass.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        BlurViewFacade controller = glass.setupWith(settingsBackdropTarget)
+                .setFrameClearDrawable(new ColorDrawable(Color.TRANSPARENT))
+                .setBlurRadius(GlassEffectLevels.blurRadius(GlassEffectLevels.LEVEL_2))
+                .setOverlayColor(GlassEffectLevels.overlayColor(GlassEffectLevels.LEVEL_2))
+                .setBlurAutoUpdate(true);
+        settingsBlurControllers.add(controller);
+        surface.addView(glass, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        surface.addView(input, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        return surface;
+    }
+
+    private View wrapGlassActionButton(TextView button, int cornerRadius) {
+        if (!frostedGlassActive || settingsBackdropTarget == null) return button;
+        button.setBackground(glassControlOutline(cornerRadius));
+        button.setElevation(0);
+        return createGlassSurface(button, cornerRadius, GlassEffectLevels.LEVEL_2, 4);
+    }
+
+    private FrameLayout createGlassSurface(View content, int cornerRadius,
+            int glassLevel, float elevationDp) {
+        FrameLayout surface = new FrameLayout(this);
+        surface.setBackground(round(Color.TRANSPARENT, cornerRadius, Color.TRANSPARENT));
+        surface.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+        surface.setClipToOutline(true);
+        surface.setElevation(dp(elevationDp));
+
+        BlurView glass = new BlurView(this);
+        glass.setBackground(round(Color.TRANSPARENT, cornerRadius, 0));
+        glass.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+        glass.setClipToOutline(true);
+        glass.setClickable(false);
+        glass.setFocusable(false);
+        glass.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        BlurViewFacade controller = glass.setupWith(settingsBackdropTarget)
+                .setFrameClearDrawable(new ColorDrawable(Color.TRANSPARENT))
+                .setBlurRadius(GlassEffectLevels.blurRadius(glassLevel))
+                .setOverlayColor(GlassEffectLevels.overlayColor(glassLevel))
+                .setBlurAutoUpdate(true);
+        settingsBlurControllers.add(controller);
+        glassControllerByContent.put(content, controller);
+        surface.addView(glass, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        surface.addView(content, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        return surface;
+    }
+
+    private StateListDrawable glassInputOutline(int cornerRadius) {
+        StateListDrawable backgrounds = new StateListDrawable();
+        backgrounds.addState(new int[]{android.R.attr.state_focused},
+                round(Color.TRANSPARENT, cornerRadius, COLOR_ACCENT));
+        backgrounds.addState(new int[]{android.R.attr.state_pressed},
+                new GlassEdgeDrawable(dp(cornerRadius), dp(1.1f)));
+        backgrounds.addState(new int[0],
+                new GlassEdgeDrawable(dp(cornerRadius), dp(1.1f)));
+        return backgrounds;
+    }
+
+    private StateListDrawable glassControlOutline(int cornerRadius) {
+        StateListDrawable backgrounds = new StateListDrawable();
+        backgrounds.addState(new int[]{-android.R.attr.state_enabled},
+                new GlassEdgeDrawable(dp(cornerRadius), dp(1.1f)));
+        backgrounds.addState(new int[]{android.R.attr.state_focused},
+                round(Color.TRANSPARENT, cornerRadius, COLOR_ACCENT));
+        backgrounds.addState(new int[]{android.R.attr.state_pressed},
+                new GlassEdgeDrawable(dp(cornerRadius), dp(1.1f)));
+        backgrounds.addState(new int[0],
+                new GlassEdgeDrawable(dp(cornerRadius), dp(1.1f)));
+        return backgrounds;
     }
 
     private Switch addSwitch(LinearLayout parent, String label, boolean checked) {
@@ -373,7 +535,7 @@ public final class GameSettingsActivity extends LocalizedActivity {
         control.setPadding(dp(2), 0, dp(2), 0);
         control.setThumbTintList(new ColorStateList(
                 new int[][]{{android.R.attr.state_checked}, {}},
-                new int[]{COLOR_ACCENT, COLOR_MUTED}));
+                new int[]{COLOR_ACCENT, COLOR_CONTROL_MUTED}));
         control.setTrackTintList(new ColorStateList(
                 new int[][]{{android.R.attr.state_checked}, {}},
                 new int[]{0xFF5368D8, 0xFF46505D}));
@@ -410,14 +572,42 @@ public final class GameSettingsActivity extends LocalizedActivity {
     }
 
     private LinearLayout settingsCard(LinearLayout parent) {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(14), dp(14), dp(14), dp(14));
-        card.setBackground(round(COLOR_CARD, 18, COLOR_BORDER));
+        FrameLayout surface = new FrameLayout(this);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         params.topMargin = dp(10);
-        parent.addView(card, params);
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(14), dp(14), dp(14), dp(14));
+        if (frostedGlassActive && settingsBackdropTarget != null) {
+            surface.setBackground(round(Color.TRANSPARENT, 18, Color.TRANSPARENT));
+            surface.setClipToOutline(true);
+            surface.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+            surface.setElevation(dp(4));
+            card.setBackgroundColor(Color.TRANSPARENT);
+
+            BlurView glass = new BlurView(this);
+            glass.setBackground(round(Color.TRANSPARENT, 18, 0));
+            glass.setClipToOutline(true);
+            glass.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+            glass.setClickable(false);
+            glass.setFocusable(false);
+            glass.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            BlurViewFacade controller = glass.setupWith(settingsBackdropTarget)
+                    .setFrameClearDrawable(new ColorDrawable(Color.TRANSPARENT))
+                    .setBlurRadius(GlassEffectLevels.blurRadius(GlassEffectLevels.MORE_CARDS))
+                    .setOverlayColor(GlassEffectLevels.overlayColor(GlassEffectLevels.MORE_CARDS))
+                    .setBlurAutoUpdate(true);
+            settingsBlurControllers.add(controller);
+            surface.addView(glass, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        } else {
+            card.setBackground(round(COLOR_CARD, 18, COLOR_BORDER));
+        }
+        surface.addView(card, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        parent.addView(surface, params);
         return card;
     }
 
@@ -459,6 +649,12 @@ public final class GameSettingsActivity extends LocalizedActivity {
                 primary ? COLOR_ACCENT : COLOR_BORDER));
         button.setClickable(true);
         button.setFocusable(true);
+        if ("Lưu".equals(label)) {
+            button.setElevation(0f);
+            button.setStateListAnimator(null);
+        } else if (frostedGlassActive) {
+            button.setElevation(dp(primary ? 5 : 4));
+        }
         return button;
     }
 
@@ -524,7 +720,7 @@ public final class GameSettingsActivity extends LocalizedActivity {
         content.addView(buttons, buttonsParams);
         TextView cancel = actionButton("Hủy", false);
         LinearLayout.LayoutParams cancelParams = new LinearLayout.LayoutParams(0, dp(44), 1f);
-        buttons.addView(cancel, cancelParams);
+        buttons.addView(wrapGlassActionButton(cancel, 24), cancelParams);
         TextView remove = actionButton("Xóa", true);
         LinearLayout.LayoutParams removeParams = new LinearLayout.LayoutParams(0, dp(44), 1f);
         removeParams.leftMargin = dp(10);
@@ -589,9 +785,29 @@ public final class GameSettingsActivity extends LocalizedActivity {
         if (editTemplateButton == null || deleteTemplateButton == null) return;
         boolean editable = !GamepadTemplateLibrary.custom(this).isEmpty();
         editTemplateButton.setEnabled(editable);
-        editTemplateButton.setAlpha(editable ? 1f : .45f);
         deleteTemplateButton.setEnabled(editable);
-        deleteTemplateButton.setAlpha(editable ? 1f : .45f);
+        if (frostedGlassActive && settingsBackdropTarget != null) {
+            editTemplateButton.setAlpha(1f);
+            editTemplateButton.setTextColor(editable ? COLOR_TEXT : COLOR_MUTED);
+            deleteTemplateButton.setAlpha(1f);
+            deleteTemplateButton.setTextColor(editable ? COLOR_TEXT : COLOR_MUTED);
+            setGlassSurfaceLevel(editTemplateButton,
+                    editable ? GlassEffectLevels.LEVEL_2 : GlassEffectLevels.LEVEL_1);
+            setGlassSurfaceLevel(deleteTemplateButton,
+                    editable ? GlassEffectLevels.LEVEL_2 : GlassEffectLevels.LEVEL_1);
+        } else {
+            editTemplateButton.setTextColor(COLOR_TEXT);
+            editTemplateButton.setAlpha(editable ? 1f : .45f);
+            deleteTemplateButton.setTextColor(COLOR_TEXT);
+            deleteTemplateButton.setAlpha(editable ? 1f : .45f);
+        }
+    }
+
+    private void setGlassSurfaceLevel(View content, int level) {
+        BlurViewFacade controller = glassControllerByContent.get(content);
+        if (controller == null) return;
+        controller.setBlurRadius(GlassEffectLevels.blurRadius(level));
+        controller.setOverlayColor(GlassEffectLevels.overlayColor(level));
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
@@ -682,7 +898,7 @@ public final class GameSettingsActivity extends LocalizedActivity {
         }
 
         if (contentHeight > maxListHeight) {
-            ScrollView listScroll = new ScrollView(this);
+            ScrollView listScroll = new EdgeFadeScrollView(this);
             listScroll.setFillViewport(false);
             listScroll.setVerticalScrollBarEnabled(false);
             listScroll.addView(list, new ScrollView.LayoutParams(
@@ -699,11 +915,19 @@ public final class GameSettingsActivity extends LocalizedActivity {
 
     private StateListDrawable choiceRowBackground() {
         StateListDrawable states = new StateListDrawable();
-        GradientDrawable active = new GradientDrawable();
-        active.setColor(COLOR_ROW_ACTIVE);
-        states.addState(new int[]{android.R.attr.state_pressed},
-                active);
-        states.addState(new int[0], round(Color.TRANSPARENT, 12, Color.TRANSPARENT));
+        boolean useGlass = frostedGlassActive && settingsBackdropTarget != null;
+        android.graphics.drawable.Drawable active;
+        if (useGlass) {
+            active = new ColorDrawable(GlassEffectLevels.ACTIVE_NEUTRAL_OVERLAY_COLOR);
+        } else {
+            GradientDrawable fallback = new GradientDrawable();
+            fallback.setColor(COLOR_ROW_ACTIVE);
+            active = fallback;
+        }
+        states.addState(new int[]{android.R.attr.state_pressed}, active);
+        states.addState(new int[0], useGlass
+                ? new ColorDrawable(Color.TRANSPARENT)
+                : round(Color.TRANSPARENT, 12, Color.TRANSPARENT));
         return states;
     }
 
@@ -737,7 +961,42 @@ public final class GameSettingsActivity extends LocalizedActivity {
         int screenWidth = getResources().getDisplayMetrics().widthPixels;
         int popupWidth = Math.min(dp(AppPopupDimensions.MAX_POPUP_WIDTH_DP),
                 screenWidth - dp(AppPopupDimensions.SCREEN_EDGE_GUTTER_DP * 2));
-        PopupWindow popup = new PopupWindow(panel, popupWidth,
+        View popupContent = panel;
+        final BlurViewFacade[] popupGlassController = new BlurViewFacade[1];
+        if (frostedGlassActive && settingsBackdropTarget != null) {
+            int cornerRadius = AppPopupDimensions.PANEL_CORNER_RADIUS_DP;
+            panel.setBackground(new ColorDrawable(Color.TRANSPARENT));
+            panel.setClipToOutline(true);
+            panel.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+
+            FrameLayout glassContainer = new FrameLayout(this);
+            GradientDrawable shape = new GradientDrawable();
+            shape.setColor(Color.TRANSPARENT);
+            shape.setCornerRadius(dp(cornerRadius));
+            glassContainer.setBackground(shape);
+            glassContainer.setClipToOutline(true);
+            glassContainer.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+
+            BlurView glass = new BlurView(this);
+            glass.setBackground(round(Color.TRANSPARENT, cornerRadius, 0));
+            glass.setClipToOutline(true);
+            glass.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+            glass.setClickable(false);
+            glass.setFocusable(false);
+            glass.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            popupGlassController[0] = glass.setupWith(settingsBackdropTarget)
+                    .setFrameClearDrawable(new ColorDrawable(Color.TRANSPARENT))
+                    .setBlurRadius(GlassEffectLevels.blurRadius(GlassEffectLevels.POPUP))
+                    .setOverlayColor(GlassEffectLevels.overlayColor(GlassEffectLevels.POPUP))
+                    .setBlurAutoUpdate(true);
+            settingsBlurControllers.add(popupGlassController[0]);
+            glassContainer.addView(glass, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            glassContainer.addView(panel, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            popupContent = glassContainer;
+        }
+        PopupWindow popup = new PopupWindow(popupContent, popupWidth,
                 ViewGroup.LayoutParams.WRAP_CONTENT, true);
         popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         popup.setElevation(dp(AppPopupDimensions.POPUP_ELEVATION_DP));
@@ -747,6 +1006,11 @@ public final class GameSettingsActivity extends LocalizedActivity {
         activePopup = popup;
         activePopupDim = dim;
         popup.setOnDismissListener(() -> {
+            if (popupGlassController[0] != null) {
+                popupGlassController[0].setBlurAutoUpdate(false);
+                settingsBlurControllers.remove(popupGlassController[0]);
+            }
+            disableGlassSurfacesWithin(panel);
             if (dim.getParent() instanceof ViewGroup) {
                 ((ViewGroup) dim.getParent()).removeView(dim);
             }
@@ -757,6 +1021,28 @@ public final class GameSettingsActivity extends LocalizedActivity {
         });
         popup.showAtLocation(contentRoot, Gravity.CENTER, 0, 0);
         return popup;
+    }
+
+    private void disableGlassSurfacesWithin(View ancestor) {
+        Iterator<Map.Entry<View, BlurViewFacade>> iterator =
+                glassControllerByContent.entrySet().iterator();
+        while (iterator.hasNext()) {
+            Map.Entry<View, BlurViewFacade> entry = iterator.next();
+            if (!isWithinView(entry.getKey(), ancestor)) continue;
+            entry.getValue().setBlurAutoUpdate(false);
+            settingsBlurControllers.remove(entry.getValue());
+            iterator.remove();
+        }
+    }
+
+    private boolean isWithinView(View view, View ancestor) {
+        View current = view;
+        while (current != null) {
+            if (current == ancestor) return true;
+            android.view.ViewParent parent = current.getParent();
+            current = parent instanceof View ? (View) parent : null;
+        }
+        return false;
     }
 
     private void updateCanvasControlAvailability() {
@@ -827,7 +1113,28 @@ public final class GameSettingsActivity extends LocalizedActivity {
                 getResources().getDisplayMetrics()));
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        for (BlurViewFacade controller : settingsBlurControllers)
+            controller.setBlurAutoUpdate(true);
+    }
+
+    @Override protected void onPause() {
+        for (BlurViewFacade controller : settingsBlurControllers)
+            controller.setBlurAutoUpdate(false);
+        super.onPause();
+    }
+
     @Override protected void onDestroy() {
+        for (BlurViewFacade controller : settingsBlurControllers)
+            controller.setBlurAutoUpdate(false);
+        settingsBlurControllers.clear();
+        glassControllerByContent.clear();
+        if (settingsWallpaperView != null) settingsWallpaperView.clear();
+        if (wallpaperWorker != null) {
+            wallpaperWorker.shutdownNow();
+            wallpaperWorker = null;
+        }
         if (activePopup != null) activePopup.dismiss();
         if (activePopupDim != null && activePopupDim.getParent() instanceof ViewGroup) {
             ((ViewGroup) activePopupDim.getParent()).removeView(activePopupDim);

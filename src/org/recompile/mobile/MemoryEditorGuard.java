@@ -13,7 +13,7 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.Locale;
 
-/** Restricts memory editing after a game uses an external network connection. */
+/** Applies a confirmed memory-editor session lock to external game connections. */
 public final class MemoryEditorGuard {
     private static boolean editorOpen;
     private static boolean editorUsed;
@@ -27,9 +27,9 @@ public final class MemoryEditorGuard {
         pendingExternalConnections = 0;
     }
 
-    public static synchronized boolean openEditor(boolean networkAvailable) {
+    public static synchronized boolean openEditor(boolean confirmationAccepted) {
+        if (!confirmationAccepted) return false;
         if (pendingExternalConnections > 0) return false;
-        if (networkAvailable && !editorUsed) return false;
         editorOpen = true;
         editorUsed = true;
         return true;

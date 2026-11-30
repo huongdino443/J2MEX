@@ -4,7 +4,10 @@ import android.app.Activity;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.RectF;
+import android.graphics.Region;
+import android.os.Build;
 import android.view.MotionEvent;
 import android.view.View;
 import java.util.ArrayList;
@@ -23,12 +26,22 @@ final class GamepadControlView extends View {
         void onKey(int code, boolean down);
     }
 
-    static final int KEY_BG = 0x8026262E;
+    static final int KEY_BG = 0x60404752;
     static final int KEY_PRESSED_BG = 0xDCB9C3FF;
     static final int KEY_STROKE = 0x80DCE1EB;
     static final int JOYSTICK_IDLE = 0xD9BCBCC0;
-    static final int JOYSTICK_STROKE = 0xD092949A;
+    static final int JOYSTICK_STROKE = 0x8EA1A6B0;
     private static final int[] JOYSTICK_DIRECTIONS = {-1, -4, -2, -3};
+
+    static final class GlassOcclusion {
+        final RectF bounds;
+        final float cornerRadius;
+
+        GlassOcclusion(RectF bounds, float cornerRadius) {
+            this.bounds = new RectF(bounds);
+            this.cornerRadius = Math.max(0f, cornerRadius);
+        }
+    }
 
     private static final class KeySpec {
         final String label;
@@ -64,6 +77,8 @@ final class GamepadControlView extends View {
     private KeySink sink;
     private GamepadTemplate template;
     private boolean isLandscape;
+    private List<GlassOcclusion> glassOcclusions = Collections.emptyList();
+    private boolean inputEnabled = true;
 
     private boolean joystickEnabled;
     private int joystickPointerId = -1;
@@ -90,10 +105,10 @@ final class GamepadControlView extends View {
     private int lastLayoutWidth = -1;
     private int lastLayoutHeight = -1;
     private int coordinateOriginTopInset;
-    private int cutoutSafeInsetLeft;
-    private int cutoutSafeInsetTop;
-    private int cutoutSafeInsetRight;
-    private int cutoutSafeInsetBottom;
+    private int safeInsetLeft;
+    private int safeInsetTop;
+    private int safeInsetRight;
+    private int safeInsetBottom;
 
     GamepadControlView(Context context, GamepadTemplate template, KeySink sink) {
         super(context);
@@ -119,6 +134,23 @@ final class GamepadControlView extends View {
         sink = value;
     }
 
+    void setInputEnabled(boolean enabled) {
+        inputEnabled = enabled;
+        if (!enabled) releaseAll();
+    }
+
+    void setGlassOcclusions(List<GlassOcclusion> occlusions) {
+        ArrayList<GlassOcclusion> copy = new ArrayList<>();
+        if (occlusions != null) {
+            for (GlassOcclusion occlusion : occlusions) {
+                if (occlusion != null) copy.add(occlusion);
+            }
+        }
+        glassOcclusions = copy.isEmpty()
+                ? Collections.emptyList() : Collections.unmodifiableList(copy);
+        invalidate();
+    }
+
     void setCoordinateOriginTopInset(int inset) {
         int next = Math.max(0, inset);
         if (coordinateOriginTopInset == next) return;
@@ -129,18 +161,17 @@ final class GamepadControlView extends View {
         invalidate();
     }
 
-    void setCutoutSafeInsets(int left, int top, int right, int bottom) {
+    void setSafeInsets(int left, int top, int right, int bottom) {
         int nextLeft = Math.max(0, left);
         int nextTop = Math.max(0, top);
         int nextRight = Math.max(0, right);
         int nextBottom = Math.max(0, bottom);
-        if (cutoutSafeInsetLeft == nextLeft && cutoutSafeInsetTop == nextTop
-                && cutoutSafeInsetRight == nextRight
-                && cutoutSafeInsetBottom == nextBottom) return;
-        cutoutSafeInsetLeft = nextLeft;
-        cutoutSafeInsetTop = nextTop;
-        cutoutSafeInsetRight = nextRight;
-        cutoutSafeInsetBottom = nextBottom;
+        if (safeInsetLeft == nextLeft && safeInsetTop == nextTop
+                && safeInsetRight == nextRight && safeInsetBottom == nextBottom) return;
+        safeInsetLeft = nextLeft;
+        safeInsetTop = nextTop;
+        safeInsetRight = nextRight;
+        safeInsetBottom = nextBottom;
         lastLayoutWidth = -1;
         lastLayoutHeight = -1;
         rebuildLayout(getWidth(), getHeight());
@@ -153,8 +184,8 @@ final class GamepadControlView extends View {
     }
 
     int reservedHeight(int width, int height) {
-        lastLayoutWidth = -1;
-        lastLayoutHeight = -1;
+        // This is a layout query, not a request to rebuild input geometry.
+        // Rebuilding releases held pointers and can make controls feel unresponsive.
         rebuildLayout(width, height);
         if (placedKeys.isEmpty()) return 0;
         float top = height;
@@ -165,49 +196,47 @@ final class GamepadControlView extends View {
     }
 
     int[] reservedSideWidths(int width, int height) {
-        lastLayoutWidth = -1;
-        lastLayoutHeight = -1;
         rebuildLayout(width, height);
-        List<PlacedKey> active = new ArrayList<>();
+        List<PlacedKey> activeKeys = new ArrayList<>();
         List<Float> sizes = new ArrayList<>();
         for (PlacedKey key : placedKeys) {
             if (!key.visible || key.key.code == Integer.MIN_VALUE) continue;
-            active.add(key);
+            activeKeys.add(key);
             sizes.add(Math.min(key.bounds.width(), key.bounds.height()));
         }
-        if (active.isEmpty()) return new int[]{0, 0};
+        if (activeKeys.isEmpty()) return new int[]{0, 0};
 
         Collections.sort(sizes);
         float typicalSize = sizes.get(sizes.size() / 2);
         float joinDistance = Math.max(dp(12), typicalSize * .55f);
-        int[] parents = new int[active.size()];
-        for (int index = 0; index < parents.length; index++) parents[index] = index;
-        for (int left = 0; left < active.size(); left++) {
-            RectF a = active.get(left).bounds;
-            for (int right = left + 1; right < active.size(); right++) {
-                RectF b = active.get(right).bounds;
+        int[] clusters = new int[activeKeys.size()];
+        for (int index = 0; index < clusters.length; index++) clusters[index] = index;
+        for (int left = 0; left < activeKeys.size(); left++) {
+            RectF a = activeKeys.get(left).bounds;
+            for (int right = left + 1; right < activeKeys.size(); right++) {
+                RectF b = activeKeys.get(right).bounds;
                 float gapX = Math.max(0f, Math.max(a.left - b.right, b.left - a.right));
                 float gapY = Math.max(0f, Math.max(a.top - b.bottom, b.top - a.bottom));
                 if (Math.hypot(gapX, gapY) <= joinDistance)
-                    union(parents, left, right);
+                    joinClusters(clusters, left, right);
             }
         }
 
-        Map<Integer, RectF> clusters = new HashMap<>();
-        for (int index = 0; index < active.size(); index++) {
-            int cluster = findRoot(parents, index);
-            RectF bounds = active.get(index).bounds;
-            RectF combined = clusters.get(cluster);
-            if (combined == null) clusters.put(cluster, new RectF(bounds));
+        Map<Integer, RectF> boundsByCluster = new HashMap<>();
+        for (int index = 0; index < activeKeys.size(); index++) {
+            int cluster = findClusterRoot(clusters, index);
+            RectF bounds = activeKeys.get(index).bounds;
+            RectF combined = boundsByCluster.get(cluster);
+            if (combined == null) boundsByCluster.put(cluster, new RectF(bounds));
             else combined.union(bounds);
         }
 
         float leftEdge = 0f;
         float rightEdge = width;
-        for (RectF cluster : clusters.values()) {
-            float center = cluster.centerX();
-            if (center <= width * .42f) leftEdge = Math.max(leftEdge, cluster.right);
-            else if (center >= width * .58f) rightEdge = Math.min(rightEdge, cluster.left);
+        for (RectF bounds : boundsByCluster.values()) {
+            float center = bounds.centerX();
+            if (center <= width * .42f) leftEdge = Math.max(leftEdge, bounds.right);
+            else if (center >= width * .58f) rightEdge = Math.min(rightEdge, bounds.left);
         }
         int leftInset = Math.max(0, Math.min(width, (int) Math.ceil(leftEdge)));
         int rightInset = Math.max(0, Math.min(width, width - (int) Math.floor(rightEdge)));
@@ -221,7 +250,7 @@ final class GamepadControlView extends View {
         return new int[]{leftInset, rightInset};
     }
 
-    private static int findRoot(int[] parents, int index) {
+    private static int findClusterRoot(int[] parents, int index) {
         while (parents[index] != index) {
             parents[index] = parents[parents[index]];
             index = parents[index];
@@ -229,9 +258,9 @@ final class GamepadControlView extends View {
         return index;
     }
 
-    private static void union(int[] parents, int first, int second) {
-        int firstRoot = findRoot(parents, first);
-        int secondRoot = findRoot(parents, second);
+    private static void joinClusters(int[] parents, int first, int second) {
+        int firstRoot = findClusterRoot(parents, first);
+        int secondRoot = findClusterRoot(parents, second);
         if (firstRoot != secondRoot) parents[secondRoot] = firstRoot;
     }
 
@@ -251,11 +280,11 @@ final class GamepadControlView extends View {
         resetJoystickGeometry();
         if (width <= 0 || height <= 0 || template == null) return;
         isLandscape = width > height;
-        int safeLeft = Math.min(cutoutSafeInsetLeft, Math.max(0, width - 1));
-        int safeTop = Math.min(cutoutSafeInsetTop, Math.max(0, height - 1));
-        int safeRight = Math.min(cutoutSafeInsetRight,
+        int safeLeft = Math.min(safeInsetLeft, Math.max(0, width - 1));
+        int safeTop = Math.min(safeInsetTop, Math.max(0, height - 1));
+        int safeRight = Math.min(safeInsetRight,
                 Math.max(0, width - safeLeft - 1));
-        int safeBottom = Math.min(cutoutSafeInsetBottom,
+        int safeBottom = Math.min(safeInsetBottom,
                 Math.max(0, height - safeTop - 1));
         int safeWidth = Math.max(1, width - safeLeft - safeRight);
         int safeHeight = Math.max(1, height - safeTop - safeBottom);
@@ -423,11 +452,11 @@ final class GamepadControlView extends View {
         int columns = landscape ? portraitGrid[1] : portraitGrid[0];
         int rows = landscape ? portraitGrid[0] : portraitGrid[1];
         int realWidth = landscape
-                ? portraitHeight - cutoutSafeInsetLeft - cutoutSafeInsetRight
-                : portraitWidth - cutoutSafeInsetLeft - cutoutSafeInsetRight;
+                ? portraitHeight - safeInsetLeft - safeInsetRight
+                : portraitWidth - safeInsetLeft - safeInsetRight;
         int realHeight = landscape
-                ? portraitWidth - cutoutSafeInsetTop - cutoutSafeInsetBottom
-                : portraitHeight - cutoutSafeInsetTop - cutoutSafeInsetBottom;
+                ? portraitWidth - safeInsetTop - safeInsetBottom
+                : portraitHeight - safeInsetTop - safeInsetBottom;
         realWidth = Math.max(1, realWidth);
         realHeight = Math.max(1, realHeight);
         realWidth = Math.max(realWidth, width);
@@ -475,14 +504,14 @@ final class GamepadControlView extends View {
         int realHeight;
         if (width <= height) {
             realWidth = Math.min(display[0], display[1])
-                    - cutoutSafeInsetLeft - cutoutSafeInsetRight;
+                    - safeInsetLeft - safeInsetRight;
             realHeight = Math.max(display[0], display[1])
-                    - cutoutSafeInsetTop - cutoutSafeInsetBottom;
+                    - safeInsetTop - safeInsetBottom;
         } else {
             realWidth = Math.max(display[0], display[1])
-                    - cutoutSafeInsetLeft - cutoutSafeInsetRight;
+                    - safeInsetLeft - safeInsetRight;
             realHeight = Math.min(display[0], display[1])
-                    - cutoutSafeInsetTop - cutoutSafeInsetBottom;
+                    - safeInsetTop - safeInsetBottom;
         }
         realWidth = Math.max(1, realWidth);
         realHeight = Math.max(1, realHeight);
@@ -645,6 +674,24 @@ final class GamepadControlView extends View {
 
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
+        int occlusionSave = -1;
+        if (!glassOcclusions.isEmpty()) {
+            int[] location = new int[2];
+            getLocationOnScreen(location);
+            occlusionSave = canvas.save();
+            for (GlassOcclusion occlusion : glassOcclusions) {
+                RectF localBounds = new RectF(occlusion.bounds);
+                localBounds.offset(-location[0], -location[1]);
+                Path path = new Path();
+                path.addRoundRect(localBounds, occlusion.cornerRadius,
+                        occlusion.cornerRadius, Path.Direction.CW);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    canvas.clipOutPath(path);
+                } else {
+                    canvas.clipPath(path, Region.Op.DIFFERENCE);
+                }
+            }
+        }
         for (int index = 0; index < placedKeys.size(); index++) {
             PlacedKey key = placedKeys.get(index);
             if (!key.visible || key.key.code == Integer.MIN_VALUE) continue;
@@ -653,6 +700,7 @@ final class GamepadControlView extends View {
             drawButton(canvas, index, key);
         }
         if (joystickEnabled && joystickBaseRadius > 0) drawJoystick(canvas);
+        if (occlusionSave >= 0) canvas.restoreToCount(occlusionSave);
     }
 
     private void drawButton(Canvas canvas, int index, PlacedKey key) {
@@ -676,9 +724,11 @@ final class GamepadControlView extends View {
         float sizeSp = Math.max(13f, Math.min(22f,
                 Math.min(bounds.width(), bounds.height()) * .3f / Math.max(1f, dp(1))));
         paint.setTextSize(sizeSp * getResources().getDisplayMetrics().scaledDensity);
+        if (!pressed) paint.setShadowLayer(dp(1), 0, 0, 0x990E1826);
         Paint.FontMetrics metrics = paint.getFontMetrics();
         float baseline = bounds.centerY() - (metrics.ascent + metrics.descent) / 2f;
         canvas.drawText(key.key.label, bounds.centerX(), baseline, paint);
+        paint.clearShadowLayer();
     }
 
     private void drawJoystick(Canvas canvas) {
@@ -701,6 +751,7 @@ final class GamepadControlView extends View {
     }
 
     @Override public boolean onTouchEvent(MotionEvent event) {
+        if (!inputEnabled) return false;
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
             int index = event.getActionIndex();

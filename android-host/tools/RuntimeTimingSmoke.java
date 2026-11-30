@@ -50,25 +50,27 @@ public final class RuntimeTimingSmoke {
         if (!rejected) throw new AssertionError("Speed above 20x was accepted");
 
         MemoryEditorGuard.resetSession();
-        if (!MemoryEditorGuard.openEditor(false))
-            throw new AssertionError("Offline memory editor should open before network use");
+        if (MemoryEditorGuard.openEditor(false))
+            throw new AssertionError("Unconfirmed memory-editor access was accepted");
+        if (!MemoryEditorGuard.openEditor(true))
+            throw new AssertionError("A confirmed memory editor should open without disabling device data");
         expectNetworkDenied();
         expectNetworkBeginDenied();
         MemoryEditorGuard.closeEditor();
         expectNetworkDenied();
         if (!MemoryEditorGuard.openEditor(true))
             throw new AssertionError(
-                    "Reopening after the editor has locked the session must not require offline status");
+                    "Reopening after confirmation should retain the session network lock");
         expectNetworkDenied();
         MemoryEditorGuard.closeEditor();
         expectNetworkDenied();
 
         MemoryEditorGuard.resetSession();
         boolean udpPending = MemoryEditorGuard.beginConnection("datagram://8.8.8.8:53");
-        if (!udpPending || MemoryEditorGuard.openEditor(false))
+        if (!udpPending || MemoryEditorGuard.openEditor(true))
             throw new AssertionError("An external UDP attempt must block memory editing while pending");
         MemoryEditorGuard.finishConnection(udpPending);
-        if (!MemoryEditorGuard.openEditor(false))
+        if (!MemoryEditorGuard.openEditor(true))
             throw new AssertionError("A finished UDP attempt must release the editor lock");
         MemoryEditorGuard.closeEditor();
 
@@ -79,7 +81,7 @@ public final class RuntimeTimingSmoke {
         MemoryEditorGuard.checkConnector("socket://127.0.0.1:14445");
         MemoryEditorGuard.checkConnector("http://192.168.1.40:8080");
         MemoryEditorGuard.checkConnector("http://game-server.local:8080");
-        if (!MemoryEditorGuard.openEditor(false))
+        if (!MemoryEditorGuard.openEditor(true))
             throw new AssertionError("LAN datagrams and local servers must not lock editing");
         MemoryEditorGuard.checkConnector("socket://127.0.0.1:14445");
         expectNetworkDenied();
@@ -92,28 +94,24 @@ public final class RuntimeTimingSmoke {
 
         MemoryEditorGuard.resetSession();
         MemoryEditorGuard.checkConnector("https://example.invalid");
-        if (MemoryEditorGuard.openEditor(true))
-            throw new AssertionError("The editor must remain unavailable while a network is active");
-        if (!MemoryEditorGuard.openEditor(false))
-            throw new AssertionError("The editor should be allowed after connectivity is disabled");
+        if (!MemoryEditorGuard.openEditor(true))
+            throw new AssertionError("Confirmation should lock external access without disabling device data");
         MemoryEditorGuard.closeEditor();
 
         MemoryEditorGuard.resetSession();
         boolean pending = MemoryEditorGuard.beginConnection("https://time.gov/");
-        if (!pending || MemoryEditorGuard.openEditor(false))
+        if (!pending || MemoryEditorGuard.openEditor(true))
             throw new AssertionError("An in-flight external connection must block editing");
         MemoryEditorGuard.finishConnection(pending);
-        if (!MemoryEditorGuard.openEditor(false))
+        if (!MemoryEditorGuard.openEditor(true))
             throw new AssertionError("A failed external connection must release the editor lock");
         MemoryEditorGuard.closeEditor();
 
         MemoryEditorGuard.resetSession();
         boolean connected = MemoryEditorGuard.beginConnection("https://example.invalid");
         MemoryEditorGuard.finishConnection(connected);
-        if (MemoryEditorGuard.openEditor(true))
-            throw new AssertionError("Memory editor opened while network connectivity was active");
-        if (!MemoryEditorGuard.openEditor(false))
-            throw new AssertionError("Offline mode should permit editing after disconnecting");
+        if (!MemoryEditorGuard.openEditor(true))
+            throw new AssertionError("Confirmation should be sufficient after a completed network attempt");
         expectNetworkDenied();
 
         RuntimeTiming.reset();

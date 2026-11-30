@@ -22,7 +22,10 @@ import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.util.SparseIntArray;
 import android.util.TypedValue;
@@ -30,14 +33,22 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import eightbitlab.com.blurview.BlurTarget;
+import eightbitlab.com.blurview.BlurView;
+import eightbitlab.com.blurview.BlurViewFacade;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public final class KeyMappingActivity extends LocalizedActivity {
     static final String EXTRA_MAPPING = "key_mapping.value";
@@ -48,8 +59,9 @@ public final class KeyMappingActivity extends LocalizedActivity {
     private static final int COLOR_SURFACE = Color.rgb(25, 36, 52);
     private static final int COLOR_BORDER = Color.rgb(61, 74, 94);
     private static final int COLOR_TEXT = Color.rgb(232, 239, 247);
-    private static final int COLOR_MUTED = Color.rgb(157, 170, 187);
+    private static final int COLOR_MUTED = 0x80FFFFFF;
     private static final int COLOR_ACCENT = Color.rgb(185, 195, 255);
+    private static final int BACKDROP_DIM_COLOR = 0x1A000000;
     private static final int NO_CAPTURE = Integer.MIN_VALUE;
 
     private static final String[] SECTION_TITLES = {
@@ -67,6 +79,11 @@ public final class KeyMappingActivity extends LocalizedActivity {
     private SparseIntArray mappings;
     private final Map<Integer, TextView> mappedLabels = new LinkedHashMap<>();
     private TextView captureHint;
+    private boolean frostedGlassActive;
+    private BlurTarget backdropTarget;
+    private LauncherWallpaperView wallpaperView;
+    private ExecutorService wallpaperWorker;
+    private final ArrayList<BlurViewFacade> blurControllers = new ArrayList<>();
     private int captureTarget = NO_CAPTURE;
     private int capturedKeyCode = KeyEvent.KEYCODE_UNKNOWN;
     private int capturedDeviceId = -1;
@@ -74,25 +91,73 @@ public final class KeyMappingActivity extends LocalizedActivity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        getWindow().setStatusBarColor(COLOR_BACKGROUND);
-        getWindow().setNavigationBarColor(COLOR_BACKGROUND);
+        frostedGlassActive = AppPreferences.frostedGlassEnabled(this);
+        String selectedWallpaper = frostedGlassActive
+                ? AppPreferences.launcherWallpaperUri(this) : null;
+        boolean customWallpaper = selectedWallpaper != null && !selectedWallpaper.isEmpty();
+        getWindow().setStatusBarColor(customWallpaper ? Color.TRANSPARENT : COLOR_BACKGROUND);
+        getWindow().setNavigationBarColor(customWallpaper
+                ? Color.TRANSPARENT : COLOR_BACKGROUND);
         if (android.os.Build.VERSION.SDK_INT >= 29) {
             getWindow().setStatusBarContrastEnforced(false);
             getWindow().setNavigationBarContrastEnforced(false);
         }
+        CutoutSafeArea.configureWindow(getWindow());
+        View decor = getWindow().getDecorView();
+        decor.setSystemUiVisibility(decor.getSystemUiVisibility()
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
         String saved = state == null
                 ? getIntent().getStringExtra(EXTRA_MAPPING)
                 : state.getString(STATE_MAPPING);
         mappings = PhysicalKeyMapping.decode(saved);
-        setContentView(createContent());
+        setContentView(createContent(customWallpaper));
+        if (customWallpaper && wallpaperView != null && wallpaperWorker != null) {
+            wallpaperView.load(Uri.parse(selectedWallpaper), wallpaperWorker,
+                    new LauncherWallpaperView.LoadCallback() {
+                        @Override public void onLoaded() { }
+
+                        @Override public void onFailed(Exception error) {
+                            android.util.Log.e("KeyMappingActivity",
+                                    "Could not load selected launcher wallpaper.", error);
+                        }
+                    });
+        }
     }
 
-    private View createContent() {
+    private View createContent(boolean customWallpaper) {
+        FrameLayout screenRoot = new FrameLayout(this);
+        if (frostedGlassActive) {
+            backdropTarget = new BlurTarget(this);
+            backdropTarget.setBackgroundColor(Color.TRANSPARENT);
+            View background = new View(this);
+            background.setBackgroundColor(COLOR_BACKGROUND);
+            backdropTarget.addView(background, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            if (customWallpaper) {
+                wallpaperWorker = Executors.newSingleThreadExecutor();
+                wallpaperView = new LauncherWallpaperView(this);
+                backdropTarget.addView(wallpaperView, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                View dimmer = new View(this);
+                dimmer.setBackgroundColor(BACKDROP_DIM_COLOR);
+                dimmer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                backdropTarget.addView(dimmer, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+            }
+            screenRoot.addView(backdropTarget, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(COLOR_BACKGROUND);
+        root.setBackgroundColor(frostedGlassActive ? Color.TRANSPARENT : COLOR_BACKGROUND);
+        CutoutSafeArea.install(root, true);
+        screenRoot.addView(root, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        ScrollView scroll = new ScrollView(this);
+        ScrollView scroll = new EdgeFadeScrollView(this);
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
         LinearLayout.LayoutParams scrollParams = new LinearLayout.LayoutParams(
@@ -139,13 +204,14 @@ public final class KeyMappingActivity extends LocalizedActivity {
         LinearLayout.LayoutParams resetParams = new LinearLayout.LayoutParams(
                 0, dp(42), 1f);
         resetParams.setMargins(0, 0, dp(8), 0);
-        actions.addView(reset, resetParams);
+        actions.addView(wrapGlassActionButton(reset), resetParams);
         reset.setOnClickListener(view -> resetMappings());
 
         TextView cancel = actionButton("Hủy", false);
-        actions.addView(cancel, new LinearLayout.LayoutParams(0, dp(42), 1f));
+        actions.addView(wrapGlassActionButton(cancel),
+                new LinearLayout.LayoutParams(0, dp(42), 1f));
         cancel.setOnClickListener(view -> finish());
-        return root;
+        return screenRoot;
     }
 
     private void addSection(LinearLayout parent, String label) {
@@ -163,13 +229,17 @@ public final class KeyMappingActivity extends LocalizedActivity {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(14), 0, dp(12), 0);
-        row.setBackground(round(COLOR_CARD, 14, COLOR_BORDER));
+        row.setBackground(frostedGlassActive && backdropTarget != null
+                ? glassControlOutline(14) : round(COLOR_CARD, 14, COLOR_BORDER));
         row.setClickable(true);
         row.setFocusable(true);
         LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(50));
         rowParams.bottomMargin = dp(5);
-        parent.addView(row, rowParams);
+        View surface = frostedGlassActive && backdropTarget != null
+                ? createGlassSurface(row, 14, GlassEffectLevels.LEVEL_2, 4)
+                : row;
+        parent.addView(surface, rowParams);
 
         TextView action = bodyText(PhysicalKeyMapping.targetLabel(this, target), 15);
         row.addView(action, new LinearLayout.LayoutParams(0,
@@ -270,11 +340,60 @@ public final class KeyMappingActivity extends LocalizedActivity {
         TextView button = bodyText(text, 14);
         button.setGravity(Gravity.CENTER);
         button.setTextColor(primary ? COLOR_BACKGROUND : COLOR_TEXT);
-        button.setBackground(round(primary ? COLOR_ACCENT : COLOR_SURFACE, 24,
-                primary ? COLOR_ACCENT : COLOR_BORDER));
+        button.setBackground(primary ? round(COLOR_ACCENT, 24, COLOR_ACCENT)
+                : round(COLOR_SURFACE, 24, COLOR_BORDER));
         button.setClickable(true);
         button.setFocusable(true);
         return button;
+    }
+
+    private View wrapGlassActionButton(TextView button) {
+        if (!frostedGlassActive || backdropTarget == null) return button;
+        button.setBackground(glassControlOutline(24));
+        button.setElevation(0);
+        return createGlassSurface(button, 24, GlassEffectLevels.LEVEL_2, 4);
+    }
+
+    private FrameLayout createGlassSurface(View content, int cornerRadius,
+            int glassLevel, float elevationDp) {
+        FrameLayout surface = new FrameLayout(this);
+        surface.setBackground(round(Color.TRANSPARENT, cornerRadius, Color.TRANSPARENT));
+        surface.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+        surface.setClipToOutline(true);
+        surface.setElevation(dp(elevationDp));
+
+        BlurView glass = new BlurView(this);
+        glass.setBackground(round(Color.TRANSPARENT, cornerRadius, 0));
+        glass.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+        glass.setClipToOutline(true);
+        glass.setClickable(false);
+        glass.setFocusable(false);
+        glass.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        BlurViewFacade controller = glass.setupWith(backdropTarget)
+                .setFrameClearDrawable(new ColorDrawable(Color.TRANSPARENT))
+                .setBlurRadius(GlassEffectLevels.blurRadius(glassLevel))
+                .setOverlayColor(GlassEffectLevels.overlayColor(glassLevel))
+                .setBlurAutoUpdate(true);
+        blurControllers.add(controller);
+        surface.addView(glass, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        surface.addView(content, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        return surface;
+    }
+
+    private StateListDrawable glassControlOutline(int cornerRadius) {
+        StateListDrawable backgrounds = new StateListDrawable();
+        backgrounds.addState(new int[]{-android.R.attr.state_enabled},
+                new GlassEdgeDrawable(dp(cornerRadius), dp(1.1f)));
+        backgrounds.addState(new int[]{android.R.attr.state_focused},
+                round(Color.TRANSPARENT, cornerRadius, COLOR_ACCENT));
+        backgrounds.addState(new int[]{android.R.attr.state_pressed},
+                new GlassEdgeDrawable(dp(cornerRadius), dp(1.1f)));
+        backgrounds.addState(new int[0],
+                new GlassEdgeDrawable(dp(cornerRadius), dp(1.1f)));
+        return backgrounds;
     }
 
     private GradientDrawable round(int color, int radiusDp, int strokeColor) {
@@ -288,5 +407,29 @@ public final class KeyMappingActivity extends LocalizedActivity {
     private int dp(float value) {
         return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value,
                 getResources().getDisplayMetrics()));
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        for (BlurViewFacade controller : blurControllers)
+            controller.setBlurAutoUpdate(true);
+    }
+
+    @Override protected void onPause() {
+        for (BlurViewFacade controller : blurControllers)
+            controller.setBlurAutoUpdate(false);
+        super.onPause();
+    }
+
+    @Override protected void onDestroy() {
+        for (BlurViewFacade controller : blurControllers)
+            controller.setBlurAutoUpdate(false);
+        blurControllers.clear();
+        if (wallpaperView != null) wallpaperView.clear();
+        if (wallpaperWorker != null) {
+            wallpaperWorker.shutdownNow();
+            wallpaperWorker = null;
+        }
+        super.onDestroy();
     }
 }

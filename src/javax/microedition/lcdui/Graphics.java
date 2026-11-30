@@ -20,7 +20,7 @@ import org.recompile.mobile.Mobile;
 import org.recompile.mobile.PlatformImage;
 import org.recompile.mobile.PlatformGraphics;
 
-public class Graphics
+public class Graphics implements com.vodafone.v10.graphics.j3d.Graphics3D
 {
 	public static final int BASELINE = 64;
 	public static final int BOTTOM = 32;
@@ -80,6 +80,23 @@ public class Graphics
 	public void fillRoundRect(int x, int y, int width, int height, int arcWidth, int arcHeight) {  }
 
 	public void fillTriangle(int x1, int y1, int x2, int y2, int x3, int y3) {  }
+
+public void drawFigure(com.vodafone.v10.graphics.j3d.Figure figure, int x, int y,
+		com.vodafone.v10.graphics.j3d.FigureLayout layout,
+		com.vodafone.v10.graphics.j3d.Effect3D effect)
+{
+	com.mascotcapsule.micro3d.v3.Graphics3D renderer =
+			new com.mascotcapsule.micro3d.v3.Graphics3D();
+	renderer.bind(this);
+	try
+	{
+		renderer.drawFigure(figure, x, y, layout, effect);
+	}
+	finally
+	{
+		renderer.release(this);
+	}
+}
 
 	public int getColor() { return color; }
 

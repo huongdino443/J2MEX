@@ -372,7 +372,8 @@ final class GameImportManager {
         }
         GameLibrary.saveDisplayName(directory, sourceName);
         result.games.add(new GameLibrary.Game(
-                gameJar, importedGame.title, sourceName, importedGame.icon));
+                gameJar, importedGame.title, sourceName, importedGame.icon, null,
+                importedGame.vendor, importedGame.version));
     }
 
     private static void validateJar(File file) throws IOException {

@@ -60,6 +60,7 @@ public static void main(String[] args) throws Exception
 		if (blueChannel>red+20)
 			throw new AssertionError(String.format("Depth test let the farther blue triangle overwrite: #%08x",center));
 checkFrustumClipping(graphics,target,background);
+checkTexturedDefaultColor(graphics,target,camera,background);
 
 		Transform transform=new Transform();
 		transform.postTranslate(2,3,4);
@@ -188,6 +189,30 @@ Camera camera,Background background)
 	if (actual!=0xff0000)
 		throw new AssertionError(String.format(
 			"Default texture did not repeat U=1.25 to the first texel: #%06x",actual));
+}
+
+private static void checkTexturedDefaultColor(Graphics3D graphics,CaptureGraphics target,
+Camera camera,Background background)
+{
+	Texture2D texture=new Texture2D(new Image2D(Image2D.RGB,1,1,
+		new byte[]{(byte)255,(byte)255,(byte)255}));
+	Appearance appearance=new Appearance();
+	appearance.setPolygonMode(noCull());
+	appearance.setTexture(0,texture);
+
+	graphics.bindTarget(target,true,Graphics3D.OVERWRITE);
+	graphics.setViewport(0,0,target.width,target.height);
+	graphics.clear(background);
+	graphics.setCamera(camera,new Transform());
+	graphics.render(triangle(-2,0xff4080e0),
+		new TriangleStripArray(new int[]{0,1,2},new int[]{3}),appearance,new Transform());
+	graphics.releaseTarget();
+
+	int actual=target.pixels[32*target.width+32];
+	int red=(actual>>>16)&255, green=(actual>>>8)&255, blue=actual&255;
+	if (Math.abs(red-0x40)>8||Math.abs(green-0x80)>8||Math.abs(blue-0xe0)>8)
+		throw new AssertionError(String.format(
+			"Textured unlit mesh lost its VertexBuffer RGB tint: #%08x",actual));
 }
 
 private static void checkFrustumClipping(Graphics3D graphics,CaptureGraphics target,Background background)

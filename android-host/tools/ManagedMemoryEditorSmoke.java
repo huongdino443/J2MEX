@@ -164,10 +164,10 @@ public final class ManagedMemoryEditorSmoke {
             if (!preservedFirstValue || repeatedEditHistory.total != 6)
                 throw new AssertionError("Re-editing created a duplicate or replaced original history");
             MemoryEditorGuard.resetSession();
-            if (!MemoryEditorGuard.openEditor(false))
-                throw new AssertionError("Offline memory editor did not open");
+            if (!MemoryEditorGuard.openEditor(true))
+                throw new AssertionError("Confirmed memory editor did not open");
             MemoryEditorGuard.closeEditor();
-            if (!MemoryEditorGuard.openEditor(false))
+            if (!MemoryEditorGuard.openEditor(true))
                 throw new AssertionError("Memory editor did not reopen in the same game session");
             ManagedMemoryEditor.Result reopenedHistory = editor.historyPage(0);
             boolean retainedEditedValue = false;

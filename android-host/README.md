@@ -76,8 +76,8 @@ this directory with an incremented version code and the release version name:
 
 ```sh
 ./gradlew :app:assembleRelease \
-  -PbuildVersionCode=493 \
-  -PbuildVersionName=0.1.6
+  -PbuildVersionCode=746 \
+  -PbuildVersionName=0.1.7
 ```
 
 The release keystore is not included in this repository. A release build must

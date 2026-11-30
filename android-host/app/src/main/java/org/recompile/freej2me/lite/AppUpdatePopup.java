@@ -10,6 +10,7 @@ import android.os.Build;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -18,12 +19,15 @@ import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import eightbitlab.com.blurview.BlurTarget;
+import eightbitlab.com.blurview.BlurView;
+import eightbitlab.com.blurview.BlurViewFacade;
 import java.util.ArrayList;
 /** App-styled popup and progress surfaces for update checks and downloads. */
 final class AppUpdatePopup {
     private static final int COLOR_SURFACE = 0xFF192434;
     private static final int COLOR_TEXT = 0xFFE8EFF7;
-    private static final int COLOR_MUTED = 0xFF9DAABB;
+    private static final int COLOR_MUTED = 0x80FFFFFF;
     private static final int COLOR_ACCENT = 0xFFB9C3FF;
     private static final int COLOR_BORDER = 0xFF3D4A5E;
 
@@ -223,7 +227,7 @@ final class AppUpdatePopup {
             String message, boolean scrollable) {
         TextView body = bodyText(activity, AppLocalization.text(activity, message));
         if (scrollable && message.length() > 320) {
-            ScrollView scroll = new ScrollView(activity);
+            ScrollView scroll = new EdgeFadeScrollView(activity);
             scroll.setFillViewport(false);
             scroll.setVerticalScrollBarEnabled(false);
             scroll.addView(body, new ScrollView.LayoutParams(
@@ -291,6 +295,13 @@ final class AppUpdatePopup {
         button.setMinHeight(dp(activity, AppPopupDimensions.UPDATE_ACTION_MIN_HEIGHT_DP));
         button.setClickable(true);
         button.setFocusable(true);
+        if (isFrostedGlassActive(activity)) {
+            button.setBackground(rounded(activity, Color.TRANSPARENT,
+                    dp(activity, 12), Color.TRANSPARENT));
+            button.setOnFocusChangeListener((view, focused) -> view.setBackground(rounded(
+                    activity, focused ? 0x22FFFFFF : Color.TRANSPARENT,
+                    dp(activity, 12), focused ? 0xFF8797EF : Color.TRANSPARENT)));
+        }
         return button;
     }
 
@@ -306,7 +317,56 @@ final class AppUpdatePopup {
         int popupWidth = Math.min(dp(activity, AppPopupDimensions.MAX_POPUP_WIDTH_DP),
                 Math.max(dp(activity, AppPopupDimensions.MIN_POPUP_WIDTH_DP),
                         screenWidth - dp(activity, AppPopupDimensions.SCREEN_EDGE_GUTTER_DP * 2)));
-        PopupWindow popup = new PopupWindow(panel, popupWidth,
+        RuntimeActivity runtimeActivity = activity instanceof RuntimeActivity
+                ? (RuntimeActivity) activity : null;
+        BlurTarget blurTarget = activity instanceof MainActivity
+                ? ((MainActivity) activity).updatePopupGlassBlurTarget()
+                : activity instanceof RuntimeActivity
+                        ? ((RuntimeActivity) activity).updatePopupGlassBlurTarget() : null;
+        View popupContent = panel;
+        final BlurViewFacade[] glassController = new BlurViewFacade[1];
+        final BlurView[] runtimeGlassView = new BlurView[1];
+        if (blurTarget != null) {
+            int cornerRadius = AppPopupDimensions.UPDATE_PANEL_CORNER_RADIUS_DP;
+            panel.setBackground(new ColorDrawable(Color.TRANSPARENT));
+            panel.setClipToOutline(true);
+            panel.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+            panel.setElevation(0);
+
+            FrameLayout glassContainer = new FrameLayout(activity);
+            GradientDrawable containerShape = new GradientDrawable();
+            containerShape.setColor(Color.TRANSPARENT);
+            containerShape.setCornerRadius(dp(activity, cornerRadius));
+            glassContainer.setBackground(containerShape);
+            glassContainer.setClipToOutline(true);
+            glassContainer.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+
+            BlurView glass = new BlurView(activity);
+            GradientDrawable glassShape = new GradientDrawable();
+            glassShape.setColor(Color.TRANSPARENT);
+            glassShape.setCornerRadius(dp(activity, cornerRadius));
+            glass.setBackground(glassShape);
+            glass.setClipToOutline(true);
+            glass.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+            glass.setClickable(false);
+            glass.setFocusable(false);
+            glass.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            glassController[0] = glass.setupWith(blurTarget)
+                    .setFrameClearDrawable(new ColorDrawable(Color.TRANSPARENT))
+                    .setBlurRadius(GlassEffectLevels.blurRadius(GlassEffectLevels.POPUP))
+                    .setOverlayColor(GlassEffectLevels.overlayColor(GlassEffectLevels.POPUP))
+                    .setBlurAutoUpdate(true);
+            if (runtimeActivity != null) {
+                runtimeGlassView[0] = glass;
+                runtimeActivity.registerRuntimePopupGlassBlurView(glass);
+            }
+            glassContainer.addView(glass, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            glassContainer.addView(panel, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            popupContent = glassContainer;
+        }
+        PopupWindow popup = new PopupWindow(popupContent, popupWidth,
                 ViewGroup.LayoutParams.WRAP_CONTENT, true);
         popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         popup.setElevation(dp(activity, AppPopupDimensions.POPUP_ELEVATION_DP));
@@ -315,6 +375,9 @@ final class AppUpdatePopup {
         popup.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         if (dismissOnOutside) dim.setOnClickListener(view -> popup.dismiss());
         popup.setOnDismissListener(() -> {
+            if (glassController[0] != null) glassController[0].setBlurAutoUpdate(false);
+            if (runtimeActivity != null && runtimeGlassView[0] != null)
+                runtimeActivity.unregisterRuntimePopupGlassBlurView(runtimeGlassView[0]);
             if (dim.getParent() instanceof ViewGroup) {
                 ((ViewGroup) dim.getParent()).removeView(dim);
             }
@@ -340,5 +403,20 @@ final class AppUpdatePopup {
 
     private static int dp(Activity activity, int value) {
         return Math.round(value * activity.getResources().getDisplayMetrics().density);
+    }
+
+    private static boolean isFrostedGlassActive(Activity activity) {
+        if (activity instanceof RuntimeActivity)
+            return ((RuntimeActivity) activity).isRuntimeFrostedGlassActive();
+        return AppPreferences.frostedGlassEnabled(activity);
+    }
+
+    private static GradientDrawable rounded(Activity activity, int fillColor,
+            int cornerRadiusPx, int strokeColor) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(fillColor);
+        shape.setCornerRadius(cornerRadiusPx);
+        shape.setStroke(Math.max(1, dp(activity, 1)), strokeColor);
+        return shape;
     }
 }

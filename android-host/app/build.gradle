@@ -1,10 +1,12 @@
 plugins { id 'com.android.application' }
 def fontScalePercent = (project.findProperty('fontScalePercent') ?: '85')
         .toString().toInteger()
-def appBuildVersionCode = (project.findProperty('buildVersionCode') ?: '498')
+def appBuildVersionCode = (project.findProperty('buildVersionCode') ?: '746')
         .toString().toInteger()
 def appBuildVersionName = (project.findProperty('buildVersionName')
-        ?: "0.1.6").toString()
+        ?: "0.1.7").toString()
+def diagnosticBuild = (project.findProperty('diagnosticBuild') ?: 'false')
+        .toString().toBoolean()
 def releaseKeystoreFile = file("$rootDir/keys/j2mex-release.p12")
 def releaseKeystorePassword = System.getenv("J2MEX_RELEASE_KEYSTORE_PASSWORD") ?: ""
 if (fontScalePercent < 1 || fontScalePercent > 200)
@@ -19,6 +21,7 @@ android {
         versionCode appBuildVersionCode
         versionName appBuildVersionName
         buildConfigField 'int', 'FONT_SCALE_PERCENT', "${fontScalePercent}"
+        buildConfigField 'boolean', 'DIAGNOSTIC_BUILD', "${diagnosticBuild}"
         ndk { abiFilters 'arm64-v8a' }
     }
     buildFeatures { buildConfig true }
@@ -46,4 +49,7 @@ android {
     sourceSets { main.java.srcDir '../../src/org/recompile/freej2me/protocol' }
     androidResources { noCompress += ['xz'] }
 }
-dependencies { implementation 'org.tukaani:xz:1.10' }
+dependencies {
+    implementation 'com.github.Dimezis:BlurView:version-4.0.0'
+    implementation 'org.tukaani:xz:1.10'
+}

@@ -32,6 +32,7 @@ final class AppPopupDimensions {
     static final int MIN_POPUP_WIDTH_DP = 260;
     static final int SCREEN_EDGE_GUTTER_DP = SPACE_4_DP;
     static final int MAX_SCROLL_CONTENT_HEIGHT_DP = 360;
+    static final int SELECTION_POPUP_EDGE_CLEARANCE_DP = 24;
 
     static final int STANDARD_ACTION_MIN_HEIGHT_DP = 48;
     static final int COMPACT_CLOSE_MIN_HEIGHT_DP = 36;

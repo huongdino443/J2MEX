@@ -603,7 +603,7 @@ public final class HeadlessMain {
                             displayRefreshHz, speedPercent));
                 } else if (command == BluetoothProtocol.MEMORY_EDITOR_COMMAND) {
                     int operation = input.readInt();
-                    boolean networkAvailable = operation == 0 && input.readBoolean();
+                    boolean confirmationAccepted = operation == 0 && input.readBoolean();
                     int requestId = input.readInt();
                     String query = input.readUTF();
                     int candidateId = input.readInt();
@@ -619,13 +619,15 @@ public final class HeadlessMain {
                         selectedIds[index] = input.readInt();
                     ManagedMemoryEditor.Result result;
                     if (operation == 0) {
-                        result = networkAvailable
-                                ? ManagedMemoryEditor.notice(false,
-                                        "Thiết bị đang kết nối mạng. Hãy tắt Wi-Fi và dữ liệu di động rồi thử lại.")
-                                : MemoryEditorGuard.openEditor(false)
-                                ? ManagedMemoryEditor.notice(true, "")
-                                : ManagedMemoryEditor.notice(false,
-                                        "Game đang bắt đầu kết nối mạng bên ngoài. Hãy thử lại sau.");
+                        if (!confirmationAccepted) {
+                            result = ManagedMemoryEditor.notice(false,
+                                    "Hãy xác nhận điều kiện sử dụng trình sửa bộ nhớ.");
+                        } else if (MemoryEditorGuard.openEditor(confirmationAccepted)) {
+                            result = ManagedMemoryEditor.notice(true, "");
+                        } else {
+                            result = ManagedMemoryEditor.notice(false,
+                                    "Game đang bắt đầu kết nối mạng bên ngoài. Hãy thử lại sau.");
+                        }
                     } else if (operation == 1 || operation == 2) {
                         result = MemoryEditorGuard.isEditorOpen()
                                 ? memoryEditor.search(query, operation == 2,

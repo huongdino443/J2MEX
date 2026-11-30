@@ -25,7 +25,7 @@
         <item name="android:colorControlNormal">#9C96A1</item>
         <item name="android:colorButtonNormal">#192434</item>
         <item name="android:textColorPrimary">#E8EFF7</item>
-        <item name="android:textColorSecondary">#9DAABB</item>
+        <item name="android:textColorSecondary">#80FFFFFF</item>
         <item name="android:windowBackground">#0E1826</item>
     </style>
 </resources>
