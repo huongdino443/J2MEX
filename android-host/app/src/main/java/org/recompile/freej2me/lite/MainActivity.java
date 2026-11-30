@@ -4739,6 +4739,10 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
                 if (result != null) {
                     showError(new IOException(result));
                 } else {
+                    // The cached summary still describes the save data that was just removed.
+                    // Update it immediately so data sync becomes available without waiting for
+                    // another full library scan and deferred save inspection.
+                    gameDataSummaries.put(gamePath(game), GameDataTransfer.Summary.empty());
                     Toast.makeText(this, AppLocalization.text(this,
                             "Đã đặt lại dữ liệu game."), Toast.LENGTH_SHORT).show();
                 }

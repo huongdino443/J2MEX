@@ -5,7 +5,8 @@
 #### Game data and library
 
 - Add a data-sync option to copy saves from an existing compatible game into a new installation without changing the source game.
-- Keep data sync unavailable after the new game has created real save data, and improve game-library responsiveness after launch and rotation.
+- Add a list view for games and improve game-library responsiveness after launch and rotation.
+- Keep data sync unavailable after the new game has created real save data, and make it available immediately after resetting game data.
 
 #### Game sessions and compatibility
 
@@ -16,7 +17,8 @@
 #### Interface
 
 - Size supported popups and native LCDUI dropdowns using the shortest screen edge.
-- Improve frosted-glass backgrounds, game lists, and dialog layouts, including keyboard and landscape behavior.
+- Add the frosted-glass interface and customizable wallpapers.
+- Improve dialog layouts, including keyboard and landscape behavior.
 - Improve memory editing and emulation-speed controls, including immediate keyboard access for batch edits.
 
 **Install this update over 0.1.6 without uninstalling; existing app and game data will be retained.**
