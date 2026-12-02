@@ -38,6 +38,7 @@ final class Micro3DSoftwareRenderer {
     private final Graphics target;
     private final int width;
     private final int height;
+    private final int pixelScale;
     private final int[] pixels;
     private final float[] depth;
     private final ArrayList<DrawCall> pending = new ArrayList<DrawCall>();
@@ -51,12 +52,15 @@ final class Micro3DSoftwareRenderer {
         }
         this.target = target;
         if (target instanceof PlatformGraphics) {
-            BufferedImage canvas = ((PlatformGraphics) target).getCanvas();
+            PlatformGraphics platform = (PlatformGraphics) target;
+            BufferedImage canvas = platform.getCanvas();
             width = canvas.getWidth();
             height = canvas.getHeight();
+            pixelScale = platform.getPixelScale();
         } else {
             width = Math.max(1, target.getClipWidth());
             height = Math.max(1, target.getClipHeight());
+            pixelScale = 1;
         }
         pixels = new int[width * height];
         depth = new float[width * height];
@@ -125,7 +129,8 @@ final class Micro3DSoftwareRenderer {
         }
         pending.add(new DrawCall(model, transformed, transformedNormals, triangles,
                 snapshotLayout(layout), snapshotEffect(effect),
-                layout.getCenterX() + offsetX, layout.getCenterY() + offsetY,
+                (layout.getCenterX() + offsetX) * pixelScale,
+                (layout.getCenterY() + offsetY) * pixelScale,
                 depthGroup));
     }
 
@@ -252,7 +257,12 @@ final class Micro3DSoftwareRenderer {
             }
         }
         if (hasPixels) {
-            target.drawRGB(pixels, 0, width, 0, 0, width, height, true);
+            if (pixelScale > 1 && target instanceof PlatformGraphics) {
+                ((PlatformGraphics)target).drawRGBPhysical(
+                        pixels, 0, width, 0, 0, width, height, true);
+            } else {
+                target.drawRGB(pixels, 0, width, 0, 0, width, height, true);
+            }
         }
         pending.clear();
         clearBuffers();

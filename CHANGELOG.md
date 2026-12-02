@@ -1,5 +1,19 @@
 # J2MEX Changelog
 
+## J2MEX 0.1.8
+
+#### Rendering
+
+- Add per-game enhanced resolution options and the LCD filter.
+- Improve high-resolution frame presentation and bitmap font rendering.
+
+#### Fixes
+
+- Fix M3G transparency, texture updates, lighting, and other rendering edge cases.
+- Improve Micro3D compatibility and per-game display controls.
+
+**Install this update over 0.1.7 without uninstalling; existing app and game data will be retained.**
+
 ## J2MEX 0.1.7
 
 #### Game data and library

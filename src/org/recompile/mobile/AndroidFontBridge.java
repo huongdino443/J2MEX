@@ -148,10 +148,13 @@ public final class AndroidFontBridge {
         }
     }
 
-    public static synchronized RenderedText render(int face, int style, int pointSize, String text) {
+    public static synchronized RenderedText render(int face, int style, int pointSize, String text,
+            int rasterScale) {
         if (!isConnected()) return null;
         if (text == null || text.isEmpty()) return null;
-        String key = face + ":" + (style & 7) + ":" + pointSize + ":" + text;
+        int safeScale = Math.max(1, Math.min(RenderResolution.MAX_SCALE, rasterScale));
+        String key = face + ":" + (style & 7) + ":" + pointSize + ":"
+                + safeScale + ":" + text;
         RenderedText cached = renderedText.get(key);
         if (cached != null) {
             FontInputDiagnostic.fontText("render-cache", face, style, pointSize,
@@ -162,6 +165,7 @@ public final class AndroidFontBridge {
             output.writeInt(OP_RENDER);
             writeFont(output, face, style, pointSize);
             writeText(output, text);
+            output.writeInt(safeScale);
             output.flush();
             float advance = input.readFloat();
             FontMetrics metrics = readMetrics(input);
@@ -173,9 +177,9 @@ public final class AndroidFontBridge {
             if (!Float.isFinite(advance) || advance < 0f || width < 0 || height < 0
                     || pixelCount > MAX_RENDER_PIXELS)
                 throw new IOException("Android Paint returned invalid rendered text bounds");
-            int[] pixels = new int[(int)pixelCount];
-            for (int i = 0; i < pixels.length; i++) pixels[i] = input.readInt();
-            RenderedText result = new RenderedText(advance, metrics, left, top, width, height, pixels);
+            byte[] mask = new byte[(int)pixelCount];
+            input.readFully(mask);
+            RenderedText result = new RenderedText(advance, metrics, left, top, width, height, mask);
             FontInputDiagnostic.fontText("render", face, style, pointSize, text, advance);
             FontInputDiagnostic.fontMetrics(face, style, pointSize, metrics.ascent,
                     metrics.descent, metrics.leading, metrics.ascentOffset);
@@ -190,15 +194,15 @@ public final class AndroidFontBridge {
     }
 
     private static void cacheRenderedText(String key, RenderedText text) {
-        long bytes = (long)text.mask.length * 4L;
+        long bytes = text.mask.length;
         if (bytes > MAX_RENDER_CACHE_BYTES) return;
         RenderedText previous = renderedText.remove(key);
-        if (previous != null) renderedCacheBytes -= (long)previous.mask.length * 4L;
+        if (previous != null) renderedCacheBytes -= previous.mask.length;
         Iterator<Map.Entry<String, RenderedText>> entries = renderedText.entrySet().iterator();
         while ((renderedCacheBytes + bytes > MAX_RENDER_CACHE_BYTES
                 || renderedText.size() >= MAX_CACHE_ENTRIES) && entries.hasNext()) {
             Map.Entry<String, RenderedText> eldest = entries.next();
-            renderedCacheBytes -= (long)eldest.getValue().mask.length * 4L;
+            renderedCacheBytes -= eldest.getValue().mask.length;
             entries.remove();
         }
         renderedText.put(key, text);
@@ -250,10 +254,10 @@ public final class AndroidFontBridge {
         public final int top;
         public final int width;
         public final int height;
-        public final int[] mask;
+        public final byte[] mask;
 
         RenderedText(float advance, FontMetrics metrics, int left, int top,
-                int width, int height, int[] mask) {
+                int width, int height, byte[] mask) {
             this.advance = advance;
             this.metrics = metrics;
             this.left = left;

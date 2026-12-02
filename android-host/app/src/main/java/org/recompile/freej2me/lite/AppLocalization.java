@@ -226,14 +226,21 @@ public final class AppLocalization {
         add("Bắt đầu", "Start");
         add("Lưu", "Save");
         add("Hiển thị", "Display");
+        add("Kết xuất", "Rendering");
         add("Chừa chỗ cho gamepad", "Reserve space for gamepad");
         add("Canvas neo phía trên và không chồng lên gamepad",
                 "Keep the canvas above the gamepad.");
         add("Đường bao", "Canvas border");
         add("Vị trí Canvas", "Canvas position");
         add("Tỷ lệ Canvas", "Canvas scale");
+        add("Độ phân giải tăng cường", "Enhanced resolution");
+        add("Mặc định", "Default");
+        add("Tự động", "Auto");
         add("Font bitmap tiếng Việt", "Vietnamese bitmap font");
-        add("Bộ lọc CRT Grid", "CRT Grid filter");
+        add("Bộ lọc", "Filter");
+        add("Không dùng", "None");
+        add("CRT Grid", "CRT Grid");
+        add("LCD", "LCD");
         add("Điều khiển", "Controls");
         add("Chế độ cảm ứng", "Touch mode");
         add("Bật để game nhận và nhận diện sự kiện chạm; không điều khiển việc hiện gamepad ảo.",
@@ -326,8 +333,8 @@ public final class AppLocalization {
         add("Chưa có canvas game để chụp.", "The game canvas is not ready for capture.");
         add("Không thể chụp ảnh màn hình.", "Couldn't capture the screenshot.");
         add("Không thể lưu ảnh chụp.", "Couldn't save the screenshot.");
-        add("Chụp ảnh kèm bộ lọc CRT cần Android 8.0 trở lên.",
-                "Capturing the CRT-filtered canvas requires Android 8.0 or newer.");
+        add("Chụp ảnh kèm bộ lọc cần Android 8.0 trở lên.",
+                "Capturing the filtered canvas requires Android 8.0 or newer.");
         add("Chỉ áp dụng đầy đủ sau khi thoát rồi mở lại game.",
                 "This setting takes full effect after restarting the game.");
         add("Theo thiết bị", "Follow device");

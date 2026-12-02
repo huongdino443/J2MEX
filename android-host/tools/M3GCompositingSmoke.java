@@ -249,6 +249,100 @@ public final class M3GCompositingSmoke {
         int unlitCenter=read(unlit)[32*64+32];
         check((unlitCenter&0xffffff)==0xffffff,
                 String.format("No-material textured mesh lost its opaque texture: #%08x",unlitCenter));
+
+        // Partial default alpha on an unlit RGB texture is intentional for
+        // translucent shadows; FUNC_REPLACE replaces RGB but must retain it.
+        Image partialDefaultAlphaTarget=Image.createImage(64,64);
+        Graphics partialDefaultAlphaGraphics=partialDefaultAlphaTarget.getGraphics();
+        partialDefaultAlphaGraphics.setColor(0x0000ff);
+        partialDefaultAlphaGraphics.fillRect(0,0,64,64);
+        Image2D whiteRgbTexel=new Image2D(Image2D.RGB,1,1,
+                new byte[]{(byte)255,(byte)255,(byte)255});
+        Texture2D whiteRgbTexture=new Texture2D(whiteRgbTexel);
+        whiteRgbTexture.setBlending(Texture2D.FUNC_REPLACE);
+        Appearance partialDefaultAlphaAppearance=new Appearance();
+        partialDefaultAlphaAppearance.setPolygonMode(unlitPolygon);
+        partialDefaultAlphaAppearance.setTexture(0,whiteRgbTexture);
+        CompositingMode partialDefaultAlphaMode=new CompositingMode();
+        partialDefaultAlphaMode.setBlending(CompositingMode.ALPHA);
+        partialDefaultAlphaMode.setDepthWriteEnable(false);
+        partialDefaultAlphaAppearance.setCompositingMode(partialDefaultAlphaMode);
+        VertexBuffer shadowTriangle=triangle(0x99030303);
+        renderer.bindTarget(partialDefaultAlphaGraphics);
+        renderer.clear(background); renderer.setCamera(camera,new Transform());
+        renderer.render(shadowTriangle,indices,partialDefaultAlphaAppearance,null);
+        renderer.releaseTarget();
+        int partialDefaultAlphaPixel=read(partialDefaultAlphaTarget)[32*64+32];
+        check(Math.abs(((partialDefaultAlphaPixel>>>16)&255)-153)<=1
+                        &&Math.abs(((partialDefaultAlphaPixel>>>8)&255)-153)<=1
+                        &&(partialDefaultAlphaPixel&255)==255,
+                String.format("Partial default alpha was lost by an RGB FUNC_REPLACE texture: #%08x",
+                        partialDefaultAlphaPixel));
+
+        // M3G Node alpha is inherited through the scene graph and also
+        // modulates FUNC_REPLACE textures, which otherwise replace vertex alpha.
+        Image nodeAlphaTarget=Image.createImage(64,64);
+        g=nodeAlphaTarget.getGraphics(); g.setColor(0x0000ff); g.fillRect(0,0,64,64);
+        Image2D opaqueRedTexel=new Image2D(Image2D.RGBA,1,1,
+                new byte[]{(byte)255,0,0,(byte)255});
+        Texture2D opaqueRedTexture=new Texture2D(opaqueRedTexel);
+        opaqueRedTexture.setBlending(Texture2D.FUNC_REPLACE);
+        Appearance nodeAlphaAppearance=new Appearance();
+        nodeAlphaAppearance.setPolygonMode(polygon);
+        nodeAlphaAppearance.setTexture(0,opaqueRedTexture);
+        Mesh nodeAlphaMesh=new Mesh(triangleAt(0xffffffff,-20),indices,nodeAlphaAppearance);
+        Group alphaParent=new Group(); alphaParent.setAlphaFactor(0.5f);
+        alphaParent.addChild(nodeAlphaMesh);
+        PrintStream previousOut=System.out;
+        String previousProfile=System.getProperty("j2mex.render.profile");
+        ByteArrayOutputStream diagnostic=new ByteArrayOutputStream();
+        try {
+            System.setProperty("j2mex.render.profile","true");
+            System.setOut(new PrintStream(diagnostic));
+            renderer.bindTarget(g); renderer.clear(background); renderer.setCamera(camera,new Transform());
+            renderer.render(alphaParent,null); renderer.releaseTarget();
+            Image directTarget=Image.createImage(64,64);
+            Graphics directGraphics=directTarget.getGraphics();
+            directGraphics.setColor(0x0000ff); directGraphics.fillRect(0,0,64,64);
+            renderer.bindTarget(directGraphics); renderer.clear(background);
+            renderer.setCamera(camera,new Transform());
+            renderer.render(nodeAlphaMesh.getVertexBuffer(),indices,nodeAlphaAppearance,new Transform());
+            Transform outside=new Transform(); outside.postTranslate(1000,0,0);
+            renderer.render(nodeAlphaMesh.getVertexBuffer(),indices,nodeAlphaAppearance,outside);
+            renderer.releaseTarget();
+        } finally {
+            System.setOut(previousOut);
+            if(previousProfile==null) System.clearProperty("j2mex.render.profile");
+            else System.setProperty("j2mex.render.profile",previousProfile);
+        }
+        int nodeAlphaCenter=read(nodeAlphaTarget)[32*64+32];
+        check(Math.abs(((nodeAlphaCenter>>>16)&255)-128)<=1
+                        &&(nodeAlphaCenter&255)>=126,
+                String.format("Inherited M3G node alpha was lost by FUNC_REPLACE: #%08x",
+                        nodeAlphaCenter));
+        String diagnosticText=diagnostic.toString("UTF-8");
+        check(diagnosticText.contains("[m3g-mesh]")
+                        &&diagnosticText.contains("parentAlpha=0.5000")
+                        &&diagnosticText.contains("localAlpha=1.0000")
+                        &&diagnosticText.contains("effectiveAlpha=0.5000")
+                        &&diagnosticText.contains("route=deferred-alpha")
+                        &&diagnosticText.contains("RGBA@1x1/partialAlpha=false/func=228"),
+                "M3G diagnostics missed inherited alpha, texture alpha, or render route: "
+                        + diagnosticText);
+        check(diagnosticText.contains("[m3g-mesh-cull]")
+                        &&diagnosticText.contains("culled=false"),
+                "M3G diagnostics did not record the mesh culling decision");
+        check(diagnosticText.contains("[m3g-direct]")
+                        &&diagnosticText.contains("vertices=3")
+                        &&diagnosticText.contains("indices=3")
+                        &&diagnosticText.contains("culled=false")
+                        &&diagnosticText.contains("route=direct")
+                        &&diagnosticText.contains("polygonCulling=162"),
+                "M3G diagnostics missed a direct VertexBuffer draw: " + diagnosticText);
+        check(diagnosticText.contains("[m3g-direct-cull]")
+                        &&diagnosticText.contains("previousCulled=false culled=true"),
+                "M3G diagnostics missed a direct-draw culling transition: " + diagnosticText);
+
         System.out.println("M3GCompositingSmoke: "+checks+" checks passed; alpha depth, polygon offsets, mesh overlap, clips and unlit textures");
     }
     private static int renderDepthOffset(Graphics3D renderer,Camera camera,

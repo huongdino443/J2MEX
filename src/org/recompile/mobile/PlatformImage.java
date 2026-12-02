@@ -38,6 +38,7 @@ public class PlatformImage extends javax.microedition.lcdui.Image
 
 	public boolean isNull = false;
 	private boolean renderingSurface;
+private int pixelScale = 1;
 
 	public BufferedImage getCanvas()
 	{
@@ -54,6 +55,11 @@ public class PlatformImage extends javax.microedition.lcdui.Image
 		this.renderingSurface = renderingSurface;
 	}
 
+public int getPixelScale()
+{
+return pixelScale;
+}
+
 	public PlatformGraphics getGraphics()
 	{
 		return gc;
@@ -66,13 +72,24 @@ public class PlatformImage extends javax.microedition.lcdui.Image
 	}
 
 	public PlatformImage(int Width, int Height)
+{
+this(Width, Height, 1);
+}
+
+public PlatformImage(int Width, int Height, int scale)
 	{
 		// Create blank Image
+if (Width < 1 || Height < 1 || scale < 1
+|| (long) Width * scale > 2000L || (long) Height * scale > 2000L
+|| (scale > 1
+&& (long) Width * Height * scale * scale > RenderResolution.MAX_FRAME_PIXELS))
+throw new IllegalArgumentException("Invalid scaled render target");
 		width = Width;
 		height = Height;
 mutable = true;
+pixelScale = scale;
 
-canvas = new BufferedImage(Width, Height, BufferedImage.TYPE_INT_ARGB);
+canvas = new BufferedImage(Width * scale, Height * scale, BufferedImage.TYPE_INT_ARGB);
 		createGraphics();
 
 		gc.setColor(0xFFFFFF);
@@ -151,7 +168,7 @@ canvas = new BufferedImage(Width, Height, BufferedImage.TYPE_INT_ARGB);
 		canvas = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
 		createGraphics();
 
-gc.drawImage2(source.platformImage.getCanvas(), 0, 0);
+gc.drawImage2(source.platformImage, 0, 0);
 
 		platformImage = this;
 	}
@@ -207,26 +224,44 @@ gc.drawRGB(rgb, 0, width, 0, 0, width, height, processAlpha);
 	public PlatformImage(Image image, int x, int y, int Width, int Height, int transform)
 	{
 		// Create Image From Sub-Image, Transformed //
-BufferedImage sub = image.platformImage.canvas.getSubimage(x, y, Width, Height);
+PlatformImage source = image.platformImage;
+int scale = source.pixelScale;
+BufferedImage sub = source.canvas.getSubimage(
+x * scale, y * scale, Width * scale, Height * scale);
 
 canvas = transformImage(sub, transform);
-		createGraphics();
-
-		width = (int)canvas.getWidth();
-		height = (int)canvas.getHeight();
+pixelScale = scale;
+width = (transform == Sprite.TRANS_ROT90 || transform == Sprite.TRANS_ROT270
+|| transform == Sprite.TRANS_MIRROR_ROT90
+|| transform == Sprite.TRANS_MIRROR_ROT270) ? Height : Width;
+height = (transform == Sprite.TRANS_ROT90 || transform == Sprite.TRANS_ROT270
+|| transform == Sprite.TRANS_MIRROR_ROT90
+|| transform == Sprite.TRANS_MIRROR_ROT270) ? Width : Height;
+createGraphics();
 
 		platformImage = this;
 	}
 
 	public void getRGB(int[] rgbData, int offset, int scanlength, int x, int y, int width, int height)
 	{
-			canvas.getRGB(x, y, width, height, rgbData, offset, scanlength);
+if (pixelScale == 1) {
+canvas.getRGB(x, y, width, height, rgbData, offset, scanlength);
+return;
+}
+for (int row = 0; row < height; row++) {
+for (int col = 0; col < width; col++) {
+rgbData[offset + row * scanlength + col] = canvas.getRGB(
+(x + col) * pixelScale + pixelScale / 2,
+(y + row) * pixelScale + pixelScale / 2);
+}
+}
 	}
 
 	public int getPixel(int x, int y)
 	{
 int[] rgbData = { 0 };
-canvas.getRGB(x, y, 1, 1, rgbData, 0, 1);
+canvas.getRGB(x * pixelScale + pixelScale / 2,
+y * pixelScale + pixelScale / 2, 1, 1, rgbData, 0, 1);
 return rgbData[0];
 	}
 

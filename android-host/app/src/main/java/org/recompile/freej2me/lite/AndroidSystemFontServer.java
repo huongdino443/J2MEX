@@ -4,8 +4,6 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
-import android.graphics.PorterDuff;
-import android.graphics.PorterDuffColorFilter;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.content.res.AssetManager;
@@ -34,6 +32,12 @@ final class AndroidSystemFontServer implements Runnable {
     private final String token;
     private final int fontScalePercent;
     private final CoreBridgeBitmapFont bitmapFont;
+    private int[] fontPixelsScratch = new int[0];
+    private byte[] fontAlphaScratch = new byte[0];
+    private int cachedPaintFace = Integer.MIN_VALUE;
+    private int cachedPaintStyle = Integer.MIN_VALUE;
+    private int cachedPaintSize = Integer.MIN_VALUE;
+    private Paint cachedPaint;
 
     AndroidSystemFontServer(ServerSocket server, String token, int fontScalePercent,
             boolean bitmapFontEnabled, AssetManager assets) throws IOException {
@@ -74,8 +78,10 @@ final class AndroidSystemFontServer implements Runnable {
                             : bitmapFont.measure(text, charCount, style));
                 } else if (operation == OP_RENDER) {
                     String text = readText(input);
+                    int rasterScale = input.readInt();
                     if (bitmapFont == null) writeRenderedText(output, paint, pointSize, text);
-                    else writeBitmapRenderedText(output, paint, pointSize, style, text);
+                    else writeBitmapRenderedText(output, paint, pointSize, style, text,
+                            rasterScale);
                 } else {
                     throw new IOException("Unknown Android font request " + operation);
                 }
@@ -92,6 +98,9 @@ final class AndroidSystemFontServer implements Runnable {
     private Paint createPaint(int face, int style, int pointSize) throws IOException {
         if (pointSize < 0 || pointSize > 512)
             throw new IOException("Invalid MIDP system font size " + pointSize);
+        if (cachedPaint != null && cachedPaintFace == face
+                && cachedPaintStyle == style && cachedPaintSize == pointSize)
+            return cachedPaint;
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
         paint.setTextAlign(Paint.Align.LEFT);
         Typeface base;
@@ -104,6 +113,10 @@ final class AndroidSystemFontServer implements Runnable {
         paint.setColor(Color.WHITE);
         paint.setColorFilter(null);
         paint.setTextSize(androidTextSize(paint, pointSize));
+        cachedPaintFace = face;
+        cachedPaintStyle = style;
+        cachedPaintSize = pointSize;
+        cachedPaint = paint;
         return paint;
     }
 
@@ -175,49 +188,62 @@ final class AndroidSystemFontServer implements Runnable {
         try {
             Canvas canvas = new Canvas(bitmap);
             canvas.drawText(text, -left, -top + TEXT_RASTER_Y_OFFSET_PX, paint);
-            int[] pixels = new int[width * height];
-            bitmap.getPixels(pixels, 0, width, 0, 0, width, height);
-            for (int pixel : pixels) output.writeInt(pixel);
+            writeAlphaMask(output, bitmap, width, height);
         } finally {
             bitmap.recycle();
         }
     }
 
     private void writeBitmapRenderedText(DataOutputStream output, Paint paint,
-            int pointSize, int style, String text) throws IOException {
-        int advance = bitmapFont.measure(text, text.length(), style);
-        int width = advance;
-        int height = width == 0 ? 0 : bitmapFont.glyphHeight();
-        if (width > MAX_BITMAP_DIMENSION || height > MAX_BITMAP_DIMENSION
-                || (long)width * height > 1024L * 1024L) {
+            int pointSize, int style, String text, int requestedScale) throws IOException {
+        int scale = Math.max(1, Math.min(4, requestedScale));
+        long scaledAdvance = (long)bitmapFont.measure(text, text.length(), style) * scale;
+        long scaledHeight = scaledAdvance == 0 ? 0L : (long)bitmapFont.glyphHeight() * scale;
+        if (scaledAdvance > MAX_BITMAP_DIMENSION || scaledHeight > MAX_BITMAP_DIMENSION
+                || scaledAdvance * scaledHeight > 1024L * 1024L) {
             throw new IOException("CoreBridge bitmap text raster is too large");
         }
+        int advance = (int)scaledAdvance;
+        int width = advance;
+        int height = (int)scaledHeight;
         output.writeFloat(advance);
-        output.writeInt(bitmapFont.ascent());
-        output.writeInt(bitmapFont.descent());
-        output.writeInt(bitmapFont.leading());
+        output.writeInt(bitmapFont.ascent() * scale);
+        output.writeInt(bitmapFont.descent() * scale);
+        output.writeInt(bitmapFont.leading() * scale);
         output.writeInt(ascentOffset(paint, pointSize));
         output.writeInt(0);
-        output.writeInt(COREBRIDGE_BITMAP_TOP_OFFSET_PX);
+        output.writeInt(COREBRIDGE_BITMAP_TOP_OFFSET_PX * scale);
         output.writeInt(width);
         output.writeInt(height);
         if (width == 0 || height == 0) return;
 
-        Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-        try {
-            Paint glyphPaint = new Paint();
-            glyphPaint.setFilterBitmap(false);
-            glyphPaint.setDither(false);
-            glyphPaint.setAntiAlias(false);
-            glyphPaint.setColorFilter(new PorterDuffColorFilter(
-                    Color.WHITE, PorterDuff.Mode.SRC_IN));
-            bitmapFont.draw(new Canvas(bitmap), text, style, glyphPaint);
-            int[] pixels = new int[width * height];
-            bitmap.getPixels(pixels, 0, width, 0, 0, width, height);
-            for (int pixel : pixels) output.writeInt(pixel);
-        } finally {
-            bitmap.recycle();
+        int pixelCount = width * height;
+        if (fontAlphaScratch.length < pixelCount)
+            fontAlphaScratch = new byte[pixelCount];
+        bitmapFont.drawAlphaMask(fontAlphaScratch, width, height, text, style, scale);
+        output.write(fontAlphaScratch, 0, pixelCount);
+    }
+
+    private void writeAlphaMask(DataOutputStream output, Bitmap bitmap,
+            int width, int height, int[] pixels, byte[] alpha) throws IOException {
+        int pixelCount = width * height;
+        if (pixels.length < pixelCount || alpha.length < pixelCount)
+            throw new IOException("Android font mask scratch buffer is too small");
+        bitmap.getPixels(pixels, 0, width, 0, 0, width, height);
+        for (int index = 0; index < pixelCount; index++)
+            alpha[index] = (byte)(pixels[index] >>> 24);
+        output.write(alpha, 0, pixelCount);
+    }
+
+    private void writeAlphaMask(DataOutputStream output, Bitmap bitmap,
+            int width, int height) throws IOException {
+        int pixelCount = width * height;
+        if (fontPixelsScratch.length < pixelCount) {
+            fontPixelsScratch = new int[pixelCount];
+            fontAlphaScratch = new byte[pixelCount];
         }
+        writeAlphaMask(output, bitmap, width, height,
+                fontPixelsScratch, fontAlphaScratch);
     }
 
     private static String readText(DataInputStream input) throws IOException {

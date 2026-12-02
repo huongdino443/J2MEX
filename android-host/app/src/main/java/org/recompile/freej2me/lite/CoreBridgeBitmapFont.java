@@ -3,9 +3,6 @@ package org.recompile.freej2me.lite;
 import android.content.res.AssetManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.Canvas;
-import android.graphics.Paint;
-import android.graphics.Rect;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -13,6 +10,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -25,16 +23,19 @@ final class CoreBridgeBitmapFont {
     private static final String FONT_METRICS =
             "bitmap-font/maps/corebridge-runtime-font.json";
 
-    private final Bitmap atlas;
+    private final int[] atlasPixels;
+    private final int atlasWidth;
     private final Map<Character, Glyph> glyphs;
     private final int glyphHeight;
     private final int ascent;
     private final int descent;
     private final int leading;
 
-    private CoreBridgeBitmapFont(Bitmap atlas, Map<Character, Glyph> glyphs,
-            int glyphHeight, int ascent, int descent, int leading) {
-        this.atlas = atlas;
+    private CoreBridgeBitmapFont(int[] atlasPixels, int atlasWidth,
+            Map<Character, Glyph> glyphs, int glyphHeight,
+            int ascent, int descent, int leading) {
+        this.atlasPixels = atlasPixels;
+        this.atlasWidth = atlasWidth;
         this.glyphs = glyphs;
         this.glyphHeight = glyphHeight;
         this.ascent = ascent;
@@ -44,7 +45,6 @@ final class CoreBridgeBitmapFont {
 
     static CoreBridgeBitmapFont load(AssetManager assets) throws IOException {
         Bitmap source = decodeBitmap(assets, BASE_ATLAS);
-        boolean keepSource = false;
         try {
             JSONObject keymap = new JSONObject(readAsset(assets, BASE_MAP));
             JSONObject metrics = new JSONObject(readAsset(assets, FONT_METRICS));
@@ -83,14 +83,16 @@ final class CoreBridgeBitmapFont {
                         new Glyph(entry.getInt("index"), x, y, glyphWidth, advanceWidth));
             }
 
-            keepSource = true;
-            return new CoreBridgeBitmapFont(source, glyphs, cellHeight,
+            int[] atlasPixels = new int[atlasWidth * atlasHeight];
+            source.getPixels(atlasPixels, 0, atlasWidth,
+                    0, 0, atlasWidth, atlasHeight);
+            return new CoreBridgeBitmapFont(atlasPixels, atlasWidth, glyphs, cellHeight,
                     metrics.getInt("ascent"), metrics.getInt("descent"),
                     metrics.getInt("leading"));
         } catch (JSONException error) {
             throw new IOException("Invalid CoreBridge bitmap-font map", error);
         } finally {
-            if (!keepSource && !source.isRecycled()) source.recycle();
+            if (!source.isRecycled()) source.recycle();
         }
     }
 
@@ -111,25 +113,30 @@ final class CoreBridgeBitmapFont {
     int leading() { return leading; }
     int glyphHeight() { return glyphHeight; }
 
-    void draw(Canvas canvas, String text, int style, Paint paint) {
-        if (text == null || text.isEmpty()) return;
+    void drawAlphaMask(byte[] output, int width, int height,
+            String text, int style, int scale) {
+        if (output == null || width < 0 || height < 0
+                || (long)width * height > output.length)
+            throw new IllegalArgumentException("Bitmap-font mask destination is too small");
+        Arrays.fill(output, 0, width * height, (byte)0);
+        if (text == null || text.isEmpty() || width == 0 || height == 0) return;
+        int safeScale = Math.max(1, Math.min(4, scale));
         int cursorX = 0;
         boolean bold = (style & 1) != 0;
-        Rect source = new Rect();
-        Rect destination = new Rect();
         for (int index = 0; index < text.length(); index++) {
             Glyph glyph = glyphs.get(text.charAt(index));
             if (glyph == null) continue;
-            source.set(glyph.x, glyph.y, glyph.x + glyph.glyphWidth,
-                    glyph.y + glyphHeight);
-            destination.set(cursorX, 0, cursorX + glyph.glyphWidth, glyphHeight);
-            canvas.drawBitmap(atlas, source, destination, paint);
-            if (bold) {
-                destination.offset(1, 0);
-                canvas.drawBitmap(atlas, source, destination, paint);
-                destination.offset(-1, 0);
+            if (glyph.glyphWidth > 0) {
+                BitmapGlyphMask.blit(atlasPixels, atlasWidth, glyph.x, glyph.y,
+                        glyph.glyphWidth, glyphHeight, output, width, height,
+                        cursorX, safeScale);
+                if (bold) {
+                    BitmapGlyphMask.blit(atlasPixels, atlasWidth, glyph.x, glyph.y,
+                            glyph.glyphWidth, glyphHeight, output, width, height,
+                            cursorX + safeScale, safeScale);
+                }
             }
-            cursorX += glyph.advanceWidth + (bold ? 1 : 0);
+            cursorX += (glyph.advanceWidth + (bold ? 1 : 0)) * safeScale;
         }
     }
 

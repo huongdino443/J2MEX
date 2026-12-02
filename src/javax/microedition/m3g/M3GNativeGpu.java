@@ -2,10 +2,12 @@ package javax.microedition.m3g;
 
 /** Optional Android GLES backend registered by the embedded native host. */
 final class M3GNativeGpu {
-    static final int STATE_INT_COUNT = 17;
+    static final int STATE_INT_COUNT = 19;
     static final int PARAMETER_FLOAT_COUNT = 46;
     static final int PROFILE_STAT_COUNT = 27;
     private static boolean backendReported;
+    private static boolean depthBitsReported;
+    private static int cachedDepthBits = Integer.MIN_VALUE;
     private M3GNativeGpu() { }
 
     static boolean isAvailable() {
@@ -22,6 +24,11 @@ final class M3GNativeGpu {
             System.out.println(started
                     ? "[M3G] Experimental GLES2 renderer active"
                     : "[M3G] GLES2 unavailable; using Java renderer");
+        }
+        if (started && !depthBitsReported) {
+            depthBitsReported = true;
+            System.out.println("[m3g-depth-buffer] backend=J2MEX GL_DEPTH_BITS="
+                    + depthBits());
         }
         return started;
     }
@@ -44,6 +51,13 @@ final class M3GNativeGpu {
         catch (LinkageError unavailable) { return false; }
     }
 
+    static int depthBits() {
+        if (cachedDepthBits != Integer.MIN_VALUE) return cachedDepthBits;
+        try { cachedDepthBits = nativeDepthBits(); }
+        catch (LinkageError unavailable) { cachedDepthBits = -1; }
+        return cachedDepthBits;
+    }
+
     static boolean readFrame(int[] pixels) {
         try { return nativeReadFrame(pixels); }
         catch (LinkageError unavailable) { return false; }
@@ -60,6 +74,7 @@ final class M3GNativeGpu {
             short[] indices, int indexCount, int textureId, int[] texturePixels,
             int[] state, float[] parameters, boolean profileEnabled);
     private static native boolean nativeTakeProfileStats(long[] stats);
+    private static native int nativeDepthBits();
     private static native boolean nativeReadFrame(int[] pixels);
     private static native void nativeEndFrame();
     private static native boolean nativeAvailable();

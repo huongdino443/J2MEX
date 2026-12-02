@@ -19,6 +19,7 @@ package org.recompile.mobile;
 import java.net.URL;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.IntBuffer;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
@@ -167,6 +168,7 @@ void dismiss();
 	private PlatformGraphics gc;
 	public int lcdWidth;
 	public int lcdHeight;
+private final int renderScale;
 
 	public MIDletLoader loader;
 
@@ -193,8 +195,10 @@ private javax.microedition.lcdui.Command[] textInputCommands = new javax.microed
 	{
 		lcdWidth = width;
 		lcdHeight = height;
+renderScale = RenderResolution.getEffectiveScale();
 
-lcd = new PlatformImage(width, height);
+lcd = new PlatformImage(width, height, renderScale);
+lcd.setRenderingSurface(true);
 		gc = lcd.getGraphics();
 
 		Mobile.setGraphics3D(new Graphics3D());
@@ -213,9 +217,25 @@ lcd = new PlatformImage(width, height);
 		lcdWidth = width;
 		lcdHeight = height;
 
-lcd = new PlatformImage(width, height);
+lcd = new PlatformImage(width, height, renderScale);
+lcd.setRenderingSurface(true);
 		gc = lcd.getGraphics();
 	}
+
+public int getRenderScale()
+{
+return renderScale;
+}
+
+public int getFramebufferWidth()
+{
+return lcdWidth * renderScale;
+}
+
+public int getFramebufferHeight()
+{
+return lcdHeight * renderScale;
+}
 
 	public BufferedImage getLCD()
 	{
@@ -224,15 +244,33 @@ lcd = new PlatformImage(width, height);
 
 	public synchronized void copyFrameTo(int[] pixels)
 	{
-int required = lcdWidth * lcdHeight;
+int required = getFramebufferWidth() * getFramebufferHeight();
 		if (pixels == null || pixels.length < required)
 			throw new IllegalArgumentException("Framebuffer destination is too small");
 BufferedImage frame=lcd.getCanvas();
 if(frame.getType()==BufferedImage.TYPE_INT_ARGB) {
 int[] source=((DataBufferInt)frame.getRaster().getDataBuffer()).getData();
 System.arraycopy(source,0,pixels,0,required);
-} else frame.getRGB(0,0,lcdWidth,lcdHeight,pixels,0,lcdWidth);
+} else frame.getRGB(0,0,getFramebufferWidth(),getFramebufferHeight(),
+pixels,0,getFramebufferWidth());
 	}
+
+public synchronized void copyFrameTo(IntBuffer pixels)
+{
+int required=getFramebufferWidth()*getFramebufferHeight();
+if(pixels==null||pixels.remaining()<required)
+throw new IllegalArgumentException("Framebuffer destination is too small");
+BufferedImage frame=lcd.getCanvas();
+if(frame.getType()==BufferedImage.TYPE_INT_ARGB) {
+int[] source=((DataBufferInt)frame.getRaster().getDataBuffer()).getData();
+pixels.put(source,0,required);
+} else {
+int[] snapshot=new int[required];
+frame.getRGB(0,0,getFramebufferWidth(),getFramebufferHeight(),
+snapshot,0,getFramebufferWidth());
+pixels.put(snapshot,0,required);
+}
+}
 
 	public void setPainter(Runnable r)
 	{

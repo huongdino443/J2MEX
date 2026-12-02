@@ -62,7 +62,7 @@ replacing the local runtime inputs.
 
 `build-local.sh` runs the available JVM, graphics, input, networking, storage,
 and UI smoke checks. Host-side tests do not replace Android device testing.
-The standalone framebuffer protocol test requires a working Android font bridge.
+The standalone framebuffer protocol test starts a local mock Android font bridge.
 
 ## Release signing
 
@@ -76,8 +76,8 @@ this directory with an incremented version code and the release version name:
 
 ```sh
 ./gradlew :app:assembleRelease \
-  -PbuildVersionCode=748 \
-  -PbuildVersionName=0.1.7
+  -PbuildVersionCode=794 \
+  -PbuildVersionName=0.1.8
 ```
 
 The release keystore is not included in this repository. A release build must

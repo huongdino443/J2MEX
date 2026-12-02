@@ -21,6 +21,7 @@ final class M3GSoftwareRenderer
 {
 // Emulate normalized 16-bit GLES depth units for M3G polygon offsets.
 	private static final float DEPTH_OFFSET_UNIT = 1f / 65535f;
+private static final int GPU_DEPTH_OFFSET_REFERENCE_BITS = 16;
 private static final boolean GPU_PROFILE_ENABLED =
 Boolean.getBoolean("j2mex.render.profile");
 // The first device trial produced incomplete terrain geometry; keep the
@@ -35,6 +36,7 @@ private final long[] gpuProfileNativeStats = GPU_PROFILE_ENABLED
 ? new long[M3GNativeGpu.PROFILE_STAT_COUNT] : null;
 	private Graphics target;
 	private int viewportX, viewportY, width, height;
+private int targetPixelScale = 1;
 	private int[] color;
 	private float[] depth;
 	private Vertex[] vertexCache = new Vertex[0];
@@ -66,6 +68,7 @@ private final Camera fallbackCamera = new Camera();
 	private final Transform spriteProjectionTransform = new Transform();
 	private boolean depthBufferEnabled;
 	private boolean depthWriteSuppressed;
+	private float nodeAlphaFactor=1f;
 private boolean contentsInitialized;
 private int targetOriginX,targetOriginY;
 	private Camera camera;
@@ -77,6 +80,7 @@ private int targetOriginX,targetOriginY;
 	private boolean theFightSkinnedTraceChecked;
 	private boolean theFightSkinnedTraceEnabled;
 	private int theFightSkinnedTraceCount;
+private boolean gpuDepthOffsetScaleLogged;
 private long gpuProfileFrameStartedAt;
 private long gpuProfileSetupNanos;
 private long gpuProfileTransformNanos;
@@ -84,6 +88,10 @@ private long gpuProfilePackNanos;
 private long gpuProfileSubmitNanos;
 private long gpuProfileMatrixNanos;
 private long gpuProfileReadbackNanos;
+private long gpuProfileApiCullNanos;
+private long gpuProfileApiLightsNanos;
+private long gpuProfileApiAlphaNanos;
+private long gpuProfileApiDiagnosticNanos;
 private long gpuProfileRasterNanos;
 private long gpuProfilePublishNanos;
 private long gpuProfileMeshes;
@@ -103,6 +111,10 @@ private long gpuProfileWindowPackNanos;
 private long gpuProfileWindowSubmitNanos;
 private long gpuProfileWindowMatrixNanos;
 private long gpuProfileWindowReadbackNanos;
+private long gpuProfileWindowApiCullNanos;
+private long gpuProfileWindowApiLightsNanos;
+private long gpuProfileWindowApiAlphaNanos;
+private long gpuProfileWindowApiDiagnosticNanos;
 private long gpuProfileWindowRasterNanos;
 private long gpuProfileWindowPublishNanos;
 private long gpuProfileWindowMeshes;
@@ -114,6 +126,7 @@ private long gpuProfileWindowVertices;
 private long gpuProfileWindowTriangles;
 private long gpuProfileIndexCacheHits;
 private long gpuProfileWindowIndexCacheHits;
+private String lastLoggedGpuFallback;
 
 private static long[] readGarbageCollectorTotals()
 {
@@ -153,6 +166,10 @@ gpuProfilePackNanos=0;
 gpuProfileSubmitNanos=0;
 gpuProfileMatrixNanos=0;
 gpuProfileReadbackNanos=0;
+gpuProfileApiCullNanos=0;
+gpuProfileApiLightsNanos=0;
+gpuProfileApiAlphaNanos=0;
+gpuProfileApiDiagnosticNanos=0;
 gpuProfileRasterNanos=0;
 gpuProfilePublishNanos=0;
 gpuProfileMeshes=0;
@@ -164,13 +181,16 @@ gpuProfileVertices=0;
 gpuProfileTriangles=0;
 gpuProfileIndexCacheHits=0;
 }
-		this.depthBufferEnabled = depthBuffer;
-viewportX = this.target.getClipX();
-viewportY = this.target.getClipY();
-width = Math.max(1, this.target.getClipWidth());
-height = Math.max(1, this.target.getClipHeight());
-targetOriginX=this.target.getTranslateX();
-targetOriginY=this.target.getTranslateY();
+
+this.depthBufferEnabled = depthBuffer;
+targetPixelScale = this.target instanceof org.recompile.mobile.PlatformGraphics
+? ((org.recompile.mobile.PlatformGraphics)this.target).getPixelScale() : 1;
+viewportX = this.target.getClipX() * targetPixelScale;
+viewportY = this.target.getClipY() * targetPixelScale;
+width = Math.max(1, this.target.getClipWidth()) * targetPixelScale;
+height = Math.max(1, this.target.getClipHeight()) * targetPixelScale;
+targetOriginX=this.target.getTranslateX() * targetPixelScale;
+targetOriginY=this.target.getTranslateY() * targetPixelScale;
 		ensureBuffers();
 contentsInitialized=false;
 // Depth storage belongs to this binding, not a previous target or frame.
@@ -179,9 +199,18 @@ gpuFrameActive=false;
 gpuFrameUnavailable=false;
 	}
 
+void setNodeAlphaFactor(float factor)
+{
+nodeAlphaFactor=Float.isFinite(factor)?Math.max(0f,Math.min(1f,factor)):1f;
+}
+
 	void setViewport(int x, int y, int width, int height)
 	{
 		if (width <= 0 || height <= 0) throw new IllegalArgumentException("Invalid M3G viewport");
+x *= targetPixelScale;
+y *= targetPixelScale;
+width *= targetPixelScale;
+height *= targetPixelScale;
 if(this.viewportX==x&&this.viewportY==y&&this.width==width&&this.height==height) return;
 if(gpuFrameActive) syncGpuToCpu();
 if(target!=null&&contentsInitialized) publish();
@@ -215,6 +244,16 @@ preparedLights=prepareLights(viewMatrix);
 	{
 		depthWriteSuppressed=suppressed;
 	}
+
+void recordGraphicsApiProfile(long cullNanos,long lightNanos,long alphaNanos,
+long diagnosticNanos)
+{
+if (!GPU_PROFILE_ENABLED) return;
+gpuProfileApiCullNanos+=Math.max(0,cullNanos);
+gpuProfileApiLightsNanos+=Math.max(0,lightNanos);
+gpuProfileApiAlphaNanos+=Math.max(0,alphaNanos);
+gpuProfileApiDiagnosticNanos+=Math.max(0,diagnosticNanos);
+}
 
 	Camera camera(Transform transform)
 	{
@@ -299,6 +338,10 @@ gpuProfileWindowPackNanos+=gpuProfilePackNanos;
 gpuProfileWindowSubmitNanos+=gpuProfileSubmitNanos;
 gpuProfileWindowMatrixNanos+=gpuProfileMatrixNanos;
 gpuProfileWindowReadbackNanos+=gpuProfileReadbackNanos;
+gpuProfileWindowApiCullNanos+=gpuProfileApiCullNanos;
+gpuProfileWindowApiLightsNanos+=gpuProfileApiLightsNanos;
+gpuProfileWindowApiAlphaNanos+=gpuProfileApiAlphaNanos;
+gpuProfileWindowApiDiagnosticNanos+=gpuProfileApiDiagnosticNanos;
 gpuProfileWindowRasterNanos+=gpuProfileRasterNanos;
 gpuProfileWindowPublishNanos+=gpuProfilePublishNanos;
 gpuProfileWindowMeshes+=gpuProfileMeshes;
@@ -314,6 +357,16 @@ if (gpuProfileWindowFrames<GPU_PROFILE_WINDOW_FRAMES) return;
 double frames=gpuProfileWindowFrames;
 double elapsedMs=Math.max(0L,now-gpuProfileWindowStartedAt)/1_000_000.0;
 double fps=elapsedMs>0?frames*1000.0/elapsedMs:0;
+double frameWallMs=elapsedMs/frames;
+double trackedFrameMs=(gpuProfileWindowSetupNanos
+ +gpuProfileWindowTransformNanos
+ +gpuProfileWindowMatrixNanos
+ +gpuProfileWindowPackNanos
+ +gpuProfileWindowSubmitNanos
+ +gpuProfileWindowReadbackNanos
+ +gpuProfileWindowRasterNanos
+ +gpuProfileWindowPublishNanos)/(frames*1_000_000.0);
+double outsideRendererMs=Math.max(0.0,frameWallMs-trackedFrameMs);
 long[] gcTotals=readGarbageCollectorTotals();
 long gcCount=gcTotals[0]<0||gpuProfileWindowGcCountAtStart<0
 ? -1 : gcTotals[0]-gpuProfileWindowGcCountAtStart;
@@ -325,6 +378,8 @@ System.out.println(String.format(java.util.Locale.US,
  "[m3g-profile] frames=%d fps=%.1f meshes/frame=%.1f gpuDraws/frame=%.1f " +
 "shaderTransforms/frame=%.1f " +
 "fallbacks/frame=%.1f screenProjectionSkipped/frame=%.1f vertices/frame=%.0f gpuTriangles/frame=%.0f " +
+  "frameWall=%.2fms tracked=%.2fms outsideRenderer=%.2fms " +
+"apiCull=%.2fms apiLights=%.2fms apiAlpha=%.2fms apiDiagnostic=%.2fms " +
 "setup=%.2fms transform=%.2fms matrix=%.2fms pack=%.2fms submit=%.2fms readback=%.2fms " +
 "nativeJniAcquire=%.2fms nativeTexture=%.2fms nativeVbo=%.2fms nativeIndexCheck=%.2fms " +
 "nativeIbo=%.2fms nativeStateUniform=%.2fms nativeDrawCpu=%.2fms nativeJniRelease=%.2fms " +
@@ -342,6 +397,11 @@ gpuProfileWindowShaderMeshes/frames,
 gpuProfileWindowFallbackMeshes/frames,gpuProfileWindowScreenProjectionSkipped/frames,
 gpuProfileWindowVertices/frames,
 gpuProfileWindowTriangles/frames,
+  frameWallMs,trackedFrameMs,outsideRendererMs,
+gpuProfileWindowApiCullNanos/(frames*1_000_000.0),
+gpuProfileWindowApiLightsNanos/(frames*1_000_000.0),
+gpuProfileWindowApiAlphaNanos/(frames*1_000_000.0),
+gpuProfileWindowApiDiagnosticNanos/(frames*1_000_000.0),
 gpuProfileWindowSetupNanos/(frames*1_000_000.0),
 gpuProfileWindowTransformNanos/(frames*1_000_000.0),
 gpuProfileWindowMatrixNanos/(frames*1_000_000.0),
@@ -376,6 +436,10 @@ gpuProfileWindowPackNanos=0;
 gpuProfileWindowSubmitNanos=0;
 gpuProfileWindowMatrixNanos=0;
 gpuProfileWindowReadbackNanos=0;
+gpuProfileWindowApiCullNanos=0;
+gpuProfileWindowApiLightsNanos=0;
+gpuProfileWindowApiAlphaNanos=0;
+gpuProfileWindowApiDiagnosticNanos=0;
 gpuProfileWindowRasterNanos=0;
 gpuProfileWindowPublishNanos=0;
 gpuProfileWindowMeshes=0;
@@ -430,7 +494,13 @@ private void publish()
 // A MIDP Graphics target is RGB. Blending already happened against its
 // imported contents; do not apply source-over a second time during writeback.
 boolean rgb=target instanceof org.recompile.mobile.PlatformGraphics;
+if (targetPixelScale > 1 && target instanceof org.recompile.mobile.PlatformGraphics) {
+((org.recompile.mobile.PlatformGraphics)target).drawRGBPhysical(color, 0, width,
+viewportX / targetPixelScale, viewportY / targetPixelScale,
+width, height, !rgb);
+} else {
 target.drawRGB(color,0,width,viewportX,viewportY,width,height,!rgb);
+}
 }
 
 private void importTargetContents()
@@ -520,9 +590,10 @@ Material material=appearance==null?null:appearance.getMaterial();
 if(colors==null || colors.getComponentCount()<3) {
 	if(material!=null) defaultColor=material.getColor(Material.DIFFUSE);
 	else if(texture!=null) {
-		// A textured mesh without a material is unlit. Preserve the vertex
-		// buffer's RGB modulation, but ignore its serialized alpha channel.
-		defaultColor=0xff000000|(defaultColor&0x00ffffff);
+				// A zero alpha is often unspecified on unlit legacy assets. Recover
+				// only that case; partial default alpha can intentionally blend
+				// RGB textures such as soft shadows.
+				if ((defaultColor >>> 24) == 0) defaultColor |= 0xff000000;
 	}
 }
 
@@ -534,12 +605,13 @@ int[] strips = triangles instanceof TriangleStripArray
 : new int[]{triangles.getIndexCount()};
 PolygonMode polygon = appearance == null ? null : appearance.getPolygonMode();
 CompositingMode compositing = appearance == null ? null : appearance.getCompositingMode();
+CompositingMode drawCompositing = compositing;
 Fog fog = appearance == null ? null : appearance.getFog();
 TextureData tex = texture == null ? null : new TextureData(texture, vertices);
 if (GPU_PROFILE_ENABLED) gpuProfileSetupNanos+=System.nanoTime()-setupStarted;
 
 if (GPU_SHADER_TRANSFORM_ENABLED && beginGpuFrameIfNeeded()
-&& gpuCompatible(vertices,triangles,polygon,compositing,fog,tex,vertexCount)
+&& gpuCompatible(vertices,triangles,polygon,drawCompositing,fog,tex,vertexCount)
 && morph==null && skinned==null && normalMatrix==null
 && isAffineMatrix(modelMatrix) && isAffineMatrix(viewMatrix)) {
 long matrixStarted=GPU_PROFILE_ENABLED?System.nanoTime():0;
@@ -547,14 +619,14 @@ multiplyColumnMajor(gpuModelView,viewMatrix,modelMatrix);
 multiplyColumnMajor(gpuMvp,projection,gpuModelView);
 if (GPU_PROFILE_ENABLED) gpuProfileMatrixNanos+=System.nanoTime()-matrixStarted;
 if (drawGpuMeshWithShaderTransform(vertices,triangles,positions,textureCoords,colors,vertexCount,
-indices,strips,polygon,compositing,fog,tex,defaultColor,gpuModelView,gpuMvp)) return;
+		indices,strips,polygon,drawCompositing,fog,tex,defaultColor,gpuModelView,gpuMvp)) return;
 if (GPU_PROFILE_ENABLED) gpuProfileFallbackMeshes++;
 disableGpuForCurrentFrame();
 }
 
 boolean gpuClipOnly=morph==null&&skinned==null&&normalMatrix==null
 &&!gpuFrameUnavailable
-&&gpuCompatible(vertices,triangles,polygon,compositing,fog,tex,vertexCount)
+&&gpuCompatible(vertices,triangles,polygon,drawCompositing,fog,tex,vertexCount)
 &&(gpuFrameActive||M3GNativeGpu.isAvailable());
 boolean gpuVerticesPrepared=CPU_VERTEX_PREPACK_ENABLED&&gpuClipOnly&&gpuFrameActive;
 if (gpuVerticesPrepared) ensureGpuVertexCapacity(vertexCount);
@@ -584,6 +656,7 @@ float z=morph!=null?morph.positionForRendering(i,2):skinnedPositions!=null?skinn
 			float u=textureCoords == null ? 0 : vertices.texCoord(0,i,0);
 			float v=textureCoords == null || textureCoords.getComponentCount()<2 ? 0 : vertices.texCoord(0,i,1);
 			setVertexColor(transformed[i], vertices, i, colors, defaultColor);
+			transformed[i].a*=nodeAlphaFactor;
 			if(normalMatrix!=null) {
 				float normalScale=normals.getComponentType()==VertexArray.BYTE?127f:32767f;
 				float nx=normals.component(i,0)/normalScale;
@@ -626,20 +699,24 @@ if (GPU_PROFILE_ENABLED) gpuProfileTransformNanos+=System.nanoTime()-transformSt
 
 if (gpuClipOnly) {
 if (beginGpuFrameIfNeeded()
-&& drawGpuMesh(triangles,transformed,vertexCount,indices,strips,polygon,compositing,fog,tex,
+&& drawGpuMesh(triangles,transformed,vertexCount,indices,strips,polygon,drawCompositing,fog,tex,
 		gpuVerticesPrepared)) {
 if (GPU_PROFILE_ENABLED) gpuProfileScreenProjectionSkipped++;
 return;
 }
 if (gpuFrameActive) {
+logGpuFallback("native draw rejected a compatible mesh");
 if (GPU_PROFILE_ENABLED) gpuProfileFallbackMeshes++;
 disableGpuForCurrentFrame();
 }
 restoreScreenProjection(transformed,vertexCount);
 } else if (beginGpuFrameIfNeeded()) {
-if (gpuCompatible(vertices,triangles,polygon,compositing,fog,tex,vertexCount)
-&& drawGpuMesh(triangles,transformed,vertexCount,indices,strips,polygon,compositing,fog,tex,
-		false)) return;
+String incompatibility=gpuIncompatibilityReason(vertices,triangles,polygon,
+	drawCompositing,fog,tex,vertexCount);
+if (incompatibility==null&&drawGpuMesh(triangles,transformed,vertexCount,indices,strips,
+		polygon,drawCompositing,fog,tex,false)) return;
+logGpuFallback(incompatibility==null
+?"native draw rejected a compatible mesh":incompatibility);
 if (GPU_PROFILE_ENABLED) gpuProfileFallbackMeshes++;
 disableGpuForCurrentFrame();
 }
@@ -653,40 +730,62 @@ long rasterStarted=GPU_PROFILE_ENABLED?System.nanoTime():0;
 				if (i0<0||i1<0||i2<0||i0>=vertexCount||i1>=vertexCount||i2>=vertexCount) continue;
 				Vertex a=transformed[i0], b=transformed[i1], c=transformed[i2];
 if (a.valid&&b.valid&&c.valid)
-rasterize(a,b,c,polygon,compositing,fog,tex,defaultColor,near,far);
+rasterize(a,b,c,polygon,drawCompositing,fog,tex,defaultColor,near,far);
 else
-rasterizeClipped(a,b,c,polygon,compositing,fog,tex,defaultColor,near,far);
+rasterizeClipped(a,b,c,polygon,drawCompositing,fog,tex,defaultColor,near,far);
 			}
 			offset += stripLength;
 		}
-if (GPU_PROFILE_ENABLED) gpuProfileRasterNanos+=System.nanoTime()-rasterStarted;
+		if (GPU_PROFILE_ENABLED) gpuProfileRasterNanos+=System.nanoTime()-rasterStarted;
 	}
 
 private boolean gpuCompatible(VertexBuffer vertices,IndexBuffer triangles,PolygonMode polygon,
 CompositingMode compositing,Fog fog,TextureData texture,int vertexCount)
 {
+return gpuIncompatibilityReason(vertices,triangles,polygon,compositing,fog,texture,vertexCount)==null;
+}
+
+private String gpuIncompatibilityReason(VertexBuffer vertices,IndexBuffer triangles,
+PolygonMode polygon,CompositingMode compositing,Fog fog,TextureData texture,int vertexCount)
+{
 if (!(target instanceof org.recompile.mobile.PlatformGraphics)
-|| vertexCount>65535) return false;
+|| vertexCount>65535) return "target type or vertex count";
 if (polygon!=null&&(polygon.getCulling()!=PolygonMode.CULL_BACK
 &&polygon.getCulling()!=PolygonMode.CULL_FRONT
-&&polygon.getCulling()!=PolygonMode.CULL_NONE)) return false;
+&&polygon.getCulling()!=PolygonMode.CULL_NONE)) return "polygon culling mode";
 if (polygon!=null&&polygon.getWinding()!=PolygonMode.WINDING_CCW
-&&polygon.getWinding()!=PolygonMode.WINDING_CW) return false;
+&&polygon.getWinding()!=PolygonMode.WINDING_CW) return "polygon winding mode";
 if (compositing!=null&&compositing.getBlending()!=CompositingMode.ALPHA
 &&compositing.getBlending()!=CompositingMode.ALPHA_ADD
 &&compositing.getBlending()!=CompositingMode.MODULATE
 &&compositing.getBlending()!=CompositingMode.MODULATE_X2
-&&compositing.getBlending()!=CompositingMode.REPLACE) return false;
-if (fog!=null&&fog.getMode()!=Fog.LINEAR&&fog.getMode()!=Fog.EXPONENTIAL) return false;
+&&compositing.getBlending()!=CompositingMode.REPLACE) return "compositing mode";
+if (fog!=null&&fog.getMode()!=Fog.LINEAR&&fog.getMode()!=Fog.EXPONENTIAL)
+return "fog mode";
 if (fog!=null&&camera!=null&&camera.projectionType()!=Camera.PERSPECTIVE
-&&camera.projectionType()!=Camera.PARALLEL) return false;
-if (texture!=null&&(texture.image==null||texture.pixels==null||texture.image.isMutable()
-||texture.mipmapped||texture.width<=0||texture.height<=0
+&&camera.projectionType()!=Camera.PARALLEL) return "fog projection mode";
+if (texture!=null&&texture.mipmapped
+&&(!isPowerOfTwo(texture.width)||!isPowerOfTwo(texture.height)))
+return "mipmapped NPOT texture";
+if (texture!=null&&(texture.image==null||texture.pixels==null
+||texture.width<=0||texture.height<=0
 ||(texture.filter!=Texture2D.FILTER_LINEAR&&texture.filter!=Texture2D.FILTER_NEAREST)
 ||(texture.blending!=Texture2D.FUNC_ADD&&texture.blending!=Texture2D.FUNC_BLEND
 &&texture.blending!=Texture2D.FUNC_DECAL&&texture.blending!=Texture2D.FUNC_MODULATE
-&&texture.blending!=Texture2D.FUNC_REPLACE))) return false;
-return true;
+&&texture.blending!=Texture2D.FUNC_REPLACE))) return "texture state";
+return null;
+}
+
+private static boolean isPowerOfTwo(int value)
+{
+return value>0&&(value&(value-1))==0;
+}
+
+private void logGpuFallback(String reason)
+{
+if (!GPU_PROFILE_ENABLED||reason.equals(lastLoggedGpuFallback)) return;
+lastLoggedGpuFallback=reason;
+System.out.println("[m3g-gpu-fallback] reason="+reason);
 }
 
 private static boolean isAffineMatrix(float[] matrix)
@@ -734,6 +833,7 @@ u=tu; v=tv;
 }
 Vertex color=vertexCache[i];
 setVertexColor(color,vertices,i,colors,defaultColor);
+	color.a*=nodeAlphaFactor;
 packGpuVertexWords(gpuVertexData,i,x,y,z,1f,u,v,
 color.r,color.g,color.b,color.a,0f);
 }
@@ -947,6 +1047,9 @@ gpuState[13]=texture==null?0:texture.height;
 gpuState[14]=camera==null?Camera.PERSPECTIVE:camera.projectionType();
 gpuState[15]=depthWriteSuppressed?1:0;
 gpuState[16]=shaderTransform?1:0;
+gpuState[17]=texture==null||!texture.mipmapped?0:
+texture.levelFilter==Texture2D.FILTER_LINEAR?2:1;
+gpuState[18]=texture==null?0:texture.image.contentVersion();
 gpuParameters[0]=compositing==null?0f:Math.min(0.99f,compositing.getAlphaThreshold());
 gpuParameters[1]=texture==null?0:texture.blendR/255f;
 gpuParameters[2]=texture==null?0:texture.blendG/255f;
@@ -958,14 +1061,32 @@ gpuParameters[6]=(fogColor&255)/255f;
 gpuParameters[7]=fog==null?0f:fog.getNearDistance();
 gpuParameters[8]=fog==null?1f:fog.getFarDistance();
 gpuParameters[9]=fog==null?0f:fog.getDensity();
-gpuParameters[10]=compositing==null?0f:compositing.getDepthOffsetFactor();
-gpuParameters[11]=compositing==null?0f:compositing.getDepthOffsetUnits();
+ gpuParameters[10]=compositing==null?0f:compositing.getDepthOffsetFactor();
+ float depthOffsetUnits=compositing==null?0f:compositing.getDepthOffsetUnits();
+ if (depthOffsetUnits != 0f) {
+     int depthBits=M3GNativeGpu.depthBits();
+     float scale=depthOffsetUnitsScaleForBits(depthBits);
+     if (!gpuDepthOffsetScaleLogged) {
+         gpuDepthOffsetScaleLogged=true;
+         System.out.println("[m3g-depth-offset] GL_DEPTH_BITS=" + depthBits
+                 + " referenceBits=" + GPU_DEPTH_OFFSET_REFERENCE_BITS
+                 + " unitsScale=" + scale + " factorScale=1");
+     }
+     depthOffsetUnits*=scale;
+ }
+ gpuParameters[11]=depthOffsetUnits;
 gpuParameters[12]=camera==null?0.1f:camera.nearPlane();
 gpuParameters[13]=camera==null?10000f:camera.farPlane();
 if (shaderTransform) {
 System.arraycopy(modelView,0,gpuParameters,14,16);
 System.arraycopy(mvp,0,gpuParameters,30,16);
 }
+}
+
+static float depthOffsetUnitsScaleForBits(int depthBits)
+{
+ if (depthBits <= 0) return 1f;
+ return Math.scalb(1f, depthBits-GPU_DEPTH_OFFSET_REFERENCE_BITS);
 }
 
 	private synchronized boolean shouldTraceTheFightSkinnedMesh(SkinnedMesh mesh)
@@ -1095,7 +1216,7 @@ if (gpuFrameActive) disableGpuForCurrentFrame();
 				float u=(visibleX+((px+0.5f-(visibleCenterX-halfWidth))/(2f*halfWidth))*visibleWidth)/imageWidth;
 				int pos=(py-viewportY)*width+(px-viewportX);
 				if(depthTest&&spriteCenter.depth<depth[pos]) continue;
-int src=shade(u,v,1f,1f,1f,1f,texture,0f,fog,
+				int src=shade(u,v,1f,1f,1f,nodeAlphaFactor,texture,0f,fog,
 		spriteCenter.distance,near,far);
 				int sourceAlpha=(src>>>24)&255;
 				if(!passesAlphaThreshold(sourceAlpha,threshold)) continue;
@@ -1402,8 +1523,8 @@ boolean textureLodNeeded=texture!=null&&texture.usesMipmaps();
 			float depthSlopeX=dwaDx*a.depth+dwbDx*b.depth+dwcDx*c.depth;
 			float depthSlopeY=dwaDy*a.depth+dwbDy*b.depth+dwcDy*c.depth;
 		polygonOffset=mode.getDepthOffsetFactor()
-					*Math.max(Math.abs(depthSlopeX),Math.abs(depthSlopeY))
-					+mode.getDepthOffsetUnits()*DEPTH_OFFSET_UNIT;
+*Math.max(Math.abs(depthSlopeX),Math.abs(depthSlopeY))
++mode.getDepthOffsetUnits()*DEPTH_OFFSET_UNIT;
 		}
 		float invZDx=dwaDx*a.invZ+dwbDx*b.invZ+dwcDx*c.invZ;
 float invZDy=textureLodNeeded?dwaDy*a.invZ+dwbDy*b.invZ+dwcDy*c.invZ:0f;
@@ -1491,7 +1612,8 @@ if (!passesAlphaThreshold(sourceAlpha,threshold)) continue;
 int sample=tex.sample(u,v,textureLod);
 			int tr=(sample>>>16)&255,tg=(sample>>>8)&255,tb=sample&255,ta=(sample>>>24)&255;
 			switch(tex.blending) {
-			case Texture2D.FUNC_REPLACE: rr=tr; gg=tg; bb=tb; aa=ta; break;
+			case Texture2D.FUNC_REPLACE:
+				rr=tr; gg=tg; bb=tb; aa=aa*ta/255; break;
 			case Texture2D.FUNC_DECAL:
 				float decal=ta/255f; rr=mix(rr,tr,decal); gg=mix(gg,tg,decal); bb=mix(bb,tb,decal); break;
 			case Texture2D.FUNC_BLEND:

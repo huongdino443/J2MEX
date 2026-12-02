@@ -11,10 +11,76 @@
 #include <sys/stat.h>
 #include <stdint.h>
 
+#define FRAMEBUFFER_SHARED_MAX_BYTES (2000 * 2000 * 4)
+
 typedef jint (*create_vm_fn)(JavaVM **, void **, void *);
 typedef struct { char *home, *work, *cache, *classpath, *log; char **args; int argc; int result; } launch_t;
 
 jboolean freej2me_register_m3g_gpu(JNIEnv *env);
+jboolean freej2me_register_framebuffer_transport(JNIEnv *env);
+
+static pthread_mutex_t shared_framebuffer_mutex = PTHREAD_MUTEX_INITIALIZER;
+static uint8_t *shared_framebuffer;
+static size_t shared_framebuffer_capacity;
+
+JNIEXPORT jobject JNICALL Java_org_recompile_freej2me_lite_NativeHost_createSharedFramebuffer
+  (JNIEnv *env, jclass clazz, jint capacity) {
+    if (capacity <= 0 || capacity > FRAMEBUFFER_SHARED_MAX_BYTES) return NULL;
+    pthread_mutex_lock(&shared_framebuffer_mutex);
+    if (shared_framebuffer && shared_framebuffer_capacity != (size_t)capacity) {
+        free(shared_framebuffer);
+        shared_framebuffer = NULL;
+        shared_framebuffer_capacity = 0;
+    }
+    if (!shared_framebuffer) {
+        shared_framebuffer = calloc(1, (size_t)capacity);
+        if (shared_framebuffer) shared_framebuffer_capacity = (size_t)capacity;
+    }
+    jobject result = shared_framebuffer
+            ? (*env)->NewDirectByteBuffer(env, shared_framebuffer,
+                    (jlong)shared_framebuffer_capacity)
+            : NULL;
+    pthread_mutex_unlock(&shared_framebuffer_mutex);
+    return result;
+}
+
+JNIEXPORT void JNICALL Java_org_recompile_freej2me_lite_NativeHost_releaseSharedFramebuffer
+  (JNIEnv *env, jclass clazz) {
+    pthread_mutex_lock(&shared_framebuffer_mutex);
+    free(shared_framebuffer);
+    shared_framebuffer = NULL;
+    shared_framebuffer_capacity = 0;
+    pthread_mutex_unlock(&shared_framebuffer_mutex);
+}
+
+static jobject shared_framebuffer_buffer(JNIEnv *env, jclass clazz) {
+    pthread_mutex_lock(&shared_framebuffer_mutex);
+    jobject result = shared_framebuffer
+            ? (*env)->NewDirectByteBuffer(env, shared_framebuffer,
+                    (jlong)shared_framebuffer_capacity)
+            : NULL;
+    pthread_mutex_unlock(&shared_framebuffer_mutex);
+    return result;
+}
+
+jboolean freej2me_register_framebuffer_transport(JNIEnv *env) {
+    jclass protocol = (*env)->FindClass(env,
+            "org/recompile/freej2me/protocol/FramebufferProtocol");
+    if (!protocol) {
+        (*env)->ExceptionClear(env);
+        return JNI_FALSE;
+    }
+    JNINativeMethod methods[] = {
+        {"sharedBuffer", "()Ljava/nio/ByteBuffer;", (void *)shared_framebuffer_buffer}
+    };
+    if ((*env)->RegisterNatives(env, protocol, methods, 1) != JNI_OK) {
+        (*env)->ExceptionClear(env);
+        (*env)->DeleteLocalRef(env, protocol);
+        return JNI_FALSE;
+    }
+    (*env)->DeleteLocalRef(env, protocol);
+    return JNI_TRUE;
+}
 
 static void *load_library(launch_t *job, const char *relative) {
     char path[4096];
@@ -86,6 +152,8 @@ static void *run_vm(void *pointer) {
     if (result != JNI_OK) { job->result = result; return NULL; }
     fprintf(stdout, "M3G GLES JNI registration=%s\n",
             freej2me_register_m3g_gpu(env) ? "available" : "unavailable");
+    fprintf(stdout, "Shared framebuffer JNI registration=%s\n",
+            freej2me_register_framebuffer_transport(env) ? "available" : "unavailable");
     jclass entry = (*env)->FindClass(env, "org/recompile/android/HeadlessMain");
     jclass string_class = (*env)->FindClass(env, "java/lang/String");
     if (!entry || !string_class) { (*env)->ExceptionDescribe(env); job->result = -13; return NULL; }

@@ -180,8 +180,13 @@ public class PlatformFont {
 	public boolean isMonospaceFace() { return face == Font.FACE_MONOSPACE; }
 
 	public AndroidFontBridge.RenderedText renderAndroidText(String text) {
-		return AndroidFontBridge.render(face, style, pointSize, text);
+		return AndroidFontBridge.render(face, style, pointSize, text, 1);
 	}
+
+public AndroidFontBridge.RenderedText renderAndroidText(String text, int scale) {
+int safeScale = Math.max(1, Math.min(RenderResolution.MAX_SCALE, scale));
+	return AndroidFontBridge.render(face, style, pointSize * safeScale, text, safeScale);
+}
 
 	public int getHeight() {
 		AndroidFontBridge.FontMetrics metrics = AndroidFontBridge.metrics(face, style, pointSize);

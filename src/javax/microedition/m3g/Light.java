@@ -33,6 +33,7 @@ public class Light extends Node
 	private float constant=1f;
 	private float angle=45f;
 	private float exponent;
+private long renderStateVersion;
 
 
 	public Light() {  }
@@ -54,21 +55,24 @@ public class Light extends Node
 
 	public float getSpotExponent() { return exponent; }
 
+long getRenderStateVersion() { return renderStateVersion; }
+
 	public void setAttenuation(float c, float l, float q)
 	{
 		constant = c;
 		linear = l;
 		quadratic = q;
+renderStateVersion++;
 	}
 
-	public void setColor(int RGB) { color = RGB; }
+public void setColor(int RGB) { color = RGB; renderStateVersion++; }
 
-	public void setIntensity(float value) { intensity = value; }
+public void setIntensity(float value) { intensity = value; renderStateVersion++; }
 
-	public void setMode(int value) { mode = value; }
+public void setMode(int value) { mode = value; renderStateVersion++; }
 
-	public void setSpotAngle(float theta) { angle = theta; }
+public void setSpotAngle(float theta) { angle = theta; renderStateVersion++; }
 
-	public void setSpotExponent(float exp) { exponent = exp; }
+public void setSpotExponent(float exp) { exponent = exp; renderStateVersion++; }
 
 }

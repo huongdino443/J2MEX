@@ -26,6 +26,8 @@ import org.recompile.mobile.Mobile;
 public class Graphics3D
 {
 
+private static final boolean GPU_PROFILE_ENABLED=
+Boolean.getBoolean("j2mex.render.profile");
 	public static final int ANTIALIAS = 2;
 	public static final int DITHER = 4;
 	public static final int OVERWRITE = 16;
@@ -56,6 +58,15 @@ private float far=1;
 	private final M3GFrustumCulling frustumCulling = new M3GFrustumCulling();
 	private final List<Light> lights = new ArrayList<Light>();
 	private final List<Transform> lightTransforms = new ArrayList<Transform>();
+private final List<M3GSoftwareRenderer.LightSource> cachedContextLights =
+new ArrayList<M3GSoftwareRenderer.LightSource>();
+private long[] cachedContextLightVersions=new long[0];
+private boolean contextLightsDirty=true;
+private boolean rendererUsingContextLights;
+private long gpuProfileApiCullNanos;
+private long gpuProfileApiLightsNanos;
+private long gpuProfileApiAlphaNanos;
+private long gpuProfileApiDiagnosticNanos;
 	private final IdentityHashMap<Image2D,Boolean> partialAlphaImageCache =
 			new IdentityHashMap<Image2D,Boolean>();
 	private final List<DeferredDirectDraw> deferredDirectDraws = new ArrayList<DeferredDirectDraw>();
@@ -79,6 +90,8 @@ private long theFightCameraTraceLastMs;
 		if (light == null) throw new NullPointerException("light");
 		lights.add(light);
 		lightTransforms.add(transform==null?new Transform():new Transform(transform));
+contextLightsDirty=true;
+rendererUsingContextLights=false;
 		return lights.size()-1;
 	}
 
@@ -87,6 +100,10 @@ public void bindTarget(java.lang.Object target) { bindTarget(target, true, 0); }
 	public void bindTarget(java.lang.Object target, boolean depthBuffer, int hints)
 	{
 		if (this.target != null) throw new IllegalStateException("An M3G target is already bound");
+gpuProfileApiCullNanos=0;
+gpuProfileApiLightsNanos=0;
+gpuProfileApiAlphaNanos=0;
+gpuProfileApiDiagnosticNanos=0;
 renderer.bind(target,depthBuffer);
 		frustumCulling.beginTarget();
 		deferredDirectDraws.clear();
@@ -138,7 +155,10 @@ if (target instanceof javax.microedition.lcdui.Graphics) {
 	public void releaseTarget()
 	{
 		renderDeferredDirectDraws();
+renderer.recordGraphicsApiProfile(gpuProfileApiCullNanos,gpuProfileApiLightsNanos,
+gpuProfileApiAlphaNanos,gpuProfileApiDiagnosticNanos);
 		renderer.release();
+		renderer.setNodeAlphaFactor(1f);
 		frustumCulling.endTarget();
 		target=null;
 	}
@@ -147,16 +167,19 @@ if (target instanceof javax.microedition.lcdui.Graphics) {
 	{
 		if (target==null) throw new IllegalStateException("No M3G target is bound");
 		if (node==null) throw new NullPointerException("node");
+		renderer.setNodeAlphaFactor(1f);
 		Transform parent=transform==null?new Transform():new Transform(transform);
 		List<M3GSoftwareRenderer.LightSource> activeLights=contextLightSources();
 		collectLights(node,parent,false,activeLights);
 		renderer.setLights(activeLights);
+rendererUsingContextLights=false;
 traceCityBloxxNode(node,parent,false);
 		List<DeferredDraw> translucent=new ArrayList<DeferredDraw>();
 		List<DeferredDraw> additive=new ArrayList<DeferredDraw>();
-		renderNode(node,parent,false,translucent,additive);
+		renderNode(node,parent,false,1f,translucent,additive);
 		renderTranslucent(translucent);
 		renderAdditive(additive);
+		renderer.setNodeAlphaFactor(1f);
 	}
 
 	public void render(VertexBuffer vertices, IndexBuffer triangles, Appearance appearance, Transform transform)
@@ -167,13 +190,32 @@ traceCityBloxxNode(node,parent,false);
 	public void render(VertexBuffer vertices, IndexBuffer triangles, Appearance appearance, Transform transform, int scope)
 	{
 		if (target==null) throw new IllegalStateException("No M3G target is bound");
-		if (frustumCulling.shouldCull(vertices,transform,camera,cameraTransform,vieww,viewh)) return;
-		renderer.setLights(contextLightSources());
+		renderer.setNodeAlphaFactor(1f);
+long profileStarted=GPU_PROFILE_ENABLED?System.nanoTime():0;
+		boolean culled=frustumCulling.shouldCull(vertices,transform,camera,cameraTransform,vieww,viewh);
+if (GPU_PROFILE_ENABLED) gpuProfileApiCullNanos+=System.nanoTime()-profileStarted;
+		if (culled) {
+profileStarted=GPU_PROFILE_ENABLED?System.nanoTime():0;
+			M3GRenderDiagnostic.directDraw(vertices,triangles,appearance,transform,true,
+					"culled-before-render");
+if (GPU_PROFILE_ENABLED) gpuProfileApiDiagnosticNanos+=System.nanoTime()-profileStarted;
+			return;
+		}
+profileStarted=GPU_PROFILE_ENABLED?System.nanoTime():0;
+applyContextLights();
+if (GPU_PROFILE_ENABLED) gpuProfileApiLightsNanos+=System.nanoTime()-profileStarted;
+profileStarted=GPU_PROFILE_ENABLED?System.nanoTime():0;
 		CompositingMode mode=appearance==null?null:appearance.getCompositingMode();
-		if (mode!=null&&!mode.isDepthWriteEnabled()
-				&&requiresDeferredAlphaPass(appearance,vertices,null)) {
+		boolean deferredAlpha=mode!=null&&!mode.isDepthWriteEnabled()
+				&&requiresDeferredAlphaPass(appearance,vertices,null);
+if (GPU_PROFILE_ENABLED) gpuProfileApiAlphaNanos+=System.nanoTime()-profileStarted;
+profileStarted=GPU_PROFILE_ENABLED?System.nanoTime():0;
+		M3GRenderDiagnostic.directDraw(vertices,triangles,appearance,transform,false,
+				deferredAlpha?"deferred-alpha":"direct");
+if (GPU_PROFILE_ENABLED) gpuProfileApiDiagnosticNanos+=System.nanoTime()-profileStarted;
+		if (deferredAlpha) {
 			deferredDirectDraws.add(new DeferredDirectDraw(vertices,triangles,appearance,transform,
-					camera,cameraTransform,viewx,viewy,vieww,viewh,contextLightSources()));
+camera,cameraTransform,viewx,viewy,vieww,viewh,cachedContextLights));
 			return;
 		}
 		renderer.render(vertices,triangles,appearance,transform);
@@ -186,6 +228,7 @@ traceCityBloxxNode(node,parent,false);
 			renderer.setViewport(call.viewportX,call.viewportY,call.viewportWidth,call.viewportHeight);
 			renderer.setCamera(call.camera,call.cameraTransform);
 			renderer.setLights(call.lights);
+rendererUsingContextLights=false;
 			if (!frustumCulling.shouldCull(call.vertices,call.transform,call.camera,
 					call.cameraTransform,call.viewportWidth,call.viewportHeight))
 				renderer.render(call.vertices,call.triangles,call.appearance,call.transform);
@@ -193,12 +236,14 @@ traceCityBloxxNode(node,parent,false);
 		deferredDirectDraws.clear();
 		renderer.setViewport(viewx,viewy,vieww,viewh);
 		renderer.setCamera(camera,cameraTransform);
-		renderer.setLights(contextLightSources());
+rendererUsingContextLights=false;
+applyContextLights();
 	}
 
 	public void render(World world)
 	{
 		if (world==null) throw new NullPointerException("world");
+		renderer.setNodeAlphaFactor(1f);
 		clear(world.getBackground());
 		Camera active=world.getActiveCamera();
 		if (active!=null) {
@@ -210,11 +255,13 @@ traceCameraTransform(transform);
 		List<M3GSoftwareRenderer.LightSource> activeLights=contextLightSources();
 		collectLights(world,new Transform(),false,activeLights);
 		renderer.setLights(activeLights);
+rendererUsingContextLights=false;
 		List<DeferredDraw> translucent=new ArrayList<DeferredDraw>();
 		List<DeferredDraw> additive=new ArrayList<DeferredDraw>();
-		renderNode(world,new Transform(),false,translucent,additive);
+		renderNode(world,new Transform(),false,1f,translucent,additive);
 		renderTranslucent(translucent);
 		renderAdditive(additive);
+		renderer.setNodeAlphaFactor(1f);
 	}
 
 private void traceCameraTransform(Transform transform)
@@ -300,7 +347,15 @@ System.out.println("[CityBloxx-M3G] trace failed: "+traceFailure);
 }
 }
 
-	public void resetLights() { lights.clear(); lightTransforms.clear(); }
+public void resetLights()
+{
+lights.clear();
+lightTransforms.clear();
+cachedContextLights.clear();
+cachedContextLightVersions=new long[0];
+contextLightsDirty=true;
+rendererUsingContextLights=false;
+}
 
 	public void setCamera(Camera camera, Transform transform)
 	{
@@ -308,6 +363,7 @@ System.out.println("[CityBloxx-M3G] trace failed: "+traceFailure);
 		if (transform==null && camera!=null) camera.getCompositeTransform(cameraTransform);
 		else if (transform!=null) cameraTransform.set(transform);
 		renderer.setCamera(camera,cameraTransform);
+rendererUsingContextLights=false;
 		traceTheFightCamera(camera,cameraTransform);
 		if (Mobile.getPlatform()!=null && Mobile.getPlatform().loader!=null
 				&& "House".equals(Mobile.getPlatform().loader.getMIDletClassName()))
@@ -362,6 +418,8 @@ System.out.println("[CityBloxx-M3G] trace failed: "+traceFailure);
 		while (lightTransforms.size()<=index) lightTransforms.add(new Transform());
 		lights.set(index,light);
 		lightTransforms.set(index,transform==null?new Transform():new Transform(transform));
+contextLightsDirty=true;
+rendererUsingContextLights=false;
 	}
 
 	public void setViewport(int x, int y, int width, int height)
@@ -371,10 +429,13 @@ viewx=x; viewy=y; vieww=width; viewh=height;
 		renderer.setViewport(x,y,width,height);
 	}
 
-	private void renderNode(Node node,Transform parent,boolean applyLocalTransform,
+	private void renderNode(Node node,Transform parent,boolean applyLocalTransform,float parentAlpha,
 			List<DeferredDraw> translucent,List<DeferredDraw> additive)
 	{
 		if (!node.isRenderingEnabled()) return;
+		float nodeAlpha=parentAlpha*node.getAlphaFactor();
+		if (!Float.isFinite(nodeAlpha)) nodeAlpha=1f;
+		nodeAlpha=Math.max(0f,Math.min(1f,nodeAlpha));
 		Transform world=new Transform(parent);
 		if (applyLocalTransform) {
 			Transform local=new Transform();
@@ -383,31 +444,40 @@ viewx=x; viewy=y; vieww=width; viewh=height;
 		}
 		if (node instanceof SkinnedMesh) {
 			Group skeleton=((SkinnedMesh)node).getSkeleton();
-			if (skeleton!=null) renderNode(skeleton,world,true,translucent,additive);
+			if (skeleton!=null) renderNode(skeleton,world,true,nodeAlpha,translucent,additive);
 		}
 		if (node instanceof Sprite3D) {
 			Sprite3D sprite=(Sprite3D)node;
 			if (isAdditive(sprite.getAppearance()))
-				additive.add(new DeferredDraw(node,world,-1));
-		else if (requiresDeferredAlphaPass(sprite.getAppearance(),null,sprite.getImage()))
-				translucent.add(new DeferredDraw(node,world,-1));
-			else
+				additive.add(new DeferredDraw(node,world,-1,nodeAlpha));
+			else if (requiresDeferredAlphaPass(sprite.getAppearance(),null,sprite.getImage(),nodeAlpha))
+				translucent.add(new DeferredDraw(node,world,-1,nodeAlpha));
+			else {
+				renderer.setNodeAlphaFactor(nodeAlpha);
 				renderer.render((Sprite3D)node,world);
+			}
 		} else if (node instanceof Mesh) {
 			Mesh mesh=(Mesh)node;
 			for (int i=0;i<mesh.getSubmeshCount();i++) {
-				if (isAdditive(mesh.getAppearance(i))) {
-					additive.add(new DeferredDraw(node,world,i));
-			} else if (requiresDeferredAlphaPass(mesh.getAppearance(i),mesh.getVertexBuffer(),null)) {
-					translucent.add(new DeferredDraw(node,world,i));
+				Appearance appearance=mesh.getAppearance(i);
+				boolean additivePass=isAdditive(appearance);
+				boolean alphaPass=!additivePass&&requiresDeferredAlphaPass(
+						appearance,mesh.getVertexBuffer(),null,nodeAlpha);
+				M3GRenderDiagnostic.mesh(mesh,i,parentAlpha,node.getAlphaFactor(),nodeAlpha,
+						additivePass?"additive":alphaPass?"deferred-alpha":"opaque");
+				if (additivePass) {
+					additive.add(new DeferredDraw(node,world,i,nodeAlpha));
+				} else if (alphaPass) {
+					translucent.add(new DeferredDraw(node,world,i,nodeAlpha));
 				} else {
-					renderSubmesh(mesh,i,world);
+					renderSubmesh(mesh,i,world,nodeAlpha);
 				}
 			}
 		}
 		if (node instanceof Group) {
 			Group group=(Group)node;
-			for (Node child:group.children()) renderNode(child,world,true,translucent,additive);
+			for (Node child:group.children())
+				renderNode(child,world,true,nodeAlpha,translucent,additive);
 		}
 	}
 
@@ -419,8 +489,15 @@ viewx=x; viewy=y; vieww=width; viewh=height;
 
 	private boolean requiresDeferredAlphaPass(Appearance appearance,VertexBuffer vertices,Image2D spriteImage)
 	{
+		return requiresDeferredAlphaPass(appearance,vertices,spriteImage,1f);
+	}
+
+	private boolean requiresDeferredAlphaPass(Appearance appearance,VertexBuffer vertices,
+			Image2D spriteImage,float nodeAlpha)
+	{
 		CompositingMode mode=appearance==null?null:appearance.getCompositingMode();
 		if (mode!=null&&mode.getBlending()!=CompositingMode.ALPHA) return false;
+		if (nodeAlpha<0.99999f) return true;
 
 		Material material=appearance==null?null:appearance.getMaterial();
 		VertexArray colors=vertices==null?null:vertices.getColors();
@@ -497,19 +574,26 @@ viewx=x; viewy=y; vieww=width; viewh=height;
 
 	private void renderDeferred(DeferredDraw call)
 	{
+		renderer.setNodeAlphaFactor(call.alphaFactor);
 		if (call.submesh<0) renderer.render((Sprite3D)call.node,call.transform);
-		else renderSubmesh((Mesh)call.node,call.submesh,call.transform);
+		else renderSubmesh((Mesh)call.node,call.submesh,call.transform,call.alphaFactor);
 	}
 
-	private void renderSubmesh(Mesh mesh,int submesh,Transform transform)
+	private void renderSubmesh(Mesh mesh,int submesh,Transform transform,float alphaFactor)
 	{
+		renderer.setNodeAlphaFactor(alphaFactor);
 		if (mesh instanceof SkinnedMesh)
 			renderer.render((SkinnedMesh)mesh,mesh.getIndexBuffer(submesh),mesh.getAppearance(submesh),transform);
 		else if (mesh instanceof MorphingMesh)
 			renderer.render((MorphingMesh)mesh,mesh.getIndexBuffer(submesh),mesh.getAppearance(submesh),transform);
-		else if (!frustumCulling.shouldCull(mesh.getVertexBuffer(),transform,camera,
-				cameraTransform,vieww,viewh))
-			renderer.render(mesh.getVertexBuffer(),mesh.getIndexBuffer(submesh),mesh.getAppearance(submesh),transform);
+		else {
+			boolean culled=frustumCulling.shouldCull(mesh.getVertexBuffer(),transform,camera,
+					cameraTransform,vieww,viewh);
+			M3GRenderDiagnostic.cull(mesh,submesh,culled);
+			if (!culled)
+				renderer.render(mesh.getVertexBuffer(),mesh.getIndexBuffer(submesh),
+						mesh.getAppearance(submesh),transform);
+		}
 	}
 
 	private static final class DeferredDraw
@@ -517,12 +601,14 @@ viewx=x; viewy=y; vieww=width; viewh=height;
 		final Node node;
 		final Transform transform;
 		final int submesh;
+		final float alphaFactor;
 
-		DeferredDraw(Node node,Transform transform,int submesh)
+		DeferredDraw(Node node,Transform transform,int submesh,float alphaFactor)
 		{
 			this.node=node;
 			this.transform=new Transform(transform);
 			this.submesh=submesh;
+			this.alphaFactor=alphaFactor;
 		}
 	}
 
@@ -564,6 +650,37 @@ viewx=x; viewy=y; vieww=width; viewh=height;
 		}
 		return result;
 	}
+
+private void applyContextLights()
+{
+if (cachedContextLightVersions.length!=lights.size()) {
+cachedContextLightVersions=new long[lights.size()];
+contextLightsDirty=true;
+}
+for(int i=0;!contextLightsDirty&&i<lights.size();i++) {
+Light light=lights.get(i);
+long version=light==null?Long.MIN_VALUE:light.getRenderStateVersion();
+if (cachedContextLightVersions[i]!=version) contextLightsDirty=true;
+}
+if (contextLightsDirty) {
+cachedContextLights.clear();
+for(int i=0;i<lights.size();i++) {
+Light light=lights.get(i);
+if(light!=null) {
+cachedContextLights.add(new M3GSoftwareRenderer.LightSource(light,lightTransforms.get(i)));
+cachedContextLightVersions[i]=light.getRenderStateVersion();
+} else {
+cachedContextLightVersions[i]=Long.MIN_VALUE;
+}
+}
+contextLightsDirty=false;
+rendererUsingContextLights=false;
+}
+if (!rendererUsingContextLights) {
+renderer.setLights(cachedContextLights);
+rendererUsingContextLights=true;
+}
+}
 
 	private void collectLights(Node node,Transform parent,boolean applyLocalTransform,
 			List<M3GSoftwareRenderer.LightSource> result)

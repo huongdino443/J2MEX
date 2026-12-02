@@ -18,6 +18,7 @@ import org.recompile.mobile.AudioBridge;
 import org.recompile.mobile.AndroidFontBridge;
 import org.recompile.mobile.ManagedMemoryEditor;
 import org.recompile.mobile.MemoryEditorGuard;
+import org.recompile.mobile.RenderResolution;
 import javax.microedition.lcdui.Canvas;
 import javax.microedition.lcdui.Font;
 import javax.microedition.lcdui.NativeUi;
@@ -35,6 +36,7 @@ public final class HeadlessMain {
     private static final AtomicBoolean exitRequested = new AtomicBoolean();
     private static final AtomicLong revision = new AtomicLong();
     private static volatile Thread frameWriterThread;
+    private static volatile int acknowledgedFrameSequence;
     private static volatile int displayRefreshHz;
     private static final String TOUCH_INPUT_ARGUMENT = "--j2mex-touch-input=";
     private static final String UI_LANGUAGE_ARGUMENT = "--j2mex-ui-language=";
@@ -43,6 +45,9 @@ public final class HeadlessMain {
     private static final String MEMORY_DIAGNOSTICS_ARGUMENT =
             "--j2mex-memory-diagnostics=";
     private static final String SHARED_STORAGE_ARGUMENT = "--j2mex-shared-storage=";
+    private static final String RENDER_SCALE_ARGUMENT = "--j2mex-render-scale=";
+    private static final String SHARED_FRAMEBUFFER_ARGUMENT =
+            "--j2mex-shared-framebuffer=";
 
     private static boolean parseTouchInputEnabled(String value) {
         if ("true".equalsIgnoreCase(value)) return true;
@@ -171,14 +176,31 @@ public final class HeadlessMain {
         // jar URL, width, height, localhost port, token, RMS directory, audio cache,
         // refresh Hz, locale, required Android Paint port, optional legacy font paths,
         // and optional --j2mex-touch-input=, --j2mex-ui-language=,
-        // --j2mex-midlet-class=, and --j2mex-shared-storage= flags.
+        // --j2mex-midlet-class=, and runtime transport/settings flags.
         int launchArgumentCount = args.length;
         boolean touchInputEnabled = true;
         boolean renderProfileEnabled = false;
         boolean memoryDiagnosticsEnabled = false;
+        boolean sharedFramebufferEnabled = false;
+        int renderScale = RenderResolution.DEFAULT_SCALE;
         String uiLanguage = "en";
         String selectedMidletClass = null;
         String sharedStoragePath = "";
+        if (launchArgumentCount > 10
+                && args[launchArgumentCount - 1].startsWith(SHARED_FRAMEBUFFER_ARGUMENT)) {
+            String value = args[launchArgumentCount - 1]
+                    .substring(SHARED_FRAMEBUFFER_ARGUMENT.length());
+            if (!"true".equalsIgnoreCase(value) && !"false".equalsIgnoreCase(value))
+                throw new IllegalArgumentException("Invalid shared framebuffer setting: " + value);
+            sharedFramebufferEnabled = Boolean.parseBoolean(value);
+            launchArgumentCount--;
+        }
+        if (launchArgumentCount > 10
+                && args[launchArgumentCount - 1].startsWith(RENDER_SCALE_ARGUMENT)) {
+            renderScale = Integer.parseInt(args[launchArgumentCount - 1]
+                    .substring(RENDER_SCALE_ARGUMENT.length()));
+            launchArgumentCount--;
+        }
         if (launchArgumentCount > 10
                 && args[launchArgumentCount - 1].startsWith(SHARED_STORAGE_ARGUMENT)) {
             sharedStoragePath = args[launchArgumentCount - 1]
@@ -223,6 +245,7 @@ public final class HeadlessMain {
             throw new IllegalArgumentException("Expected ten to thirteen launch arguments, "
                     + "optionally followed by runtime settings and shared storage flags");
         System.setProperty("j2mex.ui.language", "vi".equalsIgnoreCase(uiLanguage) ? "vi" : "en");
+        RenderResolution.setEffectiveScale(renderScale);
         System.setProperty("j2mex.render.profile", Boolean.toString(renderProfileEnabled));
         Canvas.setPointerInputEnabled(touchInputEnabled);
         String deviceLocale = applyDeviceLocale(args.length >= 9
@@ -243,11 +266,27 @@ public final class HeadlessMain {
                 launchArgumentCount >= 13 ? args[12] : "");
         int width = Integer.parseInt(args[1]), height = Integer.parseInt(args[2]);
         Font.configureScreenSize(width, height);
+        IntBuffer sharedFramePixelsCandidate = null;
         Socket socket = new Socket(InetAddress.getByName("127.0.0.1"), Integer.parseInt(args[3]));
         socket.setTcpNoDelay(true);
         output = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream(), 65536));
         output.writeUTF(args[4]);
         output.flush();
+        if (sharedFramebufferEnabled) {
+            try {
+                ByteBuffer sharedFrameBuffer = FramebufferProtocol.sharedBuffer();
+                if (sharedFrameBuffer != null
+                        && (long)width * height * 4L <= sharedFrameBuffer.capacity())
+                    sharedFramePixelsCandidate = sharedFrameBuffer
+                            .order(FramebufferProtocol.PIXEL_BYTE_ORDER).asIntBuffer();
+            } catch (LinkageError | RuntimeException sharedBufferError) {
+                System.err.println("Shared framebuffer unavailable; using socket frames: "
+                        + sharedBufferError);
+            }
+        }
+        final IntBuffer sharedFramePixels = sharedFramePixelsCandidate;
+        status(2, "[frame-transport] mode="
+                + (sharedFramePixels == null ? "socket" : "shared-native"));
         Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
             error.printStackTrace();
             status(3, thread.getName() + ": " + error);
@@ -281,6 +320,7 @@ public final class HeadlessMain {
                 else System.setProperty("j2mex.midlet.class", resolvedClass);
                 status(2, "MIDlet manifest: " + midlet);
             }
+            status(2, "Game render resolution=" + renderScale + "x");
             MobilePlatform platform = new MobilePlatform(width, height);
             platform.dataPath = args[5] + File.separator;
             platform.sharedStoragePath = sharedStoragePath;
@@ -410,10 +450,12 @@ public final class HeadlessMain {
                 int[] pixels = null;
                 byte[] bytes = null;
                 IntBuffer frameBuffer = null;
+                int frameSequence = 0;
                 long sampleFrames = 0, lastSentAt = 0, lastFrameStatsLogAt = 0;
                 long gapTotal = 0, gapMax = 0;
                 long snapshotTotal = 0, snapshotMax = 0, encodeTotal = 0, encodeMax = 0;
-                long socketTotal = 0, socketMax = 0, coalescedRevisions = 0;
+                long socketTotal = 0, socketMax = 0, ackTotal = 0, ackMax = 0;
+                long coalescedRevisions = 0;
                 try {
                     while (running) {
                         long current = revision.get();
@@ -427,31 +469,60 @@ public final class HeadlessMain {
                             int w, h;
                             synchronized (platform) {
                                 BufferedImage lcd = platform.getLCD();
-                                w = lcd.getWidth(); h = lcd.getHeight();
+                                w = platform.getFramebufferWidth();
+                                h = platform.getFramebufferHeight();
                                 if (w < 1 || h < 1
                                         || w > FramebufferProtocol.MAX_EDGE
                                         || h > FramebufferProtocol.MAX_EDGE)
                                     throw new IOException("Invalid framebuffer " + w + "x" + h
                                             + " (maximum " + FramebufferProtocol.MAX_EDGE
                                             + " px per edge)");
-                                if (pixels == null || pixels.length != w * h) {
-                                    pixels = new int[w * h];
-                                    bytes = new byte[w * h * 4];
-                                    frameBuffer = ByteBuffer.wrap(bytes).asIntBuffer();
+                                if (sharedFramePixels != null
+                                        && (long)w * h > sharedFramePixels.capacity())
+                                    throw new IOException("Framebuffer exceeds shared region: "
+                                            + w + "x" + h);
+                                if (sharedFramePixels == null) {
+                                    if (pixels == null || pixels.length != w * h) {
+                                        pixels = new int[w * h];
+                                        bytes = new byte[w * h * 4];
+                                        frameBuffer = ByteBuffer.wrap(bytes)
+                                                .order(FramebufferProtocol.PIXEL_BYTE_ORDER)
+                                                .asIntBuffer();
+                                    }
+                                    platform.copyFrameTo(pixels);
+                                } else {
+                                    sharedFramePixels.clear();
+                                    platform.copyFrameTo(sharedFramePixels);
                                 }
-                                platform.copyFrameTo(pixels);
                             }
                             long snapshotFinishedAt = System.nanoTime();
-                            frameBuffer.clear();
-                            frameBuffer.put(pixels);
+                            if (sharedFramePixels == null) {
+                                frameBuffer.clear();
+                                frameBuffer.put(pixels);
+                            }
                             long encodeFinishedAt = System.nanoTime();
                             long previousSentRevision = sent;
+                            if (sharedFramePixels != null) {
+                                frameSequence++;
+                                if (frameSequence <= 0) frameSequence = 1;
+                            }
                             synchronized (HeadlessMain.class) {
                                 output.writeInt(1); output.writeInt(w); output.writeInt(h);
-                                output.write(bytes); output.flush();
+                                if (sharedFramePixels != null) output.writeInt(frameSequence);
+                                else output.write(bytes);
+                                output.flush();
                             }
                             sent = current;
-                            long sendFinishedAt = System.nanoTime();
+                            long headerSentAt = System.nanoTime();
+                            long sendFinishedAt = headerSentAt;
+                            if (sharedFramePixels != null) {
+                                while (running && acknowledgedFrameSequence != frameSequence)
+                                    LockSupport.parkNanos(500_000L);
+                                sendFinishedAt = System.nanoTime();
+                                long ackWait = sendFinishedAt - headerSentAt;
+                                ackTotal += ackWait;
+                                ackMax = Math.max(ackMax, ackWait);
+                            }
                             if (lastSentAt != 0) {
                                 long gap = sendFinishedAt - lastSentAt;
                                 gapTotal += gap;
@@ -462,8 +533,8 @@ public final class HeadlessMain {
                             snapshotMax = Math.max(snapshotMax, snapshotFinishedAt - snapshotStartedAt);
                             encodeTotal += encodeFinishedAt - snapshotFinishedAt;
                             encodeMax = Math.max(encodeMax, encodeFinishedAt - snapshotFinishedAt);
-                            socketTotal += sendFinishedAt - encodeFinishedAt;
-                            socketMax = Math.max(socketMax, sendFinishedAt - encodeFinishedAt);
+                            socketTotal += headerSentAt - encodeFinishedAt;
+                            socketMax = Math.max(socketMax, headerSentAt - encodeFinishedAt);
                             coalescedRevisions += Math.max(0L, current - previousSentRevision - 1L);
                             sampleFrames++;
                             if (sampleFrames >= 300) {
@@ -472,14 +543,16 @@ public final class HeadlessMain {
                                 boolean slowFramePath = gapMax > expectedFrameNs * 3
                                         || snapshotMax > 10_000_000L
                                         || encodeMax > 10_000_000L
-                                        || socketMax > 20_000_000L;
+                                        || socketMax > 20_000_000L
+                                        || ackMax > 20_000_000L;
                                 long now = System.nanoTime();
                                 if (slowFramePath && (lastFrameStatsLogAt == 0
                                         || now - lastFrameStatsLogAt >= 15_000_000_000L)) {
                                     status(2, String.format(Locale.US,
                                             "[frame-host] slow window sent=%d gapAvg/Max=%.2f/%.2fms " +
                                             "snapshotAvg/Max=%.2f/%.2fms encodeAvg/Max=%.2f/%.2fms " +
-                                            "socketAvg/Max=%.2f/%.2fms coalesced=%d",
+                                            "socketAvg/Max=%.2f/%.2fms ackAvg/Max=%.2f/%.2fms " +
+                                            "coalesced=%d",
                                             sampleFrames,
                                             gapTotal / ((sampleFrames - 1) * 1_000_000.0),
                                             gapMax / 1_000_000.0,
@@ -488,11 +561,14 @@ public final class HeadlessMain {
                                             encodeTotal / (sampleFrames * 1_000_000.0),
                                             encodeMax / 1_000_000.0,
                                             socketTotal / (sampleFrames * 1_000_000.0),
-                                            socketMax / 1_000_000.0, coalescedRevisions));
+                                            socketMax / 1_000_000.0,
+                                            ackTotal / (sampleFrames * 1_000_000.0),
+                                            ackMax / 1_000_000.0, coalescedRevisions));
                                     lastFrameStatsLogAt = now;
                                 }
                                 sampleFrames = gapTotal = gapMax = snapshotTotal = snapshotMax = 0;
-                                encodeTotal = encodeMax = socketTotal = socketMax = coalescedRevisions = 0;
+                                encodeTotal = encodeMax = socketTotal = socketMax = 0;
+                                ackTotal = ackMax = coalescedRevisions = 0;
                             }
                         }
                     }
@@ -583,6 +659,10 @@ public final class HeadlessMain {
                     displayRefreshHz = input.readInt();
                     Canvas.setFrameRateLimit(Canvas.frameRateLimitForSpeed(
                             displayRefreshHz, RuntimeTiming.getSpeedPercent()));
+                } else if (command == FramebufferProtocol.FRAME_ACK_COMMAND) {
+                    acknowledgedFrameSequence = input.readInt();
+                    Thread writer = frameWriterThread;
+                    if (writer != null) LockSupport.unpark(writer);
                 } else if (command == RuntimeHostProtocol.SET_RENDERING_ENABLED) {
                     boolean enabled = input.readInt() != 0;
                     MobilePlatform.setRenderingEnabled(enabled);

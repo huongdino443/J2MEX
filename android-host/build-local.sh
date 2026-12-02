@@ -47,6 +47,14 @@ if [ -z "$native_profile_descriptor" ] \
     echo "JNI nativeTakeProfileStats descriptor in native/m3g_gpu.c does not match M3GNativeGpu" >&2
     exit 1
 fi
+native_depth_descriptor=$("$JAVA_HOME/bin/javap" -classpath app/src/main/assets/engine.jar \
+    -private -s javax.microedition.m3g.M3GNativeGpu \
+    | awk '/nativeDepthBits\(/ { getline; sub(/^[[:space:]]*descriptor: /, ""); print; exit }')
+if [ -z "$native_depth_descriptor" ] \
+    || ! grep -Fq "\"nativeDepthBits\", \"$native_depth_descriptor\"" native/m3g_gpu.c; then
+    echo "JNI nativeDepthBits descriptor in native/m3g_gpu.c does not match M3GNativeGpu" >&2
+    exit 1
+fi
 native_read_descriptor=$("$JAVA_HOME/bin/javap" -classpath app/src/main/assets/engine.jar \
     -private -s javax.microedition.m3g.M3GNativeGpu \
     | awk '/nativeReadFrame\(/ { getline; sub(/^[[:space:]]*descriptor: /, ""); print; exit }')
@@ -170,8 +178,8 @@ javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
     tools/M3GSkinnedMeshSmoke.java tools/M3GSplineInterpolationSmoke.java \
     tools/FigureLayoutSmoke.java \
     tools/M3GVertexBufferNullPositionsSmoke.java tools/M3GLightingSmoke.java \
-     tools/M3GGpuPayloadSmoke.java \
-     tools/M3GFrustumCullingSmoke.java
+     tools/M3GGpuPayloadSmoke.java tools/M3GMutableTextureSmoke.java \
+      tools/M3GFrustumCullingSmoke.java
 java -Djava.awt.headless=true -cp app/src/main/assets/engine.jar:build/m3g-test \
     com.mascotcapsule.micro3d.v3.FigureLayoutSmoke
 mkdir -p build/micro3d-test
@@ -196,7 +204,15 @@ java -Djava.awt.headless=true -cp app/src/main/assets/engine.jar:build/m3g-test 
 java -Djava.awt.headless=true -cp app/src/main/assets/engine.jar:build/m3g-test \
     javax.microedition.m3g.M3GGpuPayloadSmoke
 java -Djava.awt.headless=true -cp app/src/main/assets/engine.jar:build/m3g-test \
+    javax.microedition.m3g.M3GMutableTextureSmoke
+java -Djava.awt.headless=true -cp app/src/main/assets/engine.jar:build/m3g-test \
     javax.microedition.m3g.M3GFrustumCullingSmoke
+mkdir -p build/bitmap-font-mask-test
+javac --release 8 -encoding UTF-8 \
+    app/src/main/java/org/recompile/freej2me/lite/BitmapGlyphMask.java \
+    tools/BitmapGlyphMaskSmoke.java -d build/bitmap-font-mask-test
+java -cp build/bitmap-font-mask-test \
+    org.recompile.freej2me.lite.BitmapGlyphMaskSmoke
 java -Djava.awt.headless=true -cp app/src/main/assets/engine.jar:build/m3g-test M3GVertexBufferNullPositionsSmoke
 java -Djava.awt.headless=true -cp app/src/main/assets/engine.jar:build/m3g-test M3GSprite3DSmoke
 java -Djava.awt.headless=true -cp app/src/main/assets/engine.jar:build/m3g-test M3GTransformableSemanticsSmoke
@@ -335,6 +351,12 @@ javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
     -d build/framebuffer-test tools/FramebufferSnapshotSmoke.java
 java -Djava.awt.headless=true \
     -cp app/src/main/assets/engine.jar:build/framebuffer-test FramebufferSnapshotSmoke
+mkdir -p build/render-resolution-test
+javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
+    -d build/render-resolution-test tools/RenderResolutionSmoke.java
+java -Djava.awt.headless=true \
+    -cp app/src/main/assets/engine.jar:build/render-resolution-test \
+    com.mascotcapsule.micro3d.v3.RenderResolutionSmoke
 mkdir -p build/game-key-test
 javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
     -d build/game-key-test tools/GameCanvasKeyStateSmoke.java

@@ -26,7 +26,6 @@ public class CompositingMode extends Object3D
 	public static final int MODULATE_X2 = 67;
 	public static final int REPLACE = 68;
 
-
 	private int blending;
 	private float alphaThreshold;
 	private boolean alphaWrite;

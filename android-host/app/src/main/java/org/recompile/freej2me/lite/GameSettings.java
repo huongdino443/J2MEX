@@ -3,6 +3,7 @@ package org.recompile.freej2me.lite;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.util.AtomicFile;
+import org.recompile.freej2me.protocol.FramebufferProtocol;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
@@ -21,18 +22,29 @@ final class GameSettings {
     static final int ORIENTATION_SYSTEM = 0;
     static final int ORIENTATION_PORTRAIT = 1;
     static final int ORIENTATION_LANDSCAPE = 2;
+    static final int FILTER_NONE = 0;
+    static final int FILTER_CRT_GRID = 1;
+    static final int FILTER_LCD = 2;
+    static final int RENDER_RESOLUTION_AUTO = 0;
+    static final int RENDER_RESOLUTION_DEFAULT = 1;
+    static final int RENDER_RESOLUTION_2X = 2;
+    static final int RENDER_RESOLUTION_3X = 3;
+    static final int RENDER_RESOLUTION_4X = 4;
+    static final int MAX_RENDER_RESOLUTION_SCALE = 4;
+    private static final long MAX_RENDER_FRAME_PIXELS = 2_000_000L;
 
     int canvasWidth = DEFAULT_WIDTH;
     int canvasHeight = DEFAULT_HEIGHT;
     int canvasPosition;
     int orientationMode = ORIENTATION_SYSTEM;
     int canvasScale = 100;
+    int renderResolutionMode = RENDER_RESOLUTION_DEFAULT;
     boolean reserveGamepadArea = true;
     boolean canvasOutlineEnabled = true;
     boolean touchEnabled = true;
     boolean gamepadEnabled = true;
     boolean bitmapFontEnabled = true;
-    boolean crtFilterEnabled = true;
+    int filterMode = FILTER_CRT_GRID;
     String gamepadLayoutId = "builtin:0";
     String physicalKeyMappings = "";
 
@@ -50,6 +62,8 @@ final class GameSettings {
                 preferences.getProperty("orientation_mode", "system"));
         settings.canvasScale = boundedInt(preferences.getProperty("canvas_scale", "100"),
                 100, 50, 100);
+        settings.renderResolutionMode = renderResolutionModeFromProperty(
+                preferences.getProperty("render_resolution_mode"));
         settings.reserveGamepadArea = booleanProperty(
                 preferences, "reserve_gamepad_area", true);
         settings.canvasOutlineEnabled = booleanProperty(
@@ -57,7 +71,8 @@ final class GameSettings {
         settings.touchEnabled = booleanProperty(preferences, "touch_enabled", true);
         settings.gamepadEnabled = booleanProperty(preferences, "gamepad_enabled", true);
         settings.bitmapFontEnabled = booleanProperty(preferences, "bitmap_font_enabled", true);
-        settings.crtFilterEnabled = booleanProperty(preferences, "crt_filter_enabled", true);
+        settings.filterMode = filterModeFromProperty(preferences.getProperty("filter_mode"),
+                booleanProperty(preferences, "crt_filter_enabled", true));
         settings.gamepadLayoutId = preferences.getProperty("gamepad_layout_id", "builtin:0");
         settings.physicalKeyMappings = preferences.getProperty("physical_key_mappings", "");
         return settings;
@@ -72,12 +87,15 @@ final class GameSettings {
         values.setProperty("orientation_mode", orientationName(orientationMode));
         values.remove("internal_resolution_scale");
         values.setProperty("canvas_scale", Integer.toString(canvasScale));
+        values.setProperty("render_resolution_mode",
+                renderResolutionModeName(renderResolutionMode));
         values.setProperty("reserve_gamepad_area", Boolean.toString(reserveGamepadArea));
         values.setProperty("canvas_outline_enabled", Boolean.toString(canvasOutlineEnabled));
         values.setProperty("touch_enabled", Boolean.toString(touchEnabled));
         values.setProperty("gamepad_enabled", Boolean.toString(gamepadEnabled));
         values.setProperty("bitmap_font_enabled", Boolean.toString(bitmapFontEnabled));
-        values.setProperty("crt_filter_enabled", Boolean.toString(crtFilterEnabled));
+        values.setProperty("filter_mode", filterModeName(filterMode));
+        values.remove("crt_filter_enabled");
         values.setProperty("gamepad_layout_id", gamepadLayoutId);
         if (physicalKeyMappings == null || physicalKeyMappings.isEmpty())
             values.remove("physical_key_mappings");
@@ -144,6 +162,64 @@ final class GameSettings {
     private static boolean booleanProperty(Properties values, String key, boolean fallback) {
         String value = values.getProperty(key);
         return value == null ? fallback : Boolean.parseBoolean(value);
+    }
+
+    static int filterModeFromProperty(String value, boolean legacyCrtEnabled) {
+        if ("none".equals(value)) return FILTER_NONE;
+        if ("crt_grid".equals(value)) return FILTER_CRT_GRID;
+        if ("lcd".equals(value)) return FILTER_LCD;
+        return legacyCrtEnabled ? FILTER_CRT_GRID : FILTER_NONE;
+    }
+
+    static String filterModeName(int mode) {
+        switch (mode) {
+            case FILTER_NONE: return "none";
+            case FILTER_LCD: return "lcd";
+            default: return "crt_grid";
+        }
+    }
+
+    static int renderResolutionModeFromProperty(String value) {
+        if ("auto".equals(value)) return RENDER_RESOLUTION_AUTO;
+        if ("2x".equals(value)) return RENDER_RESOLUTION_2X;
+        if ("3x".equals(value)) return RENDER_RESOLUTION_3X;
+        if ("4x".equals(value)) return RENDER_RESOLUTION_4X;
+        return RENDER_RESOLUTION_DEFAULT;
+    }
+
+    static String renderResolutionModeName(int mode) {
+        switch (mode) {
+            case RENDER_RESOLUTION_AUTO: return "auto";
+            case RENDER_RESOLUTION_2X: return "2x";
+            case RENDER_RESOLUTION_3X: return "3x";
+            case RENDER_RESOLUTION_4X: return "4x";
+            default: return "default";
+        }
+    }
+
+    static int resolveRenderScale(int mode, int logicalWidth, int logicalHeight,
+            int viewportWidth, int viewportHeight) {
+        if (logicalWidth <= 0 || logicalHeight <= 0)
+            return RENDER_RESOLUTION_DEFAULT;
+        int requested;
+        if (mode == RENDER_RESOLUTION_AUTO) {
+            requested = viewportWidth <= 0 || viewportHeight <= 0
+                    ? RENDER_RESOLUTION_DEFAULT
+                    : Math.min(MAX_RENDER_RESOLUTION_SCALE,
+                            Math.min(viewportWidth / logicalWidth,
+                                    viewportHeight / logicalHeight));
+        } else {
+            requested = Math.max(RENDER_RESOLUTION_DEFAULT,
+                    Math.min(MAX_RENDER_RESOLUTION_SCALE, mode));
+        }
+        for (int scale = requested; scale > RENDER_RESOLUTION_DEFAULT; scale--) {
+            long width = (long) logicalWidth * scale;
+            long height = (long) logicalHeight * scale;
+            if (width <= FramebufferProtocol.MAX_EDGE
+                    && height <= FramebufferProtocol.MAX_EDGE
+                    && width * height <= MAX_RENDER_FRAME_PIXELS) return scale;
+        }
+        return RENDER_RESOLUTION_DEFAULT;
     }
 
     private static SharedPreferences preferences(Context context, File jar) {

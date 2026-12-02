@@ -7,6 +7,9 @@
 #include <string.h>
 #include <time.h>
 #include <pthread.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 #if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) \
         && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
@@ -24,6 +27,9 @@ typedef struct {
     GLuint texture;
     jint width;
     jint height;
+    jint content_version;
+    int pixels_uploaded;
+    int mipmaps_ready;
 } texture_entry;
 
 typedef struct {
@@ -60,6 +66,10 @@ typedef struct {
     GLint mvp;
     jint width;
     jint height;
+    GLint depth_bits;
+    uint8_t *readback_pixels;
+    size_t readback_capacity;
+    int readback_bgra_supported;
     int ready;
     int draw_state_ready;
     pthread_t current_thread;
@@ -139,6 +149,34 @@ static int has_extension(const char *extensions, const char *wanted) {
     return 0;
 }
 
+static void convert_rgba_to_argb_rows(jint *argb, const uint8_t *rgba,
+        int width, int height) {
+    size_t row_bytes = (size_t)width * 4;
+    for (int y = 0; y < height; ++y) {
+        const uint8_t *source = rgba + (size_t)(height - 1 - y) * row_bytes;
+        uint8_t *destination = (uint8_t *)(argb + (size_t)y * width);
+        int x = 0;
+#if defined(__aarch64__)
+        for (; x + 16 <= width; x += 16) {
+            uint8x16x4_t channels = vld4q_u8(source + (size_t)x * 4);
+            uint8x16x4_t bgra;
+            bgra.val[0] = channels.val[2];
+            bgra.val[1] = channels.val[1];
+            bgra.val[2] = channels.val[0];
+            bgra.val[3] = channels.val[3];
+            vst4q_u8(destination + (size_t)x * 4, bgra);
+        }
+#endif
+        for (; x < width; ++x) {
+            size_t pixel = (size_t)x * 4;
+            destination[pixel] = source[pixel + 2];
+            destination[pixel + 1] = source[pixel + 1];
+            destination[pixel + 2] = source[pixel];
+            destination[pixel + 3] = source[pixel + 3];
+        }
+    }
+}
+
 static const char *vertex_shader =
     "attribute vec4 aPosition;\n"
     "attribute vec2 aTexCoord;\n"
@@ -183,7 +221,7 @@ static const char *fragment_shader =
     "void main(){\n"
     "vec4 c=vColor;\n"
     "if(uHasTexture>0.5){vec4 t=texture2D(uTexture,vTexCoord);"
-    "if(uTextureBlend==228)c=vec4(t.rgb,t.a);"
+    "if(uTextureBlend==228)c=vec4(t.rgb,t.a*c.a);"
     "else if(uTextureBlend==226)c=vec4(mix(c.rgb,t.rgb,t.a),c.a);"
     "else if(uTextureBlend==225)c=vec4(mix(uBlendColor,t.rgb,c.rgb),c.a*t.a);"
     "else c*=t;}\n"
@@ -267,7 +305,11 @@ static int initialize_context(void) {
     // than drawing z-fighting bands with a 16-bit depth buffer.
     const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
     if (!has_extension(extensions, "GL_OES_depth24")) return 0;
-
+    gpu.readback_bgra_supported =
+            has_extension(extensions, "GL_EXT_read_format_bgra");
+    fprintf(stdout, "[m3g-readback] format=%s converter=%s\n",
+            gpu.readback_bgra_supported ? "BGRA_EXT" : "RGBA",
+            gpu.readback_bgra_supported ? "row-copy" : "ARM-NEON channel-swap");
     GLuint vs = compile_shader(GL_VERTEX_SHADER, vertex_shader);
     GLuint fs = compile_shader(GL_FRAGMENT_SHADER, fragment_shader);
     if (!vs || !fs) return 0;
@@ -338,6 +380,7 @@ static int resize_target(jint width, jint height) {
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
             GL_RENDERBUFFER, gpu.depth_buffer);
     GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    glGetIntegerv(GL_DEPTH_BITS, &gpu.depth_bits);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     gpu.width = width;
     gpu.height = height;
@@ -358,60 +401,87 @@ static texture_entry *find_texture_entry(jint key) {
     return NULL;
 }
 
+static GLint texture_min_filter(const jint *state) {
+    int linear = state[0] != 0;
+    if (state[17] == 2)
+        return linear ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_LINEAR;
+    if (state[17] == 1)
+        return linear ? GL_LINEAR_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_NEAREST;
+    return linear ? GL_LINEAR : GL_NEAREST;
+}
+
 static GLuint upload_texture(JNIEnv *env, jint key, jintArray pixels,
         jint width, jint height, const jint *state) {
     if (key == 0 || !pixels || width < 1 || height < 1
             || (jlong)width * height > 16777216) return 0;
     texture_entry *entry = find_texture_entry(key);
-    GLuint id;
     if (entry) {
         if (entry->width != width || entry->height != height) return 0;
-        glBindTexture(GL_TEXTURE_2D, entry->texture);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
-                state[0] ? GL_LINEAR : GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
-                state[0] ? GL_LINEAR : GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S,
-                state[1] ? GL_REPEAT : GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T,
-                state[2] ? GL_REPEAT : GL_CLAMP_TO_EDGE);
-        glBindTexture(GL_TEXTURE_2D, 0);
-        return entry->texture;
     } else {
         if (gpu.texture_count >= M3G_MAX_TEXTURES) return 0;
+        GLuint id = 0;
         glGenTextures(1, &id);
+        if (!id) return 0;
         entry = &gpu.textures[gpu.texture_count++];
         entry->key = key;
         entry->texture = id;
         entry->width = width;
         entry->height = height;
     }
-    id = entry->texture;
-    jsize count = (*env)->GetArrayLength(env, pixels);
-    if (count < width * height) return 0;
-    jint *source = (*env)->GetIntArrayElements(env, pixels, NULL);
-    if (!source) return 0;
-    size_t byte_count = (size_t)width * (size_t)height * 4;
-    uint8_t *rgba = malloc(byte_count);
-    if (!rgba) {
+    glBindTexture(GL_TEXTURE_2D, entry->texture);
+    if (!entry->pixels_uploaded || entry->content_version != state[18]) {
+        jsize count = (*env)->GetArrayLength(env, pixels);
+        if (count < width * height) {
+            glBindTexture(GL_TEXTURE_2D, 0);
+            return 0;
+        }
+        jint *source = (*env)->GetIntArrayElements(env, pixels, NULL);
+        if (!source) {
+            glBindTexture(GL_TEXTURE_2D, 0);
+            return 0;
+        }
+        size_t byte_count = (size_t)width * (size_t)height * 4;
+        uint8_t *rgba = malloc(byte_count);
+        if (!rgba) {
+            (*env)->ReleaseIntArrayElements(env, pixels, source, JNI_ABORT);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            return 0;
+        }
+        for (jint i = 0; i < width * height; ++i) {
+            uint32_t argb = (uint32_t)source[i];
+            size_t at = (size_t)i * 4;
+            rgba[at] = (uint8_t)((argb >> 16) & 255);
+            rgba[at + 1] = (uint8_t)((argb >> 8) & 255);
+            rgba[at + 2] = (uint8_t)(argb & 255);
+            rgba[at + 3] = (uint8_t)((argb >> 24) & 255);
+        }
         (*env)->ReleaseIntArrayElements(env, pixels, source, JNI_ABORT);
-        return 0;
+        if (entry->pixels_uploaded) {
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height,
+                    GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        } else {
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0,
+                    GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        }
+        free(rgba);
+        if (glGetError() != GL_NO_ERROR) {
+            glBindTexture(GL_TEXTURE_2D, 0);
+            return 0;
+        }
+        entry->pixels_uploaded = 1;
+        entry->content_version = state[18];
+        entry->mipmaps_ready = 0;
     }
-    for (jint i = 0; i < width * height; ++i) {
-        uint32_t argb = (uint32_t)source[i];
-        size_t at = (size_t)i * 4;
-        rgba[at] = (uint8_t)((argb >> 16) & 255);
-        rgba[at + 1] = (uint8_t)((argb >> 8) & 255);
-        rgba[at + 2] = (uint8_t)(argb & 255);
-        rgba[at + 3] = (uint8_t)((argb >> 24) & 255);
+    if (state[17] > 0 && !entry->mipmaps_ready) {
+        glGenerateMipmap(GL_TEXTURE_2D);
+        if (glGetError() != GL_NO_ERROR) {
+            glBindTexture(GL_TEXTURE_2D, 0);
+            return 0;
+        }
+        entry->mipmaps_ready = 1;
     }
-    (*env)->ReleaseIntArrayElements(env, pixels, source, JNI_ABORT);
-    glBindTexture(GL_TEXTURE_2D, id);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0,
-            GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-    free(rgba);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
-            state[0] ? GL_LINEAR : GL_NEAREST);
+            texture_min_filter(state));
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
             state[0] ? GL_LINEAR : GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S,
@@ -419,7 +489,7 @@ static GLuint upload_texture(JNIEnv *env, jint key, jintArray pixels,
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T,
             state[2] ? GL_REPEAT : GL_CLAMP_TO_EDGE);
     glBindTexture(GL_TEXTURE_2D, 0);
-    return glGetError() == GL_NO_ERROR ? id : 0;
+    return glGetError() == GL_NO_ERROR ? entry->texture : 0;
 }
 
 static jboolean gpu_begin(JNIEnv *env, jclass type, jint width, jint height,
@@ -509,7 +579,7 @@ static jboolean gpu_draw(JNIEnv *env, jclass type, jintArray vertex_array,
             gpu_profile_stats[PROFILE_VALIDATE] += profile_now_ns() - stage_started;
         return profile_return(JNI_FALSE, profile_enabled, native_started);
     }
-    if ((*env)->GetArrayLength(env, state_array) < 17
+    if ((*env)->GetArrayLength(env, state_array) < 19
             || (*env)->GetArrayLength(env, parameter_array) < 46) {
         if (profile_enabled)
             gpu_profile_stats[PROFILE_VALIDATE] += profile_now_ns() - stage_started;
@@ -741,48 +811,60 @@ static jboolean gpu_read(JNIEnv *env, jclass type, jintArray output) {
         gpu_profile_stats[PROFILE_READ_CONTEXT] += profile_now_ns() - stage_started;
     if (!current || (*env)->GetArrayLength(env, output) < gpu.width * gpu.height)
         return profile_read_return(JNI_FALSE, profile_enabled, total_started);
-    size_t bytes = (size_t)gpu.width * (size_t)gpu.height * 4;
+    size_t pixel_count = (size_t)gpu.width * (size_t)gpu.height;
+    size_t bytes = pixel_count * 4;
     stage_started = profile_enabled ? profile_now_ns() : 0;
-    uint8_t *rgba = malloc(bytes);
-    jint *argb = malloc((size_t)gpu.width * (size_t)gpu.height * sizeof(jint));
+    if (gpu.readback_capacity < bytes) {
+        uint8_t *resized = realloc(gpu.readback_pixels, bytes);
+        if (!resized) {
+            if (profile_enabled)
+                gpu_profile_stats[PROFILE_READ_ALLOC] += profile_now_ns() - stage_started;
+            return profile_read_return(JNI_FALSE, profile_enabled, total_started);
+        }
+        gpu.readback_pixels = resized;
+        gpu.readback_capacity = bytes;
+    }
+    uint8_t *rgba = gpu.readback_pixels;
     if (profile_enabled)
         gpu_profile_stats[PROFILE_READ_ALLOC] += profile_now_ns() - stage_started;
-    if (!rgba || !argb) {
-        free(rgba);
-        free(argb);
-        return profile_read_return(JNI_FALSE, profile_enabled, total_started);
-    }
     glBindFramebuffer(GL_FRAMEBUFFER, gpu.framebuffer);
     stage_started = profile_enabled ? profile_now_ns() : 0;
-    glReadPixels(0, 0, gpu.width, gpu.height, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    GLenum read_format = gpu.readback_bgra_supported ? GL_BGRA_EXT : GL_RGBA;
+    glReadPixels(0, 0, gpu.width, gpu.height, read_format, GL_UNSIGNED_BYTE, rgba);
     GLenum read_error = glGetError();
+    if (read_error != GL_NO_ERROR && gpu.readback_bgra_supported) {
+        gpu.readback_bgra_supported = 0;
+        fprintf(stdout, "[m3g-readback] BGRA read failed; retrying with RGBA\n");
+        while (glGetError() != GL_NO_ERROR) { }
+        read_format = GL_RGBA;
+        glReadPixels(0, 0, gpu.width, gpu.height, read_format,
+                GL_UNSIGNED_BYTE, rgba);
+        read_error = glGetError();
+    }
     if (profile_enabled)
         gpu_profile_stats[PROFILE_READ_PIXELS] += profile_now_ns() - stage_started;
     if (read_error != GL_NO_ERROR) {
-        free(rgba);
-        free(argb);
         return profile_read_return(JNI_FALSE, profile_enabled, total_started);
     }
+    jint *argb = (*env)->GetPrimitiveArrayCritical(env, output, NULL);
+    if (!argb) return profile_read_return(JNI_FALSE, profile_enabled, total_started);
     stage_started = profile_enabled ? profile_now_ns() : 0;
-    for (int y = 0; y < gpu.height; ++y) {
-        int source_y = gpu.height - 1 - y;
-        for (int x = 0; x < gpu.width; ++x) {
-            size_t source = ((size_t)source_y * gpu.width + x) * 4;
-            argb[(size_t)y * gpu.width + x] = (jint)(
-                    ((uint32_t)rgba[source + 3] << 24)
-                    | ((uint32_t)rgba[source] << 16)
-                    | ((uint32_t)rgba[source + 1] << 8)
-                    | (uint32_t)rgba[source + 2]);
+    if (read_format == GL_BGRA_EXT) {
+        size_t row_bytes = (size_t)gpu.width * 4;
+        for (int y = 0; y < gpu.height; ++y) {
+            const uint8_t *source = rgba
+                    + (size_t)(gpu.height - 1 - y) * row_bytes;
+            memcpy(argb + (size_t)y * gpu.width, source, row_bytes);
         }
+    } else {
+        convert_rgba_to_argb_rows(argb, rgba, gpu.width, gpu.height);
     }
     if (profile_enabled)
         gpu_profile_stats[PROFILE_READ_CONVERT] += profile_now_ns() - stage_started;
     stage_started = profile_enabled ? profile_now_ns() : 0;
-    (*env)->SetIntArrayRegion(env, output, 0, gpu.width * gpu.height, argb);
+    (*env)->ReleasePrimitiveArrayCritical(env, output, argb, 0);
     if (profile_enabled)
         gpu_profile_stats[PROFILE_READ_COPY] += profile_now_ns() - stage_started;
-    free(rgba);
-    free(argb);
     return profile_read_return(JNI_TRUE, profile_enabled, total_started);
 }
 
@@ -806,6 +888,10 @@ static jboolean gpu_available(JNIEnv *env, jclass type) {
     return JNI_TRUE;
 }
 
+static jint gpu_depth_bits(JNIEnv *env, jclass type) {
+    return gpu.framebuffer ? gpu.depth_bits : -1;
+}
+
 jboolean freej2me_register_m3g_gpu(JNIEnv *env) {
     jclass bridge = (*env)->FindClass(env, "javax/microedition/m3g/M3GNativeGpu");
     if (!bridge) { (*env)->ExceptionClear(env); return JNI_FALSE; }
@@ -814,6 +900,7 @@ jboolean freej2me_register_m3g_gpu(JNIEnv *env) {
         {"nativeClear", "(IZZ)Z", (void *)gpu_clear},
         {"nativeDraw", "([II[SII[I[I[FZ)Z", (void *)gpu_draw},
         {"nativeTakeProfileStats", "([J)Z", (void *)gpu_take_profile_stats},
+        {"nativeDepthBits", "()I", (void *)gpu_depth_bits},
         {"nativeReadFrame", "([I)Z", (void *)gpu_read},
         {"nativeEndFrame", "()V", (void *)gpu_end},
         {"nativeAvailable", "()Z", (void *)gpu_available}

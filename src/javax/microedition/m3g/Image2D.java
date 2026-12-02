@@ -31,6 +31,7 @@ public class Image2D extends Object3D
 	private byte[] image;
 	private int[] pixels;
 	private Mipmaps mipmaps;
+private volatile int contentVersion;
 	private volatile int seamlessAxes=-1;
 	private int width = 0;
 	private int height = 0;
@@ -86,6 +87,8 @@ public class Image2D extends Object3D
 
 	public boolean isMutable() { return mutable; }
 
+int contentVersion() { return contentVersion; }
+
 	public void set(int x, int y, int w, int h, byte[] img)
 	{
 		if (!mutable) throw new IllegalStateException("Image2D is immutable");
@@ -97,6 +100,7 @@ public class Image2D extends Object3D
 		for (int row=0; row<h; row++)
 			System.arraycopy(decoded,row*w,pixels,(y+row)*width+x,w);
 		mipmaps=null;
+contentVersion++;
 		seamlessAxes=-1;
 	}
 

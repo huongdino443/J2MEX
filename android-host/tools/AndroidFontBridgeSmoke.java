@@ -20,8 +20,10 @@ public final class AndroidFontBridgeSmoke {
         ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
         AtomicInteger operations = new AtomicInteger();
         AtomicInteger renderedFace = new AtomicInteger(-1);
+        AtomicInteger renderRequests = new AtomicInteger();
         Thread endpoint = new Thread(
-                () -> serve(server, operations, renderedFace, true), "FakeAndroidPaint");
+                () -> serve(server, operations, renderedFace, renderRequests, true),
+                "FakeAndroidPaint");
         endpoint.setDaemon(true);
         endpoint.start();
         AndroidFontBridge.connect(server.getLocalPort(), "font-bridge-smoke");
@@ -38,6 +40,7 @@ public final class AndroidFontBridgeSmoke {
                 "Paint should measure a whole UTF-16 run before truncating");
 
         PlatformImage image = new PlatformImage(80, 40);
+        image.setRenderingSurface(true);
         PlatformGraphics graphics = image.getGraphics();
         graphics.setColor(0x36a9e1);
         graphics.setFont(font);
@@ -64,6 +67,22 @@ public final class AndroidFontBridgeSmoke {
         require(renderedFace.get() == Font.FACE_MONOSPACE,
                 "Graphics.setFont must pass FACE_MONOSPACE through to Android Paint drawing");
         require(operations.get() >= 4, "metrics, measurement, and raster requests should reach Android");
+        graphics.drawString("Wi", 40, 30, Graphics.HCENTER | Graphics.BASELINE);
+        int repeatedRasterPixels = 0;
+        for (int y = 22; y < pixels.getHeight(); y++)
+            for (int x = 0; x < pixels.getWidth(); x++)
+                if ((pixels.getRGB(x, y) & 0xffffff) == 0x36a9e1)
+                    repeatedRasterPixels++;
+        require(repeatedRasterPixels > 0,
+                "cached colored text rasters should draw correctly on consecutive frames");
+        require(renderRequests.get() == 1,
+                "repeated display text should reuse the cached Android glyph mask");
+        PlatformImage followupImage = new PlatformImage(80, 40);
+        PlatformGraphics followupGraphics = followupImage.getGraphics();
+        followupGraphics.setFont(font);
+        followupGraphics.drawString("second line", 2, 20, Graphics.LEFT | Graphics.BASELINE);
+        require(renderRequests.get() == 2,
+                "successive system-font render requests should stay aligned");
 
         AndroidFontBridge.close();
         server.close();
@@ -73,8 +92,10 @@ public final class AndroidFontBridgeSmoke {
                 0, 1, InetAddress.getByName("127.0.0.1"));
         AtomicInteger bitmapOperations = new AtomicInteger();
         AtomicInteger bitmapRenderedFace = new AtomicInteger(-1);
+        AtomicInteger bitmapRenderRequests = new AtomicInteger();
         Thread bitmapEndpoint = new Thread(
-                () -> serve(bitmapServer, bitmapOperations, bitmapRenderedFace, false),
+                () -> serve(bitmapServer, bitmapOperations, bitmapRenderedFace,
+                        bitmapRenderRequests, false),
                 "FakeBitmapFont");
         bitmapEndpoint.setDaemon(true);
         bitmapEndpoint.start();
@@ -105,7 +126,8 @@ public final class AndroidFontBridgeSmoke {
     }
 
     private static void serve(ServerSocket server, AtomicInteger operations,
-            AtomicInteger renderedFace, boolean systemFontBackend) {
+            AtomicInteger renderedFace, AtomicInteger renderRequests,
+            boolean systemFontBackend) {
         try (Socket client = server.accept();
                 DataInputStream input = new DataInputStream(
                         new BufferedInputStream(client.getInputStream(), 32768));
@@ -130,6 +152,10 @@ public final class AndroidFontBridgeSmoke {
                 } else if (operation == 3) {
                     renderedFace.set(face);
                     String text = readText(input);
+                    int rasterScale = input.readInt();
+                    require(rasterScale >= 1 && rasterScale <= 4,
+                            "render scale should be present and within the supported range");
+                    renderRequests.incrementAndGet();
                     output.writeFloat(text.length() * 8.25f);
                     writeMetrics(output);
                     int width = Math.max(1, text.length() * 8 + 2);
@@ -139,7 +165,7 @@ public final class AndroidFontBridgeSmoke {
                     output.writeInt(width);
                     output.writeInt(height);
                     for (int i = 0; i < width * height; i++)
-                        output.writeInt(0xffffffff);
+                        output.writeByte(0xff);
                 } else {
                     throw new IllegalStateException("Unexpected operation " + operation);
                 }

@@ -21,8 +21,11 @@ import android.view.ViewOutlineProvider;
 import android.view.WindowManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.PopupWindow;
+import android.widget.RadioButton;
 import android.widget.SeekBar;
 import android.widget.ScrollView;
 import android.widget.Switch;
@@ -47,13 +50,15 @@ public final class GameSettingsActivity extends LocalizedActivity {
     private static final int COLOR_BACKGROUND = Color.rgb(14, 24, 38);
     private static final int COLOR_CARD = Color.rgb(19, 30, 44);
     private static final int COLOR_SURFACE = Color.rgb(25, 36, 52);
-    private static final int COLOR_ROW_ACTIVE = Color.rgb(35, 46, 62);
     private static final int COLOR_BORDER = Color.rgb(61, 74, 94);
     private static final int COLOR_TEXT = Color.rgb(232, 239, 247);
     private static final int COLOR_MUTED = 0x80FFFFFF;
     private static final int COLOR_CONTROL_MUTED = Color.rgb(157, 170, 187);
     private static final int COLOR_ACCENT = Color.rgb(185, 195, 255);
     private static final int VALUE_BUTTON_WIDTH_DP = 150;
+    private static final int SELECTED_VALUE_MAX_WIDTH_DP = 160;
+    private static final int SETTINGS_ROW_HEIGHT_DP = 52;
+    private static final int SETTINGS_ROW_TOP_MARGIN_DP = 2;
     private static final int BACKDROP_DIM_COLOR = 0x1A000000;
     private static final String[] PRESETS = {
             "240 × 320", "320 × 240", "320 × 480", "352 × 416", "360 × 640", "480 × 800"
@@ -76,8 +81,9 @@ public final class GameSettingsActivity extends LocalizedActivity {
     private Switch touchEnabledSwitch;
     private Switch gamepadEnabledSwitch;
     private Switch bitmapFontSwitch;
-    private Switch crtFilterSwitch;
+    private TextView filterButton;
     private TextView positionButton;
+    private TextView renderResolutionButton;
     private TextView orientationButton;
     private TextView scaleValue;
     private SeekBar scaleSeekBar;
@@ -202,9 +208,9 @@ public final class GameSettingsActivity extends LocalizedActivity {
         addCanvasSizeControls(displayCard);
 
         LinearLayout orientationRow = addValueRow(displayCard, "Hướng xoay");
-        orientationButton = plainValueButton(orientationLabel(settings.orientationMode));
+        orientationButton = selectedValueButton(orientationLabel(settings.orientationMode));
         orientationRow.addView(orientationButton,
-                new LinearLayout.LayoutParams(dp(VALUE_BUTTON_WIDTH_DP), dp(44)));
+                selectedValueLayoutParams());
         orientationButton.setOnClickListener(view -> showOrientationPicker());
         orientationRow.setOnClickListener(view -> showOrientationPicker());
 
@@ -218,9 +224,8 @@ public final class GameSettingsActivity extends LocalizedActivity {
                 settings.canvasOutlineEnabled);
 
         positionRow = addValueRow(displayCard, "Vị trí Canvas");
-        positionButton = plainValueButton(POSITIONS[settings.canvasPosition]);
-        positionRow.addView(positionButton, new LinearLayout.LayoutParams(
-                dp(VALUE_BUTTON_WIDTH_DP), dp(44)));
+        positionButton = selectedValueButton(POSITIONS[settings.canvasPosition]);
+        positionRow.addView(positionButton, selectedValueLayoutParams());
         positionButton.setOnClickListener(view -> showPositionPicker());
         positionRow.setOnClickListener(view -> showPositionPicker());
 
@@ -248,19 +253,34 @@ public final class GameSettingsActivity extends LocalizedActivity {
         scaleRow.addView(scaleSeekBar, seekParams);
         scaleValue = bodyText(settings.canvasScale + "%", 14);
         scaleValue.setGravity(Gravity.CENTER);
+        setSelectedValueText(scaleValue, settings.canvasScale + "%");
         scaleRow.addView(scaleValue, new LinearLayout.LayoutParams(dp(48), dp(48)));
         scaleSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                scaleValue.setText((progress + 50) + "%");
+                setSelectedValueText(scaleValue, (progress + 50) + "%");
             }
             @Override public void onStartTrackingTouch(SeekBar seekBar) { }
             @Override public void onStopTrackingTouch(SeekBar seekBar) { }
         });
 
-        bitmapFontSwitch = addSwitch(displayCard, "Font bitmap tiếng Việt",
+        LinearLayout renderCard = settingsCard(content);
+        addSection(renderCard, "Kết xuất");
+
+        LinearLayout renderResolutionRow = addValueRow(renderCard, "Độ phân giải tăng cường");
+        renderResolutionButton = selectedValueButton(
+                AppLocalization.text(this, renderResolutionLabel(settings.renderResolutionMode)));
+        renderResolutionRow.addView(renderResolutionButton, selectedValueLayoutParams());
+        renderResolutionButton.setOnClickListener(view -> showRenderResolutionPicker());
+        renderResolutionRow.setOnClickListener(view -> showRenderResolutionPicker());
+
+        LinearLayout filterRow = addValueRow(renderCard, "Bộ lọc");
+        filterButton = selectedValueButton(
+                AppLocalization.text(this, filterModeLabel(settings.filterMode)));
+        filterRow.addView(filterButton, selectedValueLayoutParams());
+        filterButton.setOnClickListener(view -> showFilterPicker());
+        filterRow.setOnClickListener(view -> showFilterPicker());
+        bitmapFontSwitch = addSwitch(renderCard, "Font bitmap tiếng Việt",
                 settings.bitmapFontEnabled);
-        crtFilterSwitch = addSwitch(displayCard, "Bộ lọc CRT Grid",
-                settings.crtFilterEnabled);
 
         LinearLayout gamepadCard = settingsCard(content);
         addSection(gamepadCard, "Điều khiển");
@@ -273,10 +293,10 @@ public final class GameSettingsActivity extends LocalizedActivity {
         gamepadEnabledSwitch.setContentDescription(
                 "Chỉ điều khiển việc hiện gamepad ảo, độc lập với chế độ cảm ứng của game.");
         LinearLayout layoutRow = addValueRow(gamepadCard, "Bố cục");
-        gamepadLayoutButton = plainValueButton(
+        gamepadLayoutButton = selectedValueButton(
                 GamepadTemplateLibrary.get(this, settings.gamepadLayoutId).name);
         layoutRow.addView(gamepadLayoutButton,
-                new LinearLayout.LayoutParams(dp(VALUE_BUTTON_WIDTH_DP), dp(44)));
+                selectedValueLayoutParams());
         gamepadLayoutButton.setOnClickListener(view -> showGamepadLayoutPicker());
         layoutRow.setOnClickListener(view -> showGamepadLayoutPicker());
 
@@ -338,6 +358,10 @@ public final class GameSettingsActivity extends LocalizedActivity {
                                 settings.orientationMode)));
         settings.canvasScale = Math.max(50, Math.min(100,
                 state.getInt("game_settings.canvas_scale", settings.canvasScale)));
+        settings.renderResolutionMode = Math.max(GameSettings.RENDER_RESOLUTION_AUTO,
+                Math.min(GameSettings.RENDER_RESOLUTION_4X,
+                        state.getInt("game_settings.render_resolution_mode",
+                                settings.renderResolutionMode)));
         settings.reserveGamepadArea = state.getBoolean(
                 "game_settings.reserve_gamepad", settings.reserveGamepadArea);
         settings.canvasOutlineEnabled = state.getBoolean(
@@ -348,8 +372,9 @@ public final class GameSettingsActivity extends LocalizedActivity {
                 "game_settings.gamepad_enabled", settings.gamepadEnabled);
         settings.bitmapFontEnabled = state.getBoolean(
                 "game_settings.bitmap_font_enabled", settings.bitmapFontEnabled);
-        settings.crtFilterEnabled = state.getBoolean(
-                "game_settings.crt_filter_enabled", settings.crtFilterEnabled);
+        settings.filterMode = Math.max(GameSettings.FILTER_NONE,
+                Math.min(GameSettings.FILTER_LCD,
+                        state.getInt("game_settings.filter_mode", settings.filterMode)));
         settings.physicalKeyMappings = state.getString(
                 "game_settings.physical_key_mappings", settings.physicalKeyMappings);
         String layoutId = state.getString("game_settings.layout_id");
@@ -368,6 +393,8 @@ public final class GameSettingsActivity extends LocalizedActivity {
         outState.putInt("game_settings.orientation_mode", settings.orientationMode);
         outState.putInt("game_settings.canvas_scale", scaleSeekBar == null
                 ? settings.canvasScale : scaleSeekBar.getProgress() + 50);
+        outState.putInt("game_settings.render_resolution_mode",
+                settings.renderResolutionMode);
         outState.putBoolean("game_settings.reserve_gamepad", reserveGamepadSwitch == null
                 ? settings.reserveGamepadArea : reserveGamepadSwitch.isChecked());
         outState.putBoolean("game_settings.canvas_outline", canvasOutlineSwitch == null
@@ -378,8 +405,7 @@ public final class GameSettingsActivity extends LocalizedActivity {
                 ? settings.gamepadEnabled : gamepadEnabledSwitch.isChecked());
         outState.putBoolean("game_settings.bitmap_font_enabled", bitmapFontSwitch == null
                 ? settings.bitmapFontEnabled : bitmapFontSwitch.isChecked());
-        outState.putBoolean("game_settings.crt_filter_enabled", crtFilterSwitch == null
-                ? settings.crtFilterEnabled : crtFilterSwitch.isChecked());
+        outState.putInt("game_settings.filter_mode", settings.filterMode);
         outState.putString("game_settings.physical_key_mappings",
                 settings.physicalKeyMappings);
         outState.putString("game_settings.layout_id", settings.gamepadLayoutId);
@@ -390,8 +416,10 @@ public final class GameSettingsActivity extends LocalizedActivity {
     private void addCanvasSizeControls(LinearLayout content) {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setClipChildren(false);
+        row.setClipToPadding(false);
         LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(52));
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(SETTINGS_ROW_HEIGHT_DP));
         rowParams.topMargin = dp(8);
         content.addView(row, rowParams);
 
@@ -399,10 +427,11 @@ public final class GameSettingsActivity extends LocalizedActivity {
         row.addView(wrapGlassInput(widthInput, 12),
                 new LinearLayout.LayoutParams(0, dp(44), 1f));
 
-        TextView swap = bodyText("↔", 22);
-        swap.setGravity(Gravity.CENTER);
-        swap.setContentDescription(AppLocalization.text(this, "Đổi chiều rộng và chiều cao"));
-        row.addView(swap, new LinearLayout.LayoutParams(dp(50), dp(44)));
+        ImageButton swap = iconButton(R.drawable.ic_swap_dimensions,
+                "Đổi chiều rộng và chiều cao");
+        LinearLayout.LayoutParams swapParams = new LinearLayout.LayoutParams(dp(40), dp(44));
+        swapParams.setMargins(dp(8), 0, dp(8), 0);
+        row.addView(swap, swapParams);
         swap.setOnClickListener(view -> {
             String width = widthInput.getText().toString();
             widthInput.setText(heightInput.getText().toString());
@@ -413,11 +442,25 @@ public final class GameSettingsActivity extends LocalizedActivity {
         row.addView(wrapGlassInput(heightInput, 12),
                 new LinearLayout.LayoutParams(0, dp(44), 1f));
 
-        TextView preset = bodyText("☰", 22);
-        preset.setGravity(Gravity.CENTER);
-        preset.setContentDescription(AppLocalization.text(this, "Chọn preset canvas"));
-        row.addView(preset, new LinearLayout.LayoutParams(dp(52), dp(44)));
+        ImageButton preset = iconButton(R.drawable.ic_canvas_presets, "Chọn preset canvas");
+        LinearLayout.LayoutParams presetParams = new LinearLayout.LayoutParams(dp(40), dp(44));
+        presetParams.leftMargin = dp(8);
+        row.addView(preset, presetParams);
         preset.setOnClickListener(view -> showPresetPicker());
+    }
+
+    private ImageButton iconButton(int drawable, String description) {
+        ImageButton button = new ImageButton(this);
+        button.setImageResource(drawable);
+        button.setImageTintList(ColorStateList.valueOf(COLOR_TEXT));
+        button.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        button.setPadding(0, dp(10), 0, dp(10));
+        button.setBackgroundColor(Color.TRANSPARENT);
+        button.setElevation(0f);
+        button.setContentDescription(AppLocalization.text(this, description));
+        button.setClickable(true);
+        button.setFocusable(true);
+        return button;
     }
 
     private EditText dimensionInput(int value) {
@@ -465,7 +508,7 @@ public final class GameSettingsActivity extends LocalizedActivity {
         return surface;
     }
 
-    private View wrapGlassActionButton(TextView button, int cornerRadius) {
+    private View wrapGlassActionButton(View button, int cornerRadius) {
         if (!frostedGlassActive || settingsBackdropTarget == null) return button;
         button.setBackground(glassControlOutline(cornerRadius));
         button.setElevation(0);
@@ -527,22 +570,37 @@ public final class GameSettingsActivity extends LocalizedActivity {
     }
 
     private Switch addSwitch(LinearLayout parent, String label, boolean checked) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(SETTINGS_ROW_HEIGHT_DP));
+        rowParams.topMargin = dp(SETTINGS_ROW_TOP_MARGIN_DP);
+        parent.addView(row, rowParams);
+
+        TextView labelView = bodyText(label, 15);
+        labelView.setSingleLine(true);
+        labelView.setEllipsize(TextUtils.TruncateAt.END);
+        row.addView(labelView, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+
         Switch control = new Switch(this);
-        control.setText(AppLocalization.text(this, label));
-        control.setTextColor(COLOR_TEXT);
-        control.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        control.setId(View.generateViewId());
+        control.setContentDescription(AppLocalization.text(this, label));
         control.setChecked(checked);
-        control.setPadding(dp(2), 0, dp(2), 0);
+        control.setPadding(0, 0, 0, 0);
         control.setThumbTintList(new ColorStateList(
                 new int[][]{{android.R.attr.state_checked}, {}},
                 new int[]{COLOR_ACCENT, COLOR_CONTROL_MUTED}));
         control.setTrackTintList(new ColorStateList(
                 new int[][]{{android.R.attr.state_checked}, {}},
                 new int[]{0xFF5368D8, 0xFF46505D}));
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(52));
-        params.topMargin = dp(6);
-        parent.addView(control, params);
+        labelView.setLabelFor(control.getId());
+        LinearLayout.LayoutParams switchParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(48));
+        row.addView(control, switchParams);
+        row.setClickable(true);
+        row.setFocusable(true);
+        row.setOnClickListener(view -> control.toggle());
         return control;
     }
 
@@ -550,8 +608,8 @@ public final class GameSettingsActivity extends LocalizedActivity {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(52));
-        params.topMargin = dp(2);
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(SETTINGS_ROW_HEIGHT_DP));
+        params.topMargin = dp(SETTINGS_ROW_TOP_MARGIN_DP);
         parent.addView(row, params);
         TextView text = bodyText(label, 15);
         text.setSingleLine(true);
@@ -640,6 +698,30 @@ public final class GameSettingsActivity extends LocalizedActivity {
         return button;
     }
 
+    private TextView selectedValueButton(String label) {
+        TextView button = plainValueButton(label);
+        setSelectedValueText(button, label);
+        button.setSingleLine(true);
+        button.setEllipsize(TextUtils.TruncateAt.END);
+        button.setMinWidth(dp(56));
+        button.setMaxWidth(dp(SELECTED_VALUE_MAX_WIDTH_DP));
+        return button;
+    }
+
+    private void setSelectedValueText(TextView view, String text) {
+        view.setText(text);
+        setSelectedValueTypeface(view);
+    }
+
+    private void setSelectedValueTypeface(TextView view) {
+        view.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+    }
+
+    private LinearLayout.LayoutParams selectedValueLayoutParams() {
+        return new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(44));
+    }
+
     private TextView actionButton(String label, boolean primary) {
         TextView button = bodyText(label, 14);
         button.setGravity(Gravity.CENTER);
@@ -659,10 +741,23 @@ public final class GameSettingsActivity extends LocalizedActivity {
     }
 
     private void showPresetPicker() {
-        showChoicePopup("Preset canvas", PRESETS, index -> {
+        showChoicePopup("Preset canvas", PRESETS, selectedCanvasPresetIndex(), index -> {
             widthInput.setText(Integer.toString(PRESET_SIZES[index][0]));
             heightInput.setText(Integer.toString(PRESET_SIZES[index][1]));
         });
+    }
+
+    private int selectedCanvasPresetIndex() {
+        if (widthInput == null || heightInput == null) return -1;
+        try {
+            int width = Integer.parseInt(widthInput.getText().toString().trim());
+            int height = Integer.parseInt(heightInput.getText().toString().trim());
+            for (int index = 0; index < PRESET_SIZES.length; index++) {
+                if (PRESET_SIZES[index][0] == width && PRESET_SIZES[index][1] == height)
+                    return index;
+            }
+        } catch (NumberFormatException ignored) { }
+        return -1;
     }
 
     private void showGamepadLayoutPicker() {
@@ -672,9 +767,17 @@ public final class GameSettingsActivity extends LocalizedActivity {
             GamepadTemplate template = templates.get(index);
             labels[index] = template.name;
         }
-        showChoicePopup("Bố cục gamepad", labels, index -> {
+        int selectedIndex = -1;
+        for (int index = 0; index < templates.size(); index++) {
+            if (templates.get(index).id.equals(settings.gamepadLayoutId)) {
+                selectedIndex = index;
+                break;
+            }
+        }
+        showChoicePopup("Bố cục gamepad", labels, selectedIndex, index -> {
             settings.gamepadLayoutId = templates.get(index).id;
-            gamepadLayoutButton.setText(AppLocalization.text(this, templates.get(index).name));
+            setSelectedValueText(gamepadLayoutButton,
+                    AppLocalization.text(this, templates.get(index).name));
             updateTemplateActions();
         });
     }
@@ -691,7 +794,7 @@ public final class GameSettingsActivity extends LocalizedActivity {
         for (int index = 0; index < templates.size(); index++)
             labels[index] = templates.get(index).name;
         showChoicePopup(delete ? "Chọn mẫu cần xóa" : "Chọn mẫu cần sửa",
-                labels, index -> {
+                labels, -1, index -> {
                     GamepadTemplate selected = templates.get(index);
                     if (delete) confirmDeleteTemplate(selected);
                     else openGamepadEditor(selected.id);
@@ -731,7 +834,7 @@ public final class GameSettingsActivity extends LocalizedActivity {
                 GamepadTemplateLibrary.delete(this, template.id);
                 if (template.id.equals(settings.gamepadLayoutId))
                     settings.gamepadLayoutId = "builtin:0";
-                gamepadLayoutButton.setText(
+                setSelectedValueText(gamepadLayoutButton,
                         GamepadTemplateLibrary.get(this, settings.gamepadLayoutId).name);
                 updateTemplateActions();
                 popup.dismiss();
@@ -767,6 +870,7 @@ public final class GameSettingsActivity extends LocalizedActivity {
                 LinearLayout.LayoutParams.MATCH_PARENT, 1f));
 
         TextView editMapping = plainValueButton("Tùy chỉnh");
+        setSelectedValueTypeface(editMapping);
         row.addView(editMapping, new LinearLayout.LayoutParams(
                 dp(VALUE_BUTTON_WIDTH_DP), LinearLayout.LayoutParams.MATCH_PARENT));
         row.setClickable(true);
@@ -825,22 +929,71 @@ public final class GameSettingsActivity extends LocalizedActivity {
         String id = data.getStringExtra(GamepadEditorActivity.EXTRA_RESULT_ID);
         if (id == null) return;
         settings.gamepadLayoutId = GamepadTemplateLibrary.resolveId(this, id);
-        gamepadLayoutButton.setText(GamepadTemplateLibrary.get(this, settings.gamepadLayoutId).name);
+        setSelectedValueText(gamepadLayoutButton,
+                GamepadTemplateLibrary.get(this, settings.gamepadLayoutId).name);
         updateTemplateActions();
     }
 
     private void showPositionPicker() {
-        showChoicePopup("Vị trí Canvas", POSITIONS, index -> {
+        showChoicePopup("Vị trí Canvas", POSITIONS, settings.canvasPosition, index -> {
             settings.canvasPosition = index;
-            positionButton.setText(AppLocalization.text(this, POSITIONS[index]));
+            setSelectedValueText(positionButton,
+                    AppLocalization.text(this, POSITIONS[index]));
         });
+    }
+
+    private void showFilterPicker() {
+        String[] modes = {"Không dùng", "CRT Grid", "LCD"};
+        showChoicePopup("Bộ lọc", modes, settings.filterMode, index -> {
+            settings.filterMode = index;
+            setSelectedValueText(filterButton,
+                    AppLocalization.text(this, modes[index]));
+        });
+    }
+
+    private void showRenderResolutionPicker() {
+        String[] modes = {"Mặc định", "2×", "3×", "4×", "Tự động"};
+        showChoicePopup("Độ phân giải tăng cường", modes,
+                renderResolutionChoiceIndex(settings.renderResolutionMode), index -> {
+            int[] values = {
+                GameSettings.RENDER_RESOLUTION_DEFAULT,
+                GameSettings.RENDER_RESOLUTION_2X,
+                GameSettings.RENDER_RESOLUTION_3X,
+                GameSettings.RENDER_RESOLUTION_4X,
+                GameSettings.RENDER_RESOLUTION_AUTO
+            };
+            settings.renderResolutionMode = values[index];
+            setSelectedValueText(renderResolutionButton,
+                    AppLocalization.text(this, modes[index]));
+        });
+    }
+
+    private int renderResolutionChoiceIndex(int mode) {
+        switch (mode) {
+            case GameSettings.RENDER_RESOLUTION_2X: return 1;
+            case GameSettings.RENDER_RESOLUTION_3X: return 2;
+            case GameSettings.RENDER_RESOLUTION_4X: return 3;
+            case GameSettings.RENDER_RESOLUTION_AUTO: return 4;
+            default: return 0;
+        }
+    }
+
+    private String renderResolutionLabel(int mode) {
+        switch (mode) {
+            case GameSettings.RENDER_RESOLUTION_2X: return "2×";
+            case GameSettings.RENDER_RESOLUTION_3X: return "3×";
+            case GameSettings.RENDER_RESOLUTION_4X: return "4×";
+            case GameSettings.RENDER_RESOLUTION_AUTO: return "Tự động";
+            default: return "Mặc định";
+        }
     }
 
     private void showOrientationPicker() {
         String[] modes = {"Theo hệ thống", "Dọc", "Ngang"};
-        showChoicePopup("Hướng xoay", modes, index -> {
+        showChoicePopup("Hướng xoay", modes, settings.orientationMode, index -> {
             settings.orientationMode = index;
-            orientationButton.setText(AppLocalization.text(this, modes[index]));
+            setSelectedValueText(orientationButton,
+                    AppLocalization.text(this, modes[index]));
         });
     }
 
@@ -852,11 +1005,20 @@ public final class GameSettingsActivity extends LocalizedActivity {
         }
     }
 
+    private String filterModeLabel(int mode) {
+        switch (mode) {
+            case GameSettings.FILTER_NONE: return "Không dùng";
+            case GameSettings.FILTER_LCD: return "LCD";
+            default: return "CRT Grid";
+        }
+    }
+
     private interface ChoiceListener {
         void onSelected(int index);
     }
 
-    private void showChoicePopup(String title, String[] choices, ChoiceListener listener) {
+    private void showChoicePopup(String title, String[] choices, int selectedIndex,
+            ChoiceListener listener) {
         String translatedTitle = AppLocalization.text(this, title);
         String[] translatedChoices = AppLocalization.texts(this, choices);
         LinearLayout panel = popupPanel(translatedTitle);
@@ -873,17 +1035,21 @@ public final class GameSettingsActivity extends LocalizedActivity {
         final PopupWindow[] popupRef = new PopupWindow[1];
         for (int index = 0; index < translatedChoices.length; index++) {
             final int choiceIndex = index;
-            TextView option = new TextView(this);
+            RadioButton option = new RadioButton(this);
             option.setText(translatedChoices[index]);
+            boolean selected = index == selectedIndex;
             option.setTextColor(COLOR_TEXT);
             option.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
             option.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
             option.setGravity(Gravity.CENTER_VERTICAL);
             option.setSingleLine(true);
             option.setEllipsize(TextUtils.TruncateAt.END);
-            option.setPadding(dp(AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP), 0,
-                    dp(AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP), 0);
-            option.setBackground(choiceRowBackground());
+            option.setPadding(dp(6), 0, dp(4), 0);
+            option.setButtonTintList(new ColorStateList(
+                    new int[][]{{android.R.attr.state_checked}, {}},
+                    new int[]{COLOR_ACCENT, COLOR_CONTROL_MUTED}));
+            option.setChecked(selected);
+            option.setBackgroundColor(Color.TRANSPARENT);
             option.setClickable(true);
             option.setFocusable(false);
             option.setFocusableInTouchMode(false);
@@ -892,7 +1058,8 @@ public final class GameSettingsActivity extends LocalizedActivity {
             if (index < choices.length - 1) optionParams.bottomMargin = rowGap;
             list.addView(option, optionParams);
             option.setOnClickListener(view -> {
-                if (popupRef[0] != null) popupRef[0].dismiss();
+                PopupWindow popup = popupRef[0];
+                if (popup != null && popup.isShowing()) popup.dismiss();
                 if (listener != null) listener.onSelected(choiceIndex);
             });
         }
@@ -911,24 +1078,6 @@ public final class GameSettingsActivity extends LocalizedActivity {
         }
 
         popupRef[0] = showPopup(panel);
-    }
-
-    private StateListDrawable choiceRowBackground() {
-        StateListDrawable states = new StateListDrawable();
-        boolean useGlass = frostedGlassActive && settingsBackdropTarget != null;
-        android.graphics.drawable.Drawable active;
-        if (useGlass) {
-            active = new ColorDrawable(GlassEffectLevels.ACTIVE_NEUTRAL_OVERLAY_COLOR);
-        } else {
-            GradientDrawable fallback = new GradientDrawable();
-            fallback.setColor(COLOR_ROW_ACTIVE);
-            active = fallback;
-        }
-        states.addState(new int[]{android.R.attr.state_pressed}, active);
-        states.addState(new int[0], useGlass
-                ? new ColorDrawable(Color.TRANSPARENT)
-                : round(Color.TRANSPARENT, 12, Color.TRANSPARENT));
-        return states;
     }
 
     private LinearLayout popupPanel(String title) {
@@ -1085,7 +1234,6 @@ public final class GameSettingsActivity extends LocalizedActivity {
         settings.touchEnabled = touchEnabledSwitch.isChecked();
         settings.gamepadEnabled = gamepadEnabledSwitch.isChecked();
         settings.bitmapFontEnabled = bitmapFontSwitch.isChecked();
-        settings.crtFilterEnabled = crtFilterSwitch.isChecked();
         if (!settings.save(this, jar)) {
             Toast.makeText(this, AppLocalization.text(
                     this, "Không thể lưu cài đặt game."),

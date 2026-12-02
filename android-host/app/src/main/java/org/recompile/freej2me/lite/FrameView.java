@@ -15,6 +15,9 @@ final class FrameView extends View implements FramePresentation {
     private volatile int canvasScalePercent = 100;
     private volatile int canvasPosition;
     private volatile boolean pointerInputEnabled = true;
+    private volatile int pointerLogicalWidth;
+    private volatile int pointerLogicalHeight;
+    private volatile int renderScale = 1;
     private boolean touching;
     private long lastDrawNanos;
     private long drawSamples, drawIntervalTotal, drawIntervalMax, missedIntervals;
@@ -38,6 +41,14 @@ final class FrameView extends View implements FramePresentation {
         canvasPosition = Math.max(0, Math.min(2, position));
         postInvalidateOnAnimation();
     }
+    @Override public void setPointerLogicalSize(int width, int height) {
+        pointerLogicalWidth = Math.max(1, width);
+        pointerLogicalHeight = Math.max(1, height);
+    }
+    @Override public void setRenderScale(int scale) {
+        renderScale = Math.max(1, Math.min(4, scale));
+        postInvalidateOnAnimation();
+    }
     @Override public synchronized boolean getCanvasBounds(RectF output) {
         if (bitmap == null || getWidth() <= 0 || getHeight() <= 0) {
             output.setEmpty();
@@ -48,13 +59,18 @@ final class FrameView extends View implements FramePresentation {
         return !destination.isEmpty();
     }
     @Override public synchronized void frame(int width, int height, int[] pixels) {
+        ensureBitmap(width, height);
+        bitmap.setPixels(pixels, 0, width, 0, 0, width, height);
+        postInvalidateOnAnimation();
+    }
+
+    private void ensureBitmap(int width, int height) {
         if (bitmap == null || bitmap.getWidth() != width || bitmap.getHeight() != height) {
             if (bitmap != null) bitmap.recycle();
             bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
         }
-        bitmap.setPixels(pixels, 0, width, 0, 0, width, height);
-        postInvalidateOnAnimation();
     }
+
     @Override protected synchronized void onDraw(Canvas canvas) {
         long drawStarted = System.nanoTime();
         if (lastDrawNanos != 0) {
@@ -67,6 +83,7 @@ final class FrameView extends View implements FramePresentation {
         lastDrawNanos = drawStarted;
         super.onDraw(canvas);
         if (bitmap == null) return;
+        paint.setFilterBitmap(renderScale > 1);
         updateDestination(bitmap.getWidth(), bitmap.getHeight());
         long drawCostStarted = System.nanoTime();
         canvas.drawBitmap(bitmap, null, destination, paint);
@@ -102,10 +119,16 @@ final class FrameView extends View implements FramePresentation {
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) touching = destination.contains(event.getX(), event.getY());
         if (!touching) return true;
-        int x = Math.max(0, Math.min(bitmap.getWidth() - 1,
-                (int) ((event.getX() - destination.left) * bitmap.getWidth() / destination.width())));
-        int y = Math.max(0, Math.min(bitmap.getHeight() - 1,
-                (int) ((event.getY() - destination.top) * bitmap.getHeight() / destination.height())));
+        int logicalWidth = pointerLogicalWidth > 0
+                ? pointerLogicalWidth : bitmap.getWidth();
+        int logicalHeight = pointerLogicalHeight > 0
+                ? pointerLogicalHeight : bitmap.getHeight();
+        int x = Math.max(0, Math.min(logicalWidth - 1,
+                (int) ((event.getX() - destination.left)
+                        * logicalWidth / destination.width())));
+        int y = Math.max(0, Math.min(logicalHeight - 1,
+                (int) ((event.getY() - destination.top)
+                        * logicalHeight / destination.height())));
         if (action == MotionEvent.ACTION_DOWN) pointer.send(3, x, y);
         else if (action == MotionEvent.ACTION_MOVE) pointer.send(4, x, y);
         else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {

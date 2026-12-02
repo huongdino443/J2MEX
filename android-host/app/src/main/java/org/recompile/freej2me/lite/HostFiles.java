@@ -10,7 +10,7 @@ final class HostFiles {
     static final int EXPORT_LOG = 72;
     private static final String INSTALL_VERSION = "v6-runtime-trim-1";
     private static final String HOST_ASSETS_VERSION =
-            "v117-j2mex-0.1.6-memory-editor-network-confirmation";
+            "v135-j2mex-0.1.7-bitmap-font-mask-optimization";
     static File log(Activity activity) {
         RuntimeSessionStore.Session active = RuntimeSessionStore.foreground(activity);
         File root = active == null ? activity.getFilesDir()

@@ -1,8 +1,10 @@
 import java.io.*;
 import java.net.*;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicReference;
+import org.recompile.freej2me.protocol.FramebufferProtocol;
 import org.recompile.freej2me.protocol.NativeScreen;
 import org.recompile.freej2me.protocol.RuntimeHostProtocol;
 
@@ -65,6 +67,10 @@ public final class NativeUiBridgeSmoke {
     }
     private static void send(NativeScreen.Event event) throws Exception {
         out.writeByte(11); NativeScreen.writeEvent(out, event); out.flush();
+    }
+    private static boolean containsCanvasColor(byte[] pixels) {
+        return pixels.length >= 4 && ByteBuffer.wrap(pixels)
+                .order(FramebufferProtocol.PIXEL_BYTE_ORDER).getInt() == 0xff336699;
     }
     public static void main(String[] args) throws Exception {
         File log = new File("build/bridge-test/bridge.log");
@@ -135,8 +141,7 @@ public final class NativeUiBridgeSmoke {
                 for (int i = 0; i < 150; i++) {
                     Packet p = packet();
                     if (p.kind == 7 && p.screen.kind == NativeScreen.FRAMEBUFFER) nativeHidden = true;
-                    if (p.kind == 1 && p.pixels[0] == (byte)255 && p.pixels[1] == 0x33
-                            && p.pixels[2] == 0x66 && p.pixels[3] == (byte)0x99) { canvas = true; break; }
+                    if (p.kind == 1 && containsCanvasColor(p.pixels)) { canvas = true; break; }
                 }
                 if (!canvas || !nativeHidden) throw new AssertionError("Alert / Canvas mode switch failed");
                 out.writeByte(RuntimeHostProtocol.REQUEST_HOTSPOT_MEMORY);

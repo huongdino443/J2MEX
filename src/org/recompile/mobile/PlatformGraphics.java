@@ -33,6 +33,9 @@ import java.awt.image.DataBufferInt;
 import java.awt.image.SinglePixelPackedSampleModel;
 import java.awt.geom.AffineTransform;
 import java.awt.geom.Point2D;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 public class PlatformGraphics extends javax.microedition.lcdui.Graphics implements DirectGraphics
 {
@@ -40,6 +43,15 @@ public class PlatformGraphics extends javax.microedition.lcdui.Graphics implemen
 	protected Graphics2D gc;
 
 	protected Color awtColor;
+private int[] androidTextPixels = new int[0];
+private BufferedImage androidTextBitmap;
+private Map<AndroidTextRasterKey, BufferedImage> androidTextRasterCache;
+private long androidTextRasterCacheBytes;
+private static final int MAX_ANDROID_TEXT_RASTER_CACHE_ENTRIES = 24;
+private static final long MAX_ANDROID_TEXT_RASTER_CACHE_BYTES = 2L * 1024L * 1024L;
+private int[] copyAreaPixels = new int[0];
+private int[] rgbBlitPixels = new int[0];
+private BufferedImage rgbBlitBitmap;
 
 	protected int strokeStyle = SOLID;
 
@@ -62,8 +74,10 @@ public class PlatformGraphics extends javax.microedition.lcdui.Graphics implemen
 
 		clipX = 0;
 		clipY = 0;
-		clipWidth = canvas.getWidth();
-		clipHeight = canvas.getHeight();
+clipWidth = image.getWidth();
+clipHeight = image.getHeight();
+if (image.getPixelScale() > 1)
+gc.scale(image.getPixelScale(), image.getPixelScale());
 
 		setColor(0,0,0);
 		gc.setBackground(new Color(0, 0, 0, 0));
@@ -77,7 +91,7 @@ public class PlatformGraphics extends javax.microedition.lcdui.Graphics implemen
 	public void reset() //Internal use method, resets the Graphics object to its inital values
 	{
 		translate(-1 * translateX, -1 * translateY);
-		setClip(0, 0, canvas.getWidth(), canvas.getHeight());
+setClip(0, 0, platformImage.getWidth(), platformImage.getHeight());
 		setColor(0,0,0);
 		setFont(Font.getDefaultFont());
 		setStrokeStyle(SOLID);
@@ -93,6 +107,23 @@ public class PlatformGraphics extends javax.microedition.lcdui.Graphics implemen
 		return canvas;
 	}
 
+public int getPixelScale()
+{
+return platformImage == null ? 1 : platformImage.getPixelScale();
+}
+
+private void drawPlatformImage(PlatformImage source, int sourceX, int sourceY,
+int sourceWidth, int sourceHeight, int destinationX, int destinationY,
+int destinationWidth, int destinationHeight)
+{
+int scale = source.getPixelScale();
+gc.drawImage(source.getCanvas(),
+destinationX, destinationY,
+destinationX + destinationWidth, destinationY + destinationHeight,
+sourceX * scale, sourceY * scale,
+(sourceX + sourceWidth) * scale, (sourceY + sourceHeight) * scale, null);
+}
+
 	public void clearRect(int x, int y, int width, int height)
 	{
 		if (skipRasterDrawing()) return;
@@ -103,11 +134,45 @@ public class PlatformGraphics extends javax.microedition.lcdui.Graphics implemen
 	{
 		if (skipRasterDrawing()) return;
 if (subw <= 0 || subh <= 0) return;
+if (getPixelScale() > 1) {
+int scale = getPixelScale();
+int destX = AnchorX(x, subw, anchor) + translateX;
+int destY = AnchorY(y, subh, anchor) + translateY;
+int sourceWidth = subw * scale, sourceHeight = subh * scale;
+int pixelCount = sourceWidth * sourceHeight;
+if (copyAreaPixels.length < pixelCount) copyAreaPixels = new int[pixelCount];
+canvas.getRGB(subx * scale, suby * scale, sourceWidth, sourceHeight,
+	copyAreaPixels, 0, sourceWidth);
+int physicalLeft = Math.max(Math.max(destX, clipX + translateX), 0) * scale;
+int physicalTop = Math.max(Math.max(destY, clipY + translateY), 0) * scale;
+int physicalRight = Math.min(Math.min(destX + subw,
+clipX + translateX + clipWidth), platformImage.getWidth()) * scale;
+int physicalBottom = Math.min(Math.min(destY + subh,
+clipY + translateY + clipHeight), platformImage.getHeight()) * scale;
+if (physicalRight <= physicalLeft || physicalBottom <= physicalTop) return;
+DataBufferInt buffer = (DataBufferInt)canvas.getRaster().getDataBuffer();
+SinglePixelPackedSampleModel sample =
+(SinglePixelPackedSampleModel)canvas.getRaster().getSampleModel();
+int[] destination = buffer.getData();
+int destinationStart = buffer.getOffset()
++ sample.getOffset(physicalLeft, physicalTop);
+int sourceStart = (physicalTop - destY * scale) * sourceWidth
++ physicalLeft - destX * scale;
+int stride = sample.getScanlineStride();
+for (int row = 0; row < physicalBottom - physicalTop; row++) {
+int src = sourceStart + row * sourceWidth;
+int dst = destinationStart + row * stride;
+for (int col = 0; col < physicalRight - physicalLeft; col++)
+destination[dst + col] = copyAreaPixels[src + col] | 0xff000000;
+}
+return;
+}
 // Snapshot before writing: a camera scroll often copies overlapping areas of
 // this same canvas. A getSubimage() view aliases the destination, so drawing it
 // back can smear one source pixel across the whole region.
-int[] pixels = new int[subw * subh];
-canvas.getRGB(subx, suby, subw, subh, pixels, 0, subw);
+int pixelCount = subw * subh;
+if (copyAreaPixels.length < pixelCount) copyAreaPixels = new int[pixelCount];
+canvas.getRGB(subx, suby, subw, subh, copyAreaPixels, 0, subw);
 
 int destX = AnchorX(x, subw, anchor) + translateX;
 int destY = AnchorY(y, subh, anchor) + translateY;
@@ -135,7 +200,7 @@ if (canvas.getType() == BufferedImage.TYPE_INT_ARGB
 		{
 			// J2ME Loader copies this region as an opaque bitmap, not as
 			// SrcOver artwork; preserve that behavior for framebuffer scrolls.
-			destination[dest + col] = pixels[source + col] | 0xff000000;
+destination[dest + col] = copyAreaPixels[source + col] | 0xff000000;
 		}
 	}
 }
@@ -146,7 +211,7 @@ else
 		for (int col = left; col < right; col++)
 		{
 			int source = (row - destY) * subw + (col - destX);
-			canvas.setRGB(col, row, pixels[source] | 0xff000000);
+			canvas.setRGB(col, row, copyAreaPixels[source] | 0xff000000);
 		}
 	}
 }
@@ -188,7 +253,8 @@ else
 			x = AnchorX(x, imgWidth, anchor);
 			y = AnchorY(y, imgHeight, anchor);
 
-			gc.drawImage(image.platformImage.getCanvas(), x, y, null);
+drawPlatformImage(image.platformImage, 0, 0, imgWidth, imgHeight,
+x, y, imgWidth, imgHeight);
 		}
 		catch (Exception e)
 		{
@@ -201,7 +267,8 @@ else
 		if (skipRasterDrawing()) return;
 		try
 		{
-			gc.drawImage(image.platformImage.getCanvas(), x, y, null);
+drawPlatformImage(image.platformImage, 0, 0,
+image.getWidth(), image.getHeight(), x, y, image.getWidth(), image.getHeight());
 		}
 		catch (Exception e)
 		{
@@ -212,7 +279,15 @@ else
 	public void drawImage2(Image image, int x, int y) // Internal use method called by PlatformImage
 	{
 		if (skipRasterDrawing()) return;
-		gc.drawImage(image.platformImage.getCanvas(), x, y, null);
+drawPlatformImage(image.platformImage, 0, 0,
+image.getWidth(), image.getHeight(), x, y, image.getWidth(), image.getHeight());
+}
+
+public void drawImage2(PlatformImage image, int x, int y)
+{
+if (skipRasterDrawing()) return;
+drawPlatformImage(image, 0, 0,
+image.getWidth(), image.getHeight(), x, y, image.getWidth(), image.getHeight());
 	}
 	public void drawImage2(BufferedImage image, int x, int y) // Internal use method called by PlatformImage
 	{
@@ -260,17 +335,12 @@ else
 	public void flushGraphics(Image image, int x, int y, int width, int height)
 	{
 		if (skipRasterDrawing()) return;
-		// called by MobilePlatform.flushGraphics/repaint
-		try
-		{
-			BufferedImage sub = image.platformImage.getCanvas()
-					.getSubimage(x, y, width, height);
-			gc.drawImage(sub, x, y, null);
-		}
-		catch (Exception e)
-		{
-			//System.out.println("flushGraphics A:"+e.getMessage());
-		}
+if (image == null || image.platformImage == null
+|| x < 0 || y < 0 || width <= 0 || height <= 0
+|| (long)x + width > image.getWidth()
+|| (long)y + height > image.getHeight()) return;
+drawPlatformImage(image.platformImage, x, y, width, height,
+x, y, width, height);
 	}
 
 	public void drawRegion(Image image, int subx, int suby, int subw, int subh, int transform, int x, int y, int anchor)
@@ -280,21 +350,21 @@ else
 		{
 			if(transform == 0)
 			{
-				BufferedImage source = image.platformImage.getCanvas();
 				if (subx < 0 || suby < 0 || subw < 1 || subh < 1
-	|| (long) subx + subw > source.getWidth()
-	|| (long) suby + subh > source.getHeight()) return;
+|| (long) subx + subw > image.getWidth()
+|| (long) suby + subh > image.getHeight()) return;
 				x = AnchorX(x, subw, anchor);
 				y = AnchorY(y, subh, anchor);
-				gc.drawImage(source, x, y, x + subw, y + subh,
-						subx, suby, subx + subw, suby + subh, null);
+drawPlatformImage(image.platformImage, subx, suby, subw, subh,
+x, y, subw, subh);
 			}
 			else
 			{
 				PlatformImage sub = new PlatformImage(image, subx, suby, subw, subh, transform);
 				x = AnchorX(x, sub.width, anchor);
 				y = AnchorY(y, sub.height, anchor);
-				gc.drawImage(sub.getCanvas(), x, y, null);
+drawPlatformImage(sub, 0, 0, sub.width, sub.height,
+x, y, sub.width, sub.height);
 			}
 		}
 		catch (Exception e)
@@ -311,6 +381,32 @@ else
 		if(Math.min(first,last)<0 || Math.max(first,last)+width>rgbData.length)
 			throw new ArrayIndexOutOfBoundsException("RGB source outside array");
 		if (skipRasterDrawing()) return;
+if (getPixelScale() > 1) {
+if (rgbBlitBitmap == null || rgbBlitBitmap.getWidth() < width
+|| rgbBlitBitmap.getHeight() < height) {
+int bitmapWidth = Math.max(width,
+rgbBlitBitmap == null ? 0 : rgbBlitBitmap.getWidth());
+int bitmapHeight = Math.max(height,
+rgbBlitBitmap == null ? 0 : rgbBlitBitmap.getHeight());
+rgbBlitBitmap = new BufferedImage(bitmapWidth, bitmapHeight,
+BufferedImage.TYPE_INT_ARGB);
+}
+if (processAlpha) rgbBlitBitmap.setRGB(0, 0, width, height,
+rgbData, offset, scanlength);
+else {
+int pixelCount = width * height;
+if (rgbBlitPixels.length < pixelCount)
+rgbBlitPixels = new int[pixelCount];
+for (int row = 0; row < height; row++)
+for (int col = 0; col < width; col++)
+rgbBlitPixels[row * width + col] =
+rgbData[offset + row * scanlength + col] | 0xff000000;
+rgbBlitBitmap.setRGB(0, 0, width, height, rgbBlitPixels, 0, width);
+}
+gc.drawImage(rgbBlitBitmap, x, y, x + width, y + height,
+0, 0, width, height, null);
+return;
+}
 		if(canvas.getType()==BufferedImage.TYPE_INT_ARGB||canvas.getType()==BufferedImage.TYPE_INT_RGB) {
 			int dx=x+translateX, dy=y+translateY;
 			int left=Math.max(Math.max(dx,clipX+translateX),0);
@@ -343,6 +439,45 @@ else
 		}
 		gc.drawImage(temp,x,y,null);
 	}
+
+/** Blits an already high-density render target without scaling it a second time. */
+public void drawRGBPhysical(int[] rgbData, int offset, int scanlength,
+int x, int y, int width, int height, boolean processAlpha)
+{
+if (rgbData == null) throw new NullPointerException("rgbData");
+if (width < 1 || height < 1) return;
+long first = offset, last = first + (long)(height - 1) * scanlength;
+if (Math.min(first, last) < 0 || Math.max(first, last) + width > rgbData.length)
+throw new ArrayIndexOutOfBoundsException("RGB source outside array");
+if (skipRasterDrawing()) return;
+int scale = getPixelScale();
+int left = Math.max(Math.max((x + translateX) * scale,
+		(clipX + translateX) * scale), 0);
+int top = Math.max(Math.max((y + translateY) * scale,
+		(clipY + translateY) * scale), 0);
+int right = Math.min(Math.min((x + translateX) * scale + width,
+		(clipX + translateX + clipWidth) * scale), canvas.getWidth());
+int bottom = Math.min(Math.min((y + translateY) * scale + height,
+		(clipY + translateY + clipHeight) * scale), canvas.getHeight());
+if (right <= left || bottom <= top) return;
+DataBufferInt buffer = (DataBufferInt)canvas.getRaster().getDataBuffer();
+SinglePixelPackedSampleModel sample =
+		(SinglePixelPackedSampleModel)canvas.getRaster().getSampleModel();
+int[] destination = buffer.getData();
+int destinationStart = buffer.getOffset() + sample.getOffset(left, top);
+int sourceStart = offset + (top - (y + translateY) * scale) * scanlength
+		+ left - (x + translateX) * scale;
+int stride = sample.getScanlineStride();
+for (int row = 0; row < bottom - top; row++) {
+	int source = sourceStart + row * scanlength;
+	int dest = destinationStart + row * stride;
+	for (int col = 0; col < right - left; col++) {
+		int pixel = rgbData[source + col];
+		destination[dest + col] = processAlpha
+				? over(pixel, destination[dest + col]) : pixel | 0xff000000;
+	}
+}
+}
 
 	private static int over(int src,int dst)
 	{
@@ -414,26 +549,127 @@ return;
 
 private void drawStringWithAndroidCanvas(String str, int x, int y, int anchor)
 {
-AndroidFontBridge.RenderedText text = font.platformFont.renderAndroidText(str);
+int pixelScale = getPixelScale();
+AndroidFontBridge.RenderedText text =
+font.platformFont.renderAndroidText(str, pixelScale);
 if(text == null || text.width == 0 || text.height == 0) return;
 int color = awtColor.getRGB();
+BufferedImage textBitmap;
+if (platformImage.isRenderingSurface()) {
+textBitmap = getCachedAndroidTextRaster(text, color);
+if (textBitmap == null) {
+textBitmap = createAndroidTextRaster(text, color);
+cacheAndroidTextRaster(text, color, textBitmap);
+}
+} else {
 int colorAlpha = (color >>> 24) & 0xff;
 int colorRgb = color & 0x00ffffff;
-int[] pixels = new int[text.mask.length];
-for(int i = 0; i < pixels.length; i++)
+int pixelCount = text.width * text.height;
+if (androidTextPixels.length < pixelCount)
+androidTextPixels = new int[pixelCount];
+for(int i = 0; i < pixelCount; i++)
 {
-int alpha = ((text.mask[i] >>> 24) & 0xff) * colorAlpha / 255;
-pixels[i] = (alpha << 24) | colorRgb;
+int alpha = (text.mask[i] & 0xff) * colorAlpha / 255;
+androidTextPixels[i] = (alpha << 24) | colorRgb;
 }
-BufferedImage bitmap = new BufferedImage(text.width, text.height, BufferedImage.TYPE_INT_ARGB);
-bitmap.setRGB(0, 0, text.width, text.height, pixels, 0, text.width);
-float drawX = AnchorX((float)x, (int)text.advance, anchor);
+if (androidTextBitmap == null || androidTextBitmap.getWidth() < text.width
+|| androidTextBitmap.getHeight() < text.height) {
+int bitmapWidth = Math.max(text.width,
+androidTextBitmap == null ? 0 : androidTextBitmap.getWidth());
+int bitmapHeight = Math.max(text.height,
+androidTextBitmap == null ? 0 : androidTextBitmap.getHeight());
+androidTextBitmap = new BufferedImage(bitmapWidth, bitmapHeight,
+BufferedImage.TYPE_INT_ARGB);
+}
+androidTextBitmap.setRGB(0, 0, text.width, text.height,
+androidTextPixels, 0, text.width);
+textBitmap = androidTextBitmap.getSubimage(0, 0, text.width, text.height);
+}
+float drawX = AnchorX((float)x, text.advance / pixelScale, anchor);
 boolean preserveSystemFontBaseline = font.platformFont.usesAndroidSystemFontBackend();
-int baseline = androidStringBaseline(y, text.metrics.ascent,
-		text.metrics.height(), text.metrics.ascentOffset, anchor,
+int baseline = androidStringBaseline(y,
+		Math.round(text.metrics.ascent / (float)pixelScale),
+		Math.round(text.metrics.height() / (float)pixelScale),
+		Math.round(text.metrics.ascentOffset / (float)pixelScale), anchor,
 		preserveSystemFontBaseline);
-gc.drawImage(bitmap, AffineTransform.getTranslateInstance(
-		(double)drawX + text.left, (double)baseline + text.top), null);
+AffineTransform transform = new AffineTransform();
+transform.translate((double)drawX + text.left / (double)pixelScale,
+		(double)baseline + text.top / (double)pixelScale);
+transform.scale(1.0 / pixelScale, 1.0 / pixelScale);
+gc.drawImage(textBitmap, transform, null);
+}
+
+private BufferedImage getCachedAndroidTextRaster(
+		AndroidFontBridge.RenderedText text, int color)
+{
+if (androidTextRasterCache == null) return null;
+return androidTextRasterCache.get(new AndroidTextRasterKey(text, color));
+}
+
+private BufferedImage createAndroidTextRaster(
+		AndroidFontBridge.RenderedText text, int color)
+{
+BufferedImage image = new BufferedImage(text.width, text.height,
+		BufferedImage.TYPE_INT_ARGB);
+int[] pixels = ((DataBufferInt)image.getRaster().getDataBuffer()).getData();
+int colorAlpha = (color >>> 24) & 0xff;
+int colorRgb = color & 0x00ffffff;
+for (int index = 0; index < pixels.length; index++) {
+int alpha = (text.mask[index] & 0xff) * colorAlpha / 255;
+pixels[index] = (alpha << 24) | colorRgb;
+}
+return image;
+}
+
+private void cacheAndroidTextRaster(AndroidFontBridge.RenderedText text,
+		int color, BufferedImage image)
+{
+long bytes = (long)image.getWidth() * image.getHeight() * 4L;
+if (bytes > MAX_ANDROID_TEXT_RASTER_CACHE_BYTES) return;
+if (androidTextRasterCache == null) {
+androidTextRasterCache = new LinkedHashMap<AndroidTextRasterKey, BufferedImage>(
+		32, 0.75f, true);
+}
+AndroidTextRasterKey key = new AndroidTextRasterKey(text, color);
+BufferedImage previous = androidTextRasterCache.remove(key);
+if (previous != null)
+androidTextRasterCacheBytes -= (long)previous.getWidth() * previous.getHeight() * 4L;
+Iterator<Map.Entry<AndroidTextRasterKey, BufferedImage>> entries =
+		androidTextRasterCache.entrySet().iterator();
+while ((androidTextRasterCacheBytes + bytes > MAX_ANDROID_TEXT_RASTER_CACHE_BYTES
+		|| androidTextRasterCache.size() >= MAX_ANDROID_TEXT_RASTER_CACHE_ENTRIES)
+		&& entries.hasNext()) {
+BufferedImage oldest = entries.next().getValue();
+androidTextRasterCacheBytes -= (long)oldest.getWidth() * oldest.getHeight() * 4L;
+entries.remove();
+}
+androidTextRasterCache.put(key, image);
+androidTextRasterCacheBytes += bytes;
+}
+
+private static final class AndroidTextRasterKey
+{
+private final AndroidFontBridge.RenderedText text;
+private final int color;
+
+AndroidTextRasterKey(AndroidFontBridge.RenderedText text, int color)
+{
+this.text = text;
+this.color = color;
+}
+
+@Override public int hashCode()
+{
+return System.identityHashCode(text) * 31 + color;
+}
+
+@Override public boolean equals(Object other)
+{
+if (this == other) return true;
+if (!(other instanceof AndroidTextRasterKey)) return false;
+AndroidTextRasterKey key = (AndroidTextRasterKey)other;
+return text == key.text && color == key.color;
+}
 }
 
 	public void drawSubstring(String str, int offset, int len, int x, int y, int anchor)
@@ -601,9 +837,13 @@ private static int AnchorY(int y, int height, int anchor)
 		if (skipRasterDrawing()) return;
 		//System.out.println("Nokia drawImage");
 		BufferedImage image = manipulateImage(img.platformImage.getCanvas(), manipulation);
-		x = AnchorX(x, image.getWidth(), anchor);
-		y = AnchorY(y, image.getHeight(), anchor);
-		drawImage2(image, x, y);
+int scale = img.platformImage.getPixelScale();
+int outWidth = image.getWidth() / scale;
+int outHeight = image.getHeight() / scale;
+x = AnchorX(x, outWidth, anchor);
+y = AnchorY(y, outHeight, anchor);
+gc.drawImage(image, x, y, x + outWidth, y + outHeight,
+0, 0, image.getWidth(), image.getHeight(), null);
 		//drawImage2Test(image, x, y);
 	}
 

@@ -240,6 +240,8 @@ public class RuntimeActivity extends LocalizedActivity {
     private volatile ServerSocket fontServer;
     private volatile Socket socket;
     private volatile DataOutputStream commands;
+    private volatile Thread frameReaderThread;
+    private volatile ByteBuffer sharedFramebuffer;
     private NativeTextInputView textInputPanel;
     private boolean nativeTextFieldFocused;
     private AndroidAudioController audio;
@@ -539,14 +541,16 @@ public class RuntimeActivity extends LocalizedActivity {
         root.addView(nativeGlassBlurView, new FrameLayout.LayoutParams(-1, -1));
         displayManager = (DisplayManager) getSystemService(DISPLAY_SERVICE);
         displayRefreshHz = readDisplayRefreshRate();
-        if (gameSettings.crtFilterEnabled) {
+        if (gameSettings.filterMode != GameSettings.FILTER_NONE) {
             screen = new ShaderFrameView(this, (action, x, y) -> send(action, x, y),
-                    displayRefreshHz, gameSettings.canvasWidth, gameSettings.canvasHeight);
+                    displayRefreshHz, gameSettings.canvasWidth, gameSettings.canvasHeight,
+                    gameSettings.filterMode);
         } else {
             screen = new FrameView(this, (action, x, y) -> send(action, x, y),
                     displayRefreshHz);
         }
         screenView = (View)screen;
+        screen.setPointerLogicalSize(gameSettings.canvasWidth, gameSettings.canvasHeight);
         screen.setPointerInputEnabled(gameSettings.touchEnabled);
         gamePane.addView(screenView, new FrameLayout.LayoutParams(-1, -1,
                 Gravity.TOP | Gravity.LEFT));
@@ -3571,9 +3575,10 @@ public class RuntimeActivity extends LocalizedActivity {
         if (screenView instanceof SurfaceView) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
                 bitmap.recycle();
-                showRuntimeToast("Chụp ảnh kèm bộ lọc CRT cần Android 8.0 trở lên.");
+                showRuntimeToast("Chụp ảnh kèm bộ lọc cần Android 8.0 trở lên.");
                 return;
             }
+            // PixelCopy reads the final GLSurfaceView output, including its selected one-pass filter.
             PixelCopy.request((SurfaceView) screenView, bitmap, result -> {
                 if (result != PixelCopy.SUCCESS) {
                     bitmap.recycle();
@@ -4262,7 +4267,7 @@ public class RuntimeActivity extends LocalizedActivity {
                 try {
                     version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
                 } catch (Exception ignored) { }
-                String header = "J2MEX " + version
+                String header = "J2MEX " + version + " (code " + BuildConfig.VERSION_CODE + ")"
                         + "; native TextBox/List/Form; headless framebuffer host\nMIDlet="
                         + (jar == null ? "(missing path)" : jar.getAbsolutePath())
                         + "\nAndroid=" + Build.VERSION.RELEASE
@@ -4273,7 +4278,7 @@ public class RuntimeActivity extends LocalizedActivity {
                                 : "Paint/Canvas system font")
                         + "; font scale=" + BuildConfig.FONT_SCALE_PERCENT + "/100 ("
                         + BuildConfig.FONT_SCALE_PERCENT + "%)"
-                        + "\nCRT Grid filter=" + gameSettings.crtFilterEnabled
+                        + "\nDisplay filter=" + GameSettings.filterModeName(gameSettings.filterMode)
                         + "\nAndroid font raster Y offset=1 px"
                         + "\nFACE_MONOSPACE=Typeface.MONOSPACE (not the default sans face)"
                         + "\nSelected MIDlet=" + (selectedMidletClass == null
@@ -4320,7 +4325,8 @@ public class RuntimeActivity extends LocalizedActivity {
             fontThread.start();
             server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
             server.setSoTimeout(45000);
-            new Thread(() -> readFrames(token), "AndroidFramebuffer").start();
+            frameReaderThread = new Thread(() -> readFrames(token), "AndroidFramebuffer");
+            frameReaderThread.start();
             appendSessionLog("[startup] Android font bridge port=" + fontServer.getLocalPort()
                     + "; AWT font rendering disabled");
             String cp = new File(getFilesDir(), "engine.jar") + ":" + new File(getFilesDir(), "bridge.jar");
@@ -4346,9 +4352,65 @@ public class RuntimeActivity extends LocalizedActivity {
                 launchArguments.add("--j2mex-memory-diagnostics=true");
             launchArguments.add("--j2mex-shared-storage="
                     + Environment.getExternalStorageDirectory().getCanonicalPath());
-            int result = NativeHost.launch(runtime.getAbsolutePath(), work.getAbsolutePath(),
-                    nativeCache.getAbsolutePath(), cp, nativeLogPath,
-                    launchArguments.toArray(new String[0]));
+            int viewportWidth = screenView != null && screenView.getWidth() > 0
+                    ? screenView.getWidth()
+                    : getResources().getDisplayMetrics().widthPixels;
+            int viewportHeight = screenView != null && screenView.getHeight() > 0
+                    ? screenView.getHeight()
+                    : getResources().getDisplayMetrics().heightPixels;
+            int renderScale = GameSettings.resolveRenderScale(
+                    gameSettings.renderResolutionMode,
+                    gameSettings.canvasWidth, gameSettings.canvasHeight,
+                    viewportWidth, viewportHeight);
+            long expectedFramebufferBytes = (long) gameSettings.canvasWidth
+                    * gameSettings.canvasHeight * renderScale * renderScale * 4L;
+            int sharedFramebufferCapacity = (int) Math.min(
+                    FramebufferProtocol.MAX_BYTES,
+                    Math.max(4L, expectedFramebufferBytes));
+            sharedFramebuffer = NativeHost.createSharedFramebuffer(sharedFramebufferCapacity);
+            appendSessionLog("[frame-transport] shared-native="
+                    + (sharedFramebuffer != null) + " capacity="
+                    + sharedFramebufferCapacity);
+            launchArguments.add("--j2mex-render-scale=" + renderScale);
+            launchArguments.add("--j2mex-shared-framebuffer="
+                    + (sharedFramebuffer != null));
+            screen.setRenderScale(renderScale);
+            android.util.Log.i("J2MEX", "Render resolution requested="
+                    + GameSettings.renderResolutionModeName(gameSettings.renderResolutionMode)
+                    + ", actual=" + renderScale + "x, output="
+                    + gameSettings.canvasWidth * renderScale + "x"
+                    + gameSettings.canvasHeight * renderScale + ", viewport="
+                    + viewportWidth + "x" + viewportHeight);
+            appendSessionLog("[render-resolution] requested="
+                    + GameSettings.renderResolutionModeName(gameSettings.renderResolutionMode)
+                    + "; effective=" + renderScale + "x; output="
+                    + (gameSettings.canvasWidth * renderScale) + "x"
+                    + (gameSettings.canvasHeight * renderScale) + "; viewport="
+                    + viewportWidth + "x" + viewportHeight);
+            int result;
+            try {
+                result = NativeHost.launch(runtime.getAbsolutePath(), work.getAbsolutePath(),
+                        nativeCache.getAbsolutePath(), cp, nativeLogPath,
+                        launchArguments.toArray(new String[0]));
+            } finally {
+                Thread reader = frameReaderThread;
+                boolean readerStopped = reader == null;
+                if (reader != null) {
+                    try {
+                        reader.join(1000L);
+                        readerStopped = !reader.isAlive();
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                if (readerStopped) {
+                    NativeHost.releaseSharedFramebuffer();
+                    sharedFramebuffer = null;
+                } else {
+                    android.util.Log.w("J2MEX",
+                            "Keeping shared framebuffer alive because receiver has not stopped");
+                }
+            }
             runtimeHostExited = true;
             SessionLog.markRuntimeEnded(sessionLogRoot(), android.os.Process.myPid(),
                     "native-host-return-" + result);
@@ -4359,6 +4421,11 @@ public class RuntimeActivity extends LocalizedActivity {
             clearEndedRuntimeSession();
         } catch (Throwable error) {
             runtimeHostExited = true;
+            Thread reader = frameReaderThread;
+            if (sharedFramebuffer != null && (reader == null || !reader.isAlive())) {
+                NativeHost.releaseSharedFramebuffer();
+                sharedFramebuffer = null;
+            }
             update("Khởi động thất bại: " + error + ". Hãy lưu log từ menu cạnh trái.");
             appendError(error);
             clearEndedRuntimeSession();
@@ -4649,6 +4716,8 @@ public class RuntimeActivity extends LocalizedActivity {
                 send(14, displayRefreshHz);
                 send(RuntimeHostProtocol.SET_RENDERING_ENABLED,
                         sessionVisible && screenInteractive ? 1 : 0);
+                ByteBuffer sharedBytes = sharedFramebuffer;
+                IntBuffer sharedPixelBuffer = null;
                 byte[] bytes = null;
                 int[] pixels = null;
                 IntBuffer pixelBuffer = null;
@@ -4662,10 +4731,13 @@ public class RuntimeActivity extends LocalizedActivity {
                         (PowerManager) getSystemService(Context.POWER_SERVICE);
                 int sampleFrames = 0, longIntervals = 0;
                 int lastFrameWidth = 0, lastFrameHeight = 0;
+                boolean directSharedShaderLogged = false;
                 while (!stopping) {
                     int type = incoming.readInt();
                     if (type == 1) {
                         int width = incoming.readInt(), height = incoming.readInt();
+                        long readStarted = System.nanoTime();
+                        int frameSequence = sharedPixelBuffer == null ? 0 : incoming.readInt();
                         if (width < 1 || height < 1
                                 || width > FramebufferProtocol.MAX_EDGE
                                 || height > FramebufferProtocol.MAX_EDGE)
@@ -4674,25 +4746,59 @@ public class RuntimeActivity extends LocalizedActivity {
                                     + FramebufferProtocol.MAX_EDGE + " px mỗi cạnh)");
                         lastFrameWidth = width;
                         lastFrameHeight = height;
-                        if (pixels == null || pixels.length != width * height) {
-                            pixels = new int[width * height]; bytes = new byte[width * height * 4];
-                            pixelBuffer = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN).asIntBuffer();
-                        }
-                        long readStarted = System.nanoTime();
-                        incoming.readFully(bytes);
                         long readFinished = System.nanoTime();
-                        pixelBuffer.clear();
-                        synchronized (latestFramebufferLock) {
-                            pixelBuffer.get(pixels);
-                            latestFramebufferPixels = pixels;
-                            latestFramebufferWidth = width;
-                            latestFramebufferHeight = height;
+                        if (sharedPixelBuffer != null
+                                && (long)width * height > sharedPixelBuffer.capacity())
+                            throw new IOException("Khung hình vượt vùng đệm dùng chung");
+                        boolean directSharedShaderFrame = sharedPixelBuffer != null
+                                && sharedBytes != null
+                                && screen instanceof ShaderFrameView
+                                && ((ShaderFrameView)screen).frameSharedBgra(
+                                        width, height, sharedBytes);
+                        if (directSharedShaderFrame && !directSharedShaderLogged) {
+                            appendSessionLog("[frame-presentation] shared-BGRA staging=active");
+                            directSharedShaderLogged = true;
+                        }
+                        boolean needsSoftwarePixels =
+                                !directSharedShaderFrame || runtimeGlassFrameSource != null;
+                        if (needsSoftwarePixels) {
+                            if (pixels == null || pixels.length != width * height) {
+                                pixels = new int[width * height];
+                                if (sharedPixelBuffer == null) {
+                                    bytes = new byte[width * height * 4];
+                                    pixelBuffer = ByteBuffer.wrap(bytes)
+                                            .order(FramebufferProtocol.PIXEL_BYTE_ORDER)
+                                            .asIntBuffer();
+                                }
+                            }
+                            if (sharedPixelBuffer == null) {
+                                incoming.readFully(bytes);
+                                readFinished = System.nanoTime();
+                            }
+                            synchronized (latestFramebufferLock) {
+                                if (sharedPixelBuffer == null) {
+                                    pixelBuffer.clear();
+                                    pixelBuffer.get(pixels);
+                                } else {
+                                    sharedPixelBuffer.position(0);
+                                    sharedPixelBuffer.get(pixels, 0, width * height);
+                                }
+                                latestFramebufferPixels = pixels;
+                                latestFramebufferWidth = width;
+                                latestFramebufferHeight = height;
+                            }
                         }
                         long decodeFinished = System.nanoTime();
-                        screen.frame(width, height, pixels);
-                        updateRuntimeGlassFrameSource(width, height, pixels);
+                        if (!directSharedShaderFrame) {
+                            screen.frame(width, height, pixels);
+                        }
+                        if (needsSoftwarePixels) {
+                            updateRuntimeGlassFrameSource(width, height, pixels);
+                        }
                         if (canvasDecoration != null)
                             canvasDecoration.setSourceSize(width, height);
+                        if (sharedPixelBuffer != null)
+                            send(FramebufferProtocol.FRAME_ACK_COMMAND, frameSequence);
                         frameCount++;
                         if (!initialDisplayReady && awaitingInitialCanvasFrame
                                 && frameCount > initialCanvasFrameBaseline) {
@@ -4723,8 +4829,9 @@ public class RuntimeActivity extends LocalizedActivity {
                         readMax = Math.max(readMax, readFinished - readStarted);
                         decodeTotal += decodeFinished - readFinished;
                         decodeMax = Math.max(decodeMax, decodeFinished - readFinished);
-                        bitmapTotal += bitmapFinished - decodeFinished;
-                        bitmapMax = Math.max(bitmapMax, bitmapFinished - decodeFinished);
+                        long bitmapCost = bitmapFinished - decodeFinished;
+                        bitmapTotal += bitmapCost;
+                        bitmapMax = Math.max(bitmapMax, bitmapCost);
                         sampleFrames++;
                         if (sampleFrames >= 300) {
                             String uiDrawStats = screen.drainFrameStats();
@@ -4791,6 +4898,15 @@ public class RuntimeActivity extends LocalizedActivity {
                         String message = incoming.readUTF();
                         if (message.startsWith("[frame-host]")) {
                             // HeadlessMain already writes these summaries to the native console log.
+                        } else if (message.startsWith("[frame-transport] mode=")) {
+                            boolean useShared = message.endsWith("shared-native");
+                            if (useShared) {
+                                if (sharedBytes == null)
+                                    throw new IOException("Host selected an unavailable shared framebuffer");
+                                sharedPixelBuffer = sharedBytes.duplicate()
+                                        .order(FramebufferProtocol.PIXEL_BYTE_ORDER).asIntBuffer();
+                            }
+                            appendSessionLog(message);
                         } else update(message);
                     }
                     else if (type == 4) {
@@ -6223,6 +6339,7 @@ public class RuntimeActivity extends LocalizedActivity {
                 launchSessionOverview();
                 return;
             }
+            // This surface contains the final filtered output; no intermediate shader target is read.
             PixelCopy.request(surface, sourceRect, bitmap, result -> {
                 if (result != PixelCopy.SUCCESS) {
                     bitmap.recycle();

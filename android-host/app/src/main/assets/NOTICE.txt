@@ -20,6 +20,11 @@ exceptions.
 FreeType ARM64: see licenses/FREETYPE-LICENSE.txt.
 XZ for Java 1.10: pure-Java XZ decompressor, 0BSD license; see
 licenses/XZ-0BSD.txt.
+The optional single-pass LCD post-processing shader is adapted from the Apache-2.0
+LCD-style GLES2 shader in JL-Mod Plus:
+https://github.com/H3nb/JL-Mod-Plus/blob/3fa48d84c6b94dbd654b9f67e868bd586c312eb6/app/src/main/assets/shaders/effects/lcd.fsh
+The applicable Apache-2.0 license text is included in
+licenses/J2ME-LOADER-APACHE-2.0.txt.
 
 Native List/Form UI includes modified ports of J2ME Loader's Apache-2.0
 Form / CompoundListAdapter / CompoundAdapter presentation code.
@@ -43,6 +48,10 @@ The edge-menu icons use Material Icons (Outlined) by Google, adapted from
 https://github.com/google/material-design-icons under the Apache License 2.0.
 The full Apache-2.0 license text is included at
 licenses/J2ME-LOADER-APACHE-2.0.txt.
+The pre-game canvas controls use Google's Material Icons “swap_horiz” and “menu”:
+https://github.com/google/material-design-icons/blob/master/src/action/swap_horiz/materialicons/24px.svg
+https://github.com/google/material-design-icons/blob/master/src/navigation/menu/materialicons/24px.svg
+These icons are also licensed under Apache License 2.0.
 
 The integrated game file browser was developed for J2MEX using the folder
 browsing source supplied from Near Transfer 1.0.2 as a reference. The supplied
@@ -88,6 +97,11 @@ OpenJDK dùng GPL phiên bản 2 cùng ngoại lệ Classpath và Assembly áp d
 FreeType ARM64: xem licenses/FREETYPE-LICENSE.txt.
 XZ for Java 1.10: bộ giải nén XZ thuần Java, giấy phép 0BSD; xem
 licenses/XZ-0BSD.txt.
+Bộ lọc LCD một lượt tùy chọn được chuyển thể từ shader GLES2 LCD của JL-Mod Plus
+theo Apache 2.0:
+https://github.com/H3nb/JL-Mod-Plus/blob/3fa48d84c6b94dbd654b9f67e868bd586c312eb6/app/src/main/assets/shaders/effects/lcd.fsh
+Toàn văn giấy phép Apache 2.0 có tại
+licenses/J2ME-LOADER-APACHE-2.0.txt.
 
 Giao diện List/Form native có các phần trình bày được chuyển đổi và chỉnh sửa
 từ Form / CompoundListAdapter / CompoundAdapter của J2ME Loader theo Apache 2.0.
@@ -107,6 +121,10 @@ Icon menu cạnh dùng Material Icons (Outlined) của Google, được chỉnh 
 https://github.com/google/material-design-icons theo Apache License 2.0.
 Toàn văn giấy phép Apache 2.0 được giữ tại
 licenses/J2ME-LOADER-APACHE-2.0.txt.
+Các nút Canvas dùng Material Icons “swap_horiz” và “menu” của Google:
+https://github.com/google/material-design-icons/blob/master/src/action/swap_horiz/materialicons/24px.svg
+https://github.com/google/material-design-icons/blob/master/src/navigation/menu/materialicons/24px.svg
+Các biểu tượng này cũng dùng giấy phép Apache License 2.0.
 
 Trình duyệt tệp game tích hợp được phát triển cho J2MEX, có tham khảo mã nguồn
 duyệt thư mục do Near Transfer 1.0.2 cung cấp. Mã nguồn tham khảo dùng GPL

@@ -1,6 +1,9 @@
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.IntBuffer;
 import javax.microedition.lcdui.Graphics;
 import javax.microedition.lcdui.Image;
 import org.recompile.mobile.MobilePlatform;
@@ -35,17 +38,17 @@ public final class FramebufferSnapshotSmoke {
         Thread reader = new Thread(() -> {
             try {
                 int[] pixels = new int[WIDTH * HEIGHT];
+                IntBuffer sharedPixels = ByteBuffer.allocateDirect(WIDTH * HEIGHT * 4)
+                        .order(ByteOrder.LITTLE_ENDIAN).asIntBuffer();
                 start.await();
                 int snapshots = 0;
                 while (!done.get() || snapshots < 200) {
                     platform.copyFrameTo(pixels);
-                    int frameColor = pixels[0];
-                    if (frameColor != RED && frameColor != BLUE)
-                        throw new AssertionError("Unexpected framebuffer color: " + Integer.toHexString(frameColor));
-                    for (int pixel : pixels) {
-                        if (pixel != frameColor)
-                            throw new AssertionError("Snapshot mixed pixels from different frames");
-                    }
+                    assertSolid(pixels);
+                    sharedPixels.clear();
+                    platform.copyFrameTo(sharedPixels);
+                    sharedPixels.flip();
+                    assertSolid(sharedPixels);
                     snapshots++;
                 }
             } catch (Throwable error) {
@@ -59,7 +62,28 @@ public final class FramebufferSnapshotSmoke {
         writer.join();
         reader.join();
         if (failure.get() != null) throw new AssertionError("Framebuffer snapshot failed", failure.get());
-        System.out.println("FramebufferSnapshotSmoke: 1 check passed; snapshots contain complete frames");
+        System.out.println("FramebufferSnapshotSmoke: 2 snapshot routes passed; arrays and shared buffers stay complete");
+    }
+
+    private static void assertSolid(int[] pixels) {
+        int frameColor = pixels[0];
+        if (frameColor != RED && frameColor != BLUE)
+            throw new AssertionError("Unexpected framebuffer color: " + Integer.toHexString(frameColor));
+        for (int pixel : pixels) {
+            if (pixel != frameColor)
+                throw new AssertionError("Snapshot mixed pixels from different frames");
+        }
+    }
+
+    private static void assertSolid(IntBuffer pixels) {
+        int frameColor = pixels.get(0);
+        if (frameColor != RED && frameColor != BLUE)
+            throw new AssertionError("Unexpected shared framebuffer color: "
+                    + Integer.toHexString(frameColor));
+        for (int index = 0; index < pixels.limit(); index++) {
+            if (pixels.get(index) != frameColor)
+                throw new AssertionError("Shared snapshot mixed pixels from different frames");
+        }
     }
 
     private static Image solid(int color) {
