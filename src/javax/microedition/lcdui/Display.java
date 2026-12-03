@@ -50,7 +50,8 @@ public class Display
 
 	private Timer timer;
 
-	private SerialCallTimerTask timertask;
+	private boolean serialCallScheduled;
+	private volatile Thread serialCallThread;
 
 	public Display()
 	{
@@ -60,15 +61,37 @@ public class Display
 
 		serialCalls = new Vector<Runnable>(16);
 		timer = new Timer("FreeJ2ME-LCDUI", true);
-		timertask = new SerialCallTimerTask();
-		timer.schedule(timertask, 0, 17);
 	}
 
 	public void callSerially(Runnable r)
 	{
 		if (r == null) throw new NullPointerException("runnable");
-		synchronized (serialCalls) { serialCalls.add(r); }
+		boolean schedule = false;
+		synchronized (serialCalls)
+		{
+			serialCalls.add(r);
+			if (!serialCallScheduled)
+			{
+				serialCallScheduled = true;
+				schedule = true;
+			}
+		}
+		if (schedule) scheduleSerialCall();
 	}
+
+	private void scheduleSerialCall()
+	{
+		try
+		{
+			timer.schedule(new SerialCallTimerTask(), 0);
+		}
+		catch (IllegalStateException stopped)
+		{
+			synchronized (serialCalls) { serialCallScheduled = false; }
+			throw stopped;
+		}
+	}
+
 	private class SerialCallTimerTask extends TimerTask
 	{
 		public void run()
@@ -77,9 +100,29 @@ public class Display
 			synchronized (serialCalls)
 			{
 				if (!serialCalls.isEmpty()) next = serialCalls.remove(0);
+				else serialCallScheduled = false;
 			}
-			if (next != null) try { next.run(); } catch (Throwable error) { error.printStackTrace(); }
+			if (next == null) return;
+			serialCallThread = Thread.currentThread();
+			try { next.run(); }
+			catch (Throwable error) { error.printStackTrace(); }
+			finally
+			{
+				serialCallThread = null;
+				boolean schedule;
+				synchronized (serialCalls)
+				{
+					schedule = !serialCalls.isEmpty();
+					if (!schedule) serialCallScheduled = false;
+				}
+				if (schedule) scheduleSerialCall();
+			}
 		}
+	}
+
+	boolean isSerialCallThread()
+	{
+		return Thread.currentThread() == serialCallThread;
 	}
 
 	public boolean flashBacklight(int duration) { return true; }

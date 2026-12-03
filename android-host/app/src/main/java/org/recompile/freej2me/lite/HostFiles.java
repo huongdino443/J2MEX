@@ -10,7 +10,7 @@ final class HostFiles {
     static final int EXPORT_LOG = 72;
     private static final String INSTALL_VERSION = "v6-runtime-trim-1";
     private static final String HOST_ASSETS_VERSION =
-            "v135-j2mex-0.1.7-bitmap-font-mask-optimization";
+            "v144-j2mex-0.1.8-unused-lcdui-demo-removed";
     static File log(Activity activity) {
         RuntimeSessionStore.Session active = RuntimeSessionStore.foreground(activity);
         File root = active == null ? activity.getFilesDir()
@@ -66,12 +66,10 @@ final class HostFiles {
         if (markerMatches(stamp, HOST_ASSETS_VERSION)
                 && new File(root, "engine.jar").isFile()
                 && new File(root, "bridge.jar").isFile()
-                && new File(root, "sample.jar").isFile()
-                && new File(root, "lcdui-sample.jar").isFile()) return;
+                && new File(root, "sample.jar").isFile()) return;
         copyAsset(activity, "engine.jar", new File(root, "engine.jar"));
         copyAsset(activity, "bridge.jar", new File(root, "bridge.jar"));
         copyAsset(activity, "sample.jar", new File(root, "sample.jar"));
-        copyAsset(activity, "lcdui-sample.jar", new File(root, "lcdui-sample.jar"));
         writeFile(stamp, HOST_ASSETS_VERSION.getBytes(StandardCharsets.UTF_8));
     }
 
@@ -81,7 +79,6 @@ final class HostFiles {
                 && new File(root, "engine.jar").isFile()
                 && new File(root, "bridge.jar").isFile()
                 && new File(root, "sample.jar").isFile()
-                && new File(root, "lcdui-sample.jar").isFile()
                 && markerMatches(new File(runtime, ".complete"), INSTALL_VERSION)
                 && new File(runtime, "lib/aarch64/server/libjvm.so").isFile();
     }

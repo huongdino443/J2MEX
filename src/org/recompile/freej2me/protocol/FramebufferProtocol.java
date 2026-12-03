@@ -7,7 +7,8 @@ import java.nio.ByteBuffer;
 public final class FramebufferProtocol {
     public static final int MAX_EDGE = 2000;
     public static final int MAX_BYTES = MAX_EDGE * MAX_EDGE * 4;
-    public static final int FRAME_ACK_COMMAND = 15;
+    /** Android-to-runtime command id; keep unique across all runtime command protocols. */
+    public static final int FRAME_ACK_COMMAND = 23;
     /** Pixel words use little endian so Android can bulk-copy native ARGB int arrays. */
     public static final ByteOrder PIXEL_BYTE_ORDER = ByteOrder.LITTLE_ENDIAN;
 

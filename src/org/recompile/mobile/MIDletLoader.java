@@ -450,15 +450,21 @@ private static String throwableTypes(Throwable error)
 	}
 
 
+	private static String normalizeResourcePath(String resource)
+	{
+		while (resource.startsWith("/"))
+		{
+			resource = resource.substring(1);
+		}
+		return resource;
+	}
+
 	public InputStream getResourceAsStream(String resource)
 	{
 		URL url;
 		//System.out.println("Loading Resource: " + resource);
 
-		if(resource.startsWith("/"))
-		{
-			resource = resource.substring(1);
-		}
+		resource = normalizeResourcePath(resource);
 
 byte[] original;
 try
@@ -477,10 +483,7 @@ return new ByteArrayInputStream(adaptResource(resource, original));
 
 	public URL getResource(String resource)
 	{
-		if(resource.startsWith("/"))
-		{
-			resource = resource.substring(1);
-		}
+		resource = normalizeResourcePath(resource);
 		try
 		{
 			URL url = findResource(resource);
@@ -504,6 +507,7 @@ return new ByteArrayInputStream(adaptResource(resource, original));
 	{
 		//System.out.println("Get Resource: "+resource);
 
+		resource = normalizeResourcePath(resource);
 		URL url = getResource(resource);
 
 		// Read all bytes, return ByteArrayInputStream //
@@ -521,6 +525,7 @@ return new ByteArrayInputStream(adaptResource(resource, original));
 
 	public byte[] getMIDletResourceAsByteArray(String resource)
 	{
+		resource = normalizeResourcePath(resource);
 		URL url = getResource(resource);
 
 byte[] original;

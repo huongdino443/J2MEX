@@ -360,8 +360,8 @@ rendererUsingContextLights=false;
 	public void setCamera(Camera camera, Transform transform)
 	{
 		this.camera=camera;
-		if (transform==null && camera!=null) camera.getCompositeTransform(cameraTransform);
-		else if (transform!=null) cameraTransform.set(transform);
+if (transform==null) cameraTransform.setIdentity();
+else cameraTransform.set(transform);
 		renderer.setCamera(camera,cameraTransform);
 rendererUsingContextLights=false;
 		traceTheFightCamera(camera,cameraTransform);
@@ -463,8 +463,8 @@ viewx=x; viewy=y; vieww=width; viewh=height;
 				boolean additivePass=isAdditive(appearance);
 				boolean alphaPass=!additivePass&&requiresDeferredAlphaPass(
 						appearance,mesh.getVertexBuffer(),null,nodeAlpha);
-				M3GRenderDiagnostic.mesh(mesh,i,parentAlpha,node.getAlphaFactor(),nodeAlpha,
-						additivePass?"additive":alphaPass?"deferred-alpha":"opaque");
+M3GRenderDiagnostic.mesh(mesh,i,parentAlpha,node.getAlphaFactor(),nodeAlpha,
+world,cameraTransform,additivePass?"additive":alphaPass?"deferred-alpha":"opaque");
 				if (additivePass) {
 					additive.add(new DeferredDraw(node,world,i,nodeAlpha));
 				} else if (alphaPass) {

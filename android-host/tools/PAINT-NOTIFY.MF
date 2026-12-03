@@ -1,0 +1,6 @@
+Manifest-Version: 1.0
+MIDlet-Name: Canvas Paint Notification Fixture
+MIDlet-Version: 1.0
+MIDlet-Vendor: J2MEX Test
+MIDlet-1: Canvas Paint Notification Fixture,,paintfixture.PaintNotifyCanvasFixture
+

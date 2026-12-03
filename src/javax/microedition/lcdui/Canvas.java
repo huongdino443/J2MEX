@@ -48,47 +48,132 @@ public abstract class Canvas extends Displayable
 	public static final int KEY_POUND = 35;
 
 
-// Preserve ordinary synchronous drawing, but never enter paint recursively.
-// Some MIDlets initialize their player from paint; initialization itself calls
-// repaint before the new player reference has been assigned.
 private final Object repaintLock = new Object();
-private boolean painting;
 private boolean repaintQueued;
+private boolean hasPendingRepaint;
+private int pendingRepaintX, pendingRepaintY, pendingRepaintRight, pendingRepaintBottom;
+private long repaintRequestedGeneration, repaintCompletedGeneration;
+private Thread paintingThread;
 private static volatile int frameRateLimit = 0;
 private static volatile boolean pointerInputEnabled = true;
 private final Object framePaceLock = new Object();
 private long lastFrameStartNanos;
-private final Runnable deferredRepaint = new Runnable()
+private final Runnable queuedRepaint = new Runnable()
 {
 public void run()
 {
-synchronized (repaintLock) { repaintQueued = false; }
-if (isShown()) repaint();
+ processQueuedRepaint();
 }
 };
 
-private boolean beginRepaint()
+private long requestRepaint(int x, int y, int repaintWidth, int repaintHeight)
 {
-synchronized (repaintLock)
-{
-if (painting)
-{
-Display display = Mobile.getDisplay();
-if (!repaintQueued && display != null)
-{
-repaintQueued = true;
-display.callSerially(deferredRepaint);
-}
-return false;
-}
-painting = true;
-return true;
-}
+	if (!isShown() || repaintWidth <= 0 || repaintHeight <= 0) return 0;
+	limitFrameRate();
+	Display display = Mobile.getDisplay();
+	if (display == null) return 0;
+	long generation;
+	boolean schedule = false;
+	synchronized (repaintLock)
+	{
+		long right = (long)x + repaintWidth;
+		long bottom = (long)y + repaintHeight;
+		int clippedLeft = Math.max(0, x);
+		int clippedTop = Math.max(0, y);
+		int clippedRight = (int)Math.min((long)width, right);
+		int clippedBottom = (int)Math.min((long)height, bottom);
+		if (clippedRight <= clippedLeft || clippedBottom <= clippedTop) return 0;
+		if (hasPendingRepaint)
+		{
+			pendingRepaintX = Math.min(pendingRepaintX, clippedLeft);
+			pendingRepaintY = Math.min(pendingRepaintY, clippedTop);
+			pendingRepaintRight = Math.max(pendingRepaintRight, clippedRight);
+			pendingRepaintBottom = Math.max(pendingRepaintBottom, clippedBottom);
+		}
+		else
+		{
+			pendingRepaintX = clippedLeft;
+			pendingRepaintY = clippedTop;
+			pendingRepaintRight = clippedRight;
+			pendingRepaintBottom = clippedBottom;
+			hasPendingRepaint = true;
+		}
+		generation = ++repaintRequestedGeneration;
+		if (!repaintQueued)
+		{
+			repaintQueued = true;
+			schedule = true;
+		}
+	}
+	if (schedule) display.callSerially(queuedRepaint);
+	return generation;
 }
 
-private void endRepaint()
+private void processQueuedRepaint()
 {
-synchronized (repaintLock) { painting = false; }
+	int x, y, repaintWidth, repaintHeight;
+	long generation;
+	synchronized (repaintLock)
+	{
+		if (!hasPendingRepaint)
+		{
+			repaintQueued = false;
+			repaintLock.notifyAll();
+			return;
+		}
+		x = pendingRepaintX;
+		y = pendingRepaintY;
+		repaintWidth = pendingRepaintRight - x;
+		repaintHeight = pendingRepaintBottom - y;
+		generation = repaintRequestedGeneration;
+		hasPendingRepaint = false;
+		paintingThread = Thread.currentThread();
+	}
+
+	try
+	{
+		Display display = Mobile.getDisplay();
+		if (isShown())
+		{
+			PlatformGraphics graphics = platformImage.getGraphics();
+			graphics.reset();
+			paint(graphics);
+			if (MobilePlatform.isRenderingEnabled() && display != null
+					&& display.getCurrent() == this)
+				Mobile.getPlatform().repaint(platformImage, x, y, repaintWidth, repaintHeight);
+		}
+	}
+	catch (Exception error)
+	{
+		System.out.print("Canvas repaint(): " + error.getMessage());
+		error.printStackTrace();
+	}
+	finally
+	{
+		boolean schedule;
+		synchronized (repaintLock)
+		{
+			paintingThread = null;
+			repaintCompletedGeneration = Math.max(repaintCompletedGeneration, generation);
+			schedule = hasPendingRepaint;
+			if (!schedule) repaintQueued = false;
+			repaintLock.notifyAll();
+		}
+		if (schedule)
+		{
+			Display display = Mobile.getDisplay();
+			if (display != null) display.callSerially(queuedRepaint);
+			else
+			{
+				synchronized (repaintLock)
+				{
+					repaintQueued = false;
+					repaintCompletedGeneration = repaintRequestedGeneration;
+					repaintLock.notifyAll();
+				}
+			}
+		}
+	}
 }
 
 protected Canvas()
@@ -264,54 +349,52 @@ public boolean hasPointerMotionEvents() { return pointerInputEnabled; }
 
 	public void repaint()
 	{
-	 if (!isShown()) return;
-		if (!beginRepaint()) return;
-		limitFrameRate();
-		PlatformGraphics graphics;
-		try
-		{
-			graphics = platformImage.getGraphics();
-			graphics.reset();
-			paint(graphics);
-			if(MobilePlatform.isRenderingEnabled()
-					&& Mobile.getDisplay().getCurrent() == this)
-			{
-				Mobile.getPlatform().repaint(platformImage, 0, 0, width, height);
-			}
-		}
-		catch (Exception e)
-		{
-			System.out.print("Canvas repaint(): "+e.getMessage());
-			e.printStackTrace();
-		}
-		finally { endRepaint(); }
+		requestRepaint(0, 0, width, height);
 	}
 
 	public void repaint(int x, int y, int width, int height)
 	{
-	 if (!isShown()) return;
-		if (!beginRepaint()) return;
-		limitFrameRate();
-		try
-		{
-			PlatformGraphics graphics = platformImage.getGraphics();
-			graphics.reset();
-			paint(graphics);
-			if(MobilePlatform.isRenderingEnabled()
-					&& Mobile.getDisplay().getCurrent() == this)
-			{
-				Mobile.getPlatform().repaint(platformImage, x, y, width, height);
-			}
-		}
-		finally { endRepaint(); }
+		requestRepaint(x, y, width, height);
 	}
 
 	public void serviceRepaints()
 	{
-// A nested serviceRepaints must not publish a half-drawn frame or wait on itself.
-synchronized (repaintLock) { if (painting) return; }
-// repaint() paints and publishes synchronously in this implementation.
-// Republishing here duplicates every repaint/serviceRepaints game-loop pair.
+		Thread current = Thread.currentThread();
+		long generation;
+		synchronized (repaintLock)
+		{
+			if (paintingThread == current) return;
+			generation = repaintRequestedGeneration;
+			if (repaintCompletedGeneration >= generation) return;
+		}
+		if (Thread.holdsLock(this))
+		{
+			boolean canPaint;
+			synchronized (repaintLock)
+			{
+				canPaint = paintingThread == null;
+			}
+			if (canPaint) processQueuedRepaint();
+			return;
+		}
+		Display display = Mobile.getDisplay();
+		if (display != null && display.isSerialCallThread())
+		{
+			processQueuedRepaint();
+			return;
+		}
+		synchronized (repaintLock)
+		{
+			while (repaintCompletedGeneration < generation && isShown())
+			{
+				try { repaintLock.wait(); }
+				catch (InterruptedException interrupted)
+				{
+					current.interrupt();
+					return;
+				}
+			}
+		}
 	}
 
 	public void setFullScreenMode(boolean mode)
@@ -333,6 +416,10 @@ synchronized (repaintLock) { if (painting) return; }
 		height = h;
 	}
 
-	public void notifySetCurrent() { repaint(); }
+	public void notifySetCurrent()
+	{
+		repaint();
+		serviceRepaints();
+	}
 
 }

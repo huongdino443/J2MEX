@@ -109,6 +109,9 @@ checkMipmapFiltering(graphics,target,background);
 checkPerspectiveSamplingWithFastestHint(graphics,target,background);
 		checkSeamlessClampFallback(graphics,target,background);
 checkParallelCamera(graphics,target,background);
+checkNullCameraTransform(graphics,target,background);
+checkLegacyFullscreenFade(graphics,target);
+checkLegacyFullscreenModulateFade(graphics,target);
 checkFogUsesInterpolatedEyeDepth(graphics,target,background);
 if (args.length>0&&!args[0].isEmpty()) checkMinecraftFrustum(args[0]);
 checkRasterPrecision(graphics,target,camera,background);
@@ -474,6 +477,134 @@ graphics.render(triangle(-2,0xffff0000),indices,appearance,null);
 graphics.render(triangle(-3,0xff0000ff),indices,appearance,null);
 graphics.releaseTarget();
 if((target.pixels[32*64+32]&0xffffff)!=0xff0000) throw new AssertionError("Orthographic depth ordering failed");
+}
+
+private static void checkNullCameraTransform(Graphics3D graphics,
+CaptureGraphics target,Background background)
+{
+Camera camera=new Camera();
+camera.setParallel(2,1,-10,10);
+camera.setTranslation(12f,-4f,27f);
+graphics.bindTarget(target,true,0); graphics.clear(background);
+graphics.setCamera(camera,null);
+Transform actual=new Transform();
+if(graphics.getCamera(actual)!=camera)
+throw new AssertionError("setCamera must retain the selected camera");
+float[] matrix=new float[16]; actual.get(matrix);
+for(int i=0;i<16;i++) {
+float expected=i%5==0?1f:0f;
+if(Math.abs(matrix[i]-expected)>0.0001f)
+throw new AssertionError("A null camera transform must use identity, as in JL-Mod Plus");
+}
+graphics.render(triangle(-2,0xffff0000),
+new TriangleStripArray(new int[]{0,1,2},new int[]{3}),
+new Appearance(),null);
+graphics.releaseTarget();
+if((target.pixels[32*target.width+32]&0xffffff)!=0xff0000)
+throw new AssertionError("A null camera transform moved camera-space geometry");
+
+Transform explicit=new Transform();
+explicit.postTranslate(1.25f,-2.5f,5f);
+graphics.setCamera(camera,explicit);
+graphics.getCamera(actual);
+actual.get(matrix);
+if(Math.abs(matrix[3]-1.25f)>0.0001f
+||Math.abs(matrix[7]+2.5f)>0.0001f
+||Math.abs(matrix[11]-5f)>0.0001f)
+throw new AssertionError("An explicit camera transform must still be preserved");
+}
+
+private static void checkLegacyFullscreenFade(Graphics3D graphics,CaptureGraphics target)
+{
+Camera camera=new Camera(); camera.setParallel(1,1,-1,1);
+VertexArray positions=new VertexArray(4,3,VertexArray.SHORT);
+positions.set(0,4,new short[]{-1,1,0, -1,-1,0, 1,1,0, 1,-1,0});
+VertexBuffer overlay=new VertexBuffer(); overlay.setPositions(positions,1,null);
+Appearance appearance=new Appearance();
+CompositingMode blending=new CompositingMode();
+blending.setBlending(CompositingMode.ALPHA);
+appearance.setCompositingMode(blending);
+TriangleStripArray quad=new TriangleStripArray(0,new int[]{4});
+Background background=new Background(); background.setColor(0xff6080c0);
+
+assertFullscreenFade(graphics,target,camera,background,overlay,appearance,quad,
+0x00ffffff,0xff6080c0,"white means transparent");
+assertFullscreenFade(graphics,target,camera,background,overlay,appearance,quad,
+0x00808080,0xff304060,"mid-gray fades the scene toward black");
+assertFullscreenFade(graphics,target,camera,background,overlay,appearance,quad,
+0x00000000,0xff000000,"black means fully faded");
+
+// Keep ordinary perspective geometry and non-screen-space alpha draws unchanged.
+Camera perspective=new Camera(); perspective.setPerspective(90,1,0.1f,100);
+graphics.bindTarget(target,true,0); graphics.clear(background);
+graphics.setCamera(perspective,new Transform());
+VertexBuffer triangle=triangle(-2,0x00808080);
+graphics.render(triangle,new TriangleStripArray(new int[]{0,1,2},new int[]{3}),
+appearance,new Transform());
+graphics.releaseTarget();
+if(target.pixels[32*target.width+32]!=background.getColor())
+throw new AssertionError("The legacy fade rule changed a regular transparent draw");
+}
+
+private static void assertFullscreenFade(Graphics3D graphics,CaptureGraphics target,
+Camera camera,Background background,VertexBuffer overlay,Appearance appearance,
+TriangleStripArray quad,int color,int expected,String message)
+{
+overlay.setDefaultColor(color);
+graphics.bindTarget(target,true,0); graphics.clear(background);
+graphics.setCamera(camera,null);
+graphics.render(overlay,quad,appearance,null);
+graphics.releaseTarget();
+int actual=target.pixels[32*target.width+32];
+if(actual!=expected) throw new AssertionError(String.format(
+"Fullscreen fade %s: expected #%08x but got #%08x",message,expected,actual));
+}
+
+private static void checkLegacyFullscreenModulateFade(Graphics3D graphics,
+CaptureGraphics target)
+{
+Camera camera=new Camera(); camera.setParallel(1,1,-1,1);
+VertexArray positions=new VertexArray(4,3,VertexArray.SHORT);
+positions.set(0,4,new short[]{-1,1,0, -1,-1,0, 1,1,0, 1,-1,0});
+VertexBuffer overlay=new VertexBuffer(); overlay.setPositions(positions,1,null);
+Appearance appearance=new Appearance();
+CompositingMode blending=new CompositingMode();
+blending.setBlending(CompositingMode.MODULATE);
+appearance.setCompositingMode(blending);
+TriangleStripArray quad=new TriangleStripArray(0,new int[]{4});
+Background background=new Background(); background.setColor(0xff6080c0);
+assertModulateFade(graphics,target,camera,background,overlay,appearance,quad,
+0x00ffffff,0xff6080c0,"white leaves the scene unchanged");
+assertModulateFade(graphics,target,camera,background,overlay,appearance,quad,
+0x00808080,0xff304060,"mid-gray dims the scene");
+assertModulateFade(graphics,target,camera,background,overlay,appearance,quad,
+0x00000000,0xff000000,"black fades the scene out");
+
+// Explicit identity transforms are equivalent to null for this screen-space
+// quad, but ordinary zero-alpha perspective geometry must still be discarded.
+graphics.bindTarget(target,true,0); graphics.clear(background);
+Camera perspective=new Camera(); perspective.setPerspective(90,1,0.1f,100);
+graphics.setCamera(perspective,new Transform());
+VertexBuffer triangle=triangle(-2,0x00808080);
+graphics.render(triangle,new TriangleStripArray(new int[]{0,1,2},new int[]{3}),
+appearance,new Transform());
+graphics.releaseTarget();
+if(target.pixels[32*target.width+32]!=background.getColor())
+throw new AssertionError("The modulation fade rule changed ordinary alpha-zero geometry");
+}
+
+private static void assertModulateFade(Graphics3D graphics,CaptureGraphics target,
+Camera camera,Background background,VertexBuffer overlay,Appearance appearance,
+TriangleStripArray quad,int color,int expected,String message)
+{
+overlay.setDefaultColor(color);
+graphics.bindTarget(target,true,0); graphics.clear(background);
+graphics.setCamera(camera,null);
+graphics.render(overlay,quad,appearance,new Transform());
+graphics.releaseTarget();
+int actual=target.pixels[32*target.width+32];
+if(actual!=expected) throw new AssertionError(String.format(
+"Fullscreen MODULATE fade %s: expected #%08x but got #%08x",message,expected,actual));
 }
 
 private static void checkFogUsesInterpolatedEyeDepth(Graphics3D graphics,CaptureGraphics target,

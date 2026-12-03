@@ -63,12 +63,15 @@ public final class CanvasVisibilitySmoke {
             int before = frames.get();
             int paintsBefore = active.paints;
             active.repaint();
+            active.serviceRepaints();
+            require(active.paints == paintsBefore + 1,
+                    "visible Canvas repaints still execute paint");
+            require(frames.get() == before + 1,
+                    "serviceRepaints waits for the asynchronous paint");
             active.repaint(0, 0, 8, 8);
             active.serviceRepaints();
-            require(active.paints == paintsBefore + 2,
-                    "visible Canvas repaints still execute paint");
-            require(frames.get() == before + 2,
-                    "serviceRepaints does not republish completed synchronous repaints");
+            require(active.paints == paintsBefore + 2 && frames.get() == before + 2,
+                    "regional repaint completes before serviceRepaints returns");
             for (CloneCanvas hidden : clones) {
                 if (hidden == active) continue;
                 before = frames.get();
@@ -146,6 +149,7 @@ public final class CanvasVisibilitySmoke {
         int foregroundPixel = foreground.bufferPixel();
         MobilePlatform.setRenderingEnabled(false);
         foreground.repaint();
+        foreground.serviceRepaints();
         foreground.repaint(0, 0, 8, 8);
         foreground.serviceRepaints();
         require(frames.get() == before && foreground.paints == foregroundPaints + 2,
@@ -154,6 +158,7 @@ public final class CanvasVisibilitySmoke {
                 "hidden Canvas skips raster drawing");
         MobilePlatform.setRenderingEnabled(true);
         foreground.repaint();
+        foreground.serviceRepaints();
         require(frames.get() == before + 1 && foreground.paints == foregroundPaints + 3,
                 "foreground session resumes Canvas rendering");
 

@@ -27,11 +27,21 @@ public final class CanvasReentrancySmoke {
                 }
                 g.setColor(0x123456);
                 g.fillRect(0, 0, getWidth(), getHeight());
+                if (paints > 1) deferred.countDown();
             } finally { depth--; }
         }
-        public void repaint() {
-            super.repaint();
-            if (paints > 1) deferred.countDown();
+    }
+    private static class WaitWakeCanvas extends Canvas {
+        protected synchronized void paint(Graphics graphics) {
+            notifyAll();
+        }
+        long repaintThenWait() throws InterruptedException {
+            synchronized (this) {
+                long started = System.nanoTime();
+                repaint();
+                wait(200L);
+                return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+            }
         }
     }
     public static void main(String[] args) throws Exception {
@@ -47,16 +57,46 @@ public final class CanvasReentrancySmoke {
         require(canvas.deferred.await(2, TimeUnit.SECONDS), "nested repaint delivered later");
         require(canvas.maxDepth == 1, "deferred partial/full repaint stays nonrecursive");
         require(frames.get() > 0, "visible frames published");
+        require(canvas.paints > 1, "initial repaint scheduling remains asynchronous");
         require((platform.getLCD().getRGB(0, 0) & 0xffffff) == 0x123456, "pixel path unchanged");
+        WaitWakeCanvas waitWakeCanvas = new WaitWakeCanvas();
+        display.setCurrent(waitWakeCanvas);
+        long wakeDelayMs = waitWakeCanvas.repaintThenWait();
+        require(wakeDelayMs < 150L,
+                "asynchronous paint wakes a game thread waiting on its Canvas monitor; delay="
+                        + wakeDelayMs + "ms");
+        display.setCurrent(canvas);
+        CountDownLatch serialService = new CountDownLatch(1);
+        AtomicReference<Throwable> serialFailure = new AtomicReference<>();
+        display.callSerially(() -> {
+            try {
+                int beforeSerialPaint = canvas.paints;
+                canvas.repaint();
+                canvas.serviceRepaints();
+                if (canvas.paints != beforeSerialPaint + 1)
+                    throw new AssertionError("serial serviceRepaints did not finish its frame");
+            } catch (Throwable error) {
+                serialFailure.set(error);
+            } finally {
+                serialService.countDown();
+            }
+        });
+        require(serialService.await(2, TimeUnit.SECONDS),
+                "serviceRepaints from the Display serial callback must not deadlock");
+        require(serialFailure.get() == null,
+                "serial serviceRepaints completes normally: " + serialFailure.get());
         int before = canvas.paints;
         canvas.repaint();
+        canvas.serviceRepaints();
         require(canvas.paints == before + 1, "ordinary repaint remains synchronous");
-        canvas.repaint(0, 0, 4, 4);
-        require(canvas.paints == before + 2, "ordinary partial repaint remains synchronous");
+        before = canvas.paints;
+        canvas.repaint(1, 1, 2, 2);
+        canvas.serviceRepaints();
+        require(canvas.paints == before + 1, "regional repaint completes before serviceRepaints returns");
         int publishedBeforeService = frames.get();
         canvas.serviceRepaints();
         require(frames.get() == publishedBeforeService,
-                "serviceRepaints must not republish an already completed synchronous repaint");
+                "serviceRepaints must not duplicate an already completed repaint");
         display.setCurrent(new Form("Other"));
         before = frames.get();
         canvas.repaint();
@@ -76,7 +116,8 @@ public final class CanvasReentrancySmoke {
                         + pacedIntervalNanos + "ns");
         Canvas.setFrameRateLimit(0);
         System.out.println("CanvasReentrancySmoke: " + checks
-                + " checks passed; repaint pacing, no duplicate serviceRepaints publish, bounded lazy initialization, pixels and visibility");
+                + " checks passed; asynchronous repaint, repaint pacing, no duplicate "
+                + "serviceRepaints publish, bounded lazy initialization, pixels and visibility");
     }
     private static void require(boolean value, String message) {
         checks++;

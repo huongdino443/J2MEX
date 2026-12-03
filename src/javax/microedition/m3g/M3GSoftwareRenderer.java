@@ -223,7 +223,7 @@ contentsInitialized=false;
 	{
 		this.camera = camera;
 		if (transform != null) cameraWorld.set(transform);
-		else if (camera != null) camera.getCompositeTransform(cameraWorld);
+else cameraWorld.setIdentity();
 	}
 
 	void setLights(List<LightSource> sources)
@@ -601,6 +601,20 @@ defaultColor |= 0xff000000;
 }
 	}
 }
+if (isLegacyFullscreenFade(vertices,triangles,appearance,modelMatrix,colors,texture,material,
+ defaultColor,viewMatrix)) {
+int gray=(defaultColor>>>16)&255;
+CompositingMode fadeMode=appearance.getCompositingMode();
+if (fadeMode.getBlending()==CompositingMode.MODULATE) {
+// Some legacy full-screen fades use a zero-alpha grayscale MODULATE quad.
+// Preserve its RGB multiplier and make it opaque so the GLES shader does
+// not discard the quad before modulation is applied.
+defaultColor|=0xff000000;
+} else {
+// Some legacy screens encode the same fade as an ALPHA black overlay.
+defaultColor=(255-gray)<<24;
+}
+}
 
 if (indexCache.length < triangles.getIndexCount()) indexCache = new int[triangles.getIndexCount()];
 int[] indices = indexCache;
@@ -743,6 +757,45 @@ rasterizeClipped(a,b,c,polygon,drawCompositing,fog,tex,defaultColor,near,far);
 		}
 		if (GPU_PROFILE_ENABLED) gpuProfileRasterNanos+=System.nanoTime()-rasterStarted;
 	}
+
+private boolean isLegacyFullscreenFade(VertexBuffer vertices,IndexBuffer triangles,
+Appearance appearance,float[] modelMatrix,VertexArray colors,Texture2D texture,
+Material material,int defaultColor,float[] viewMatrix)
+{
+if (!isIdentityMatrix(modelMatrix)||vertices.getVertexCount()!=4||triangles.getIndexCount()!=4
+||!(triangles instanceof TriangleStripArray)||colors!=null||texture!=null||material!=null
+||(defaultColor>>>24)!=0) return false;
+CompositingMode mode=appearance==null?null:appearance.getCompositingMode();
+if (mode==null||(mode.getBlending()!=CompositingMode.ALPHA
+&&mode.getBlending()!=CompositingMode.MODULATE)
+||appearance.getFog()!=null) return false;
+int red=(defaultColor>>>16)&255,green=(defaultColor>>>8)&255,blue=defaultColor&255;
+if (red!=green||green!=blue||camera==null) return false;
+float[] projection=new float[4];
+if (camera.getProjection(projection)!=Camera.PARALLEL
+||Math.abs(projection[0]-1f)>0.0001f||Math.abs(projection[1]-1f)>0.0001f
+||!isIdentityMatrix(viewMatrix)) return false;
+int[] strips=((TriangleStripArray)triangles).stripLengths();
+if (strips.length!=1||strips[0]!=4) return false;
+boolean[] corners=new boolean[4];
+for (int i=0;i<4;i++) {
+float x=vertices.position(i,0),y=vertices.position(i,1),z=vertices.position(i,2);
+if (Math.abs(z)>0.0001f||Math.abs(Math.abs(x)-1f)>0.0001f
+||Math.abs(Math.abs(y)-1f)>0.0001f) return false;
+corners[(x>0?1:0)+(y>0?2:0)]=true;
+}
+for (boolean corner:corners) if (!corner) return false;
+return true;
+}
+
+private static boolean isIdentityMatrix(float[] matrix)
+{
+for (int i=0;i<16;i++) {
+float expected=i%5==0?1f:0f;
+if (Math.abs(matrix[i]-expected)>0.0001f) return false;
+}
+return true;
+}
 
 private boolean gpuCompatible(VertexBuffer vertices,IndexBuffer triangles,PolygonMode polygon,
 CompositingMode compositing,Fog fog,TextureData texture,int vertexCount)

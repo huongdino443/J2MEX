@@ -12,7 +12,8 @@ if [ "$M3G_GPU_DEPTH_DIAGNOSTIC" != "0" ] \
     exit 2
 fi
 rm -rf build/engine build/bridge
-mkdir -p build/{engine,bridge,sample,network-test,fileconnection-test,lcdui-test,lcdui-sample,lcdui-matrix,native-input-test,clone-owner-test,clone-jar-test,canvas-visibility-test,audio-test,framebuffer-test,font-mask-test,frame-compat-test,m3g-test,micro3d-test,game-key-test} app/src/main/{assets,jniLibs/arm64-v8a}
+mkdir -p build/{engine,bridge,sample,network-test,fileconnection-test,lcdui-test,lcdui-matrix,native-input-test,clone-owner-test,clone-jar-test,canvas-visibility-test,canvas-paint-notify-fixture,canvas-paint-notify-test,audio-test,framebuffer-test,font-mask-test,frame-compat-test,m3g-test,micro3d-test,game-key-test} app/src/main/{assets,jniLibs/arm64-v8a}
+rm -f app/src/main/assets/lcdui-sample.jar
 python3 tools/test_prepare_runtime.py
 if [ ! -f build/runtime/lib/aarch64/server/libjvm.so ]; then
     : "${RUNTIME_TAR:?Set RUNTIME_TAR to the Android ARM64 Java 8 archive}"
@@ -108,6 +109,11 @@ javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
     -d build/runtime-timing-test tools/RuntimeTimingSmoke.java
 java -cp app/src/main/assets/engine.jar:build/runtime-timing-test \
     org.recompile.mobile.RuntimeTimingSmoke
+mkdir -p build/runtime-command-id-test
+javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
+    -d build/runtime-command-id-test tools/RuntimeCommandIdSmoke.java
+java -cp app/src/main/assets/engine.jar:build/runtime-command-id-test \
+    RuntimeCommandIdSmoke
 mkdir -p build/memory-editor-test/fixture-classes build/memory-editor-test/test-classes
 javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
     -d build/memory-editor-test/fixture-classes tools/MemoryEditorFixture.java
@@ -440,6 +446,12 @@ javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
 java -Djava.awt.headless=true \
     -cp app/src/main/assets/engine.jar:build/resource-diagnostic-test \
     MIDletResourceDiagnosticSmoke build/resource-diagnostic-fixture
+mkdir -p build/double-slash-resource-test
+javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
+    -d build/double-slash-resource-test tools/MIDletDuplicateSlashResourceSmoke.java
+java -Djava.awt.headless=true \
+    -cp app/src/main/assets/engine.jar:build/double-slash-resource-test \
+    MIDletDuplicateSlashResourceSmoke
 mkdir -p build/clone-restart-test
 javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
     -d build/clone-restart-test tools/CloneRestartSmoke.java
@@ -448,6 +460,16 @@ javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
     -d build/canvas-visibility-test tools/CanvasVisibilitySmoke.java tools/CanvasReentrancySmoke.java
 java -cp app/src/main/assets/engine.jar:build/canvas-visibility-test CanvasVisibilitySmoke
 java -Djava.awt.headless=true -cp app/src/main/assets/engine.jar:build/canvas-visibility-test CanvasReentrancySmoke
+javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
+    -d build/canvas-paint-notify-fixture tools/PaintNotifyCanvasFixture.java
+jar cfm build/canvas-paint-notify-fixture/fixture.jar \
+    tools/PAINT-NOTIFY.MF \
+    -C build/canvas-paint-notify-fixture paintfixture
+javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
+    -d build/canvas-paint-notify-test tools/MIDletPaintNotifySmoke.java
+java -Djava.awt.headless=true \
+    -cp app/src/main/assets/engine.jar:build/canvas-paint-notify-test \
+    MIDletPaintNotifySmoke build/canvas-paint-notify-fixture/fixture.jar
 javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
     -d build/clone-jar-test tools/MIDletLoaderTransformSmoke.java
 if [ -n "${CLONE_TEST_JAR:-}" ]; then
@@ -492,9 +514,6 @@ if [ -n "${PNG_TRANSPARENCY_TEST_JAR:-}" ]; then
 fi
 javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar -d build/sample sample/DiagnosticMIDlet.java
 jar cfm app/src/main/assets/sample.jar sample/MANIFEST.MF -C build/sample .
-javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
-    -d build/lcdui-sample sample/LcdUiDiagnosticMIDlet.java
-jar cfm app/src/main/assets/lcdui-sample.jar sample/LCDUI.MF -C build/lcdui-sample .
 javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
     -d build/lcdui-matrix/classes sample/LcdUiMatrixMIDlet.java
 mkdir -p build/lcdui-matrix/stage/META-INF
