@@ -31,7 +31,7 @@ public class Texture2D extends Transformable
 	public static final int WRAP_REPEAT = 241;
 
 
-	private int blending = FUNC_ADD;
+private int blending = FUNC_MODULATE;
 	private int blendcolor = 0;
 	private int filter = FILTER_LINEAR;
 	private int filterlevel = FILTER_BASE_LEVEL;

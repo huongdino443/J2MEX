@@ -592,8 +592,13 @@ if(colors==null || colors.getComponentCount()<3) {
 	else if(texture!=null) {
 				// A zero alpha is often unspecified on unlit legacy assets. Recover
 				// only that case; partial default alpha can intentionally blend
-				// RGB textures such as soft shadows.
-				if ((defaultColor >>> 24) == 0) defaultColor |= 0xff000000;
+				// RGB textures such as soft shadows. An all-zero RGB fallback is
+				// neutral white only for MODULATE; ADD must preserve a black pulse.
+if ((defaultColor >>> 24) == 0) {
+if (texture.getBlending()==Texture2D.FUNC_MODULATE
+&& (defaultColor & 0x00ffffff) == 0) defaultColor |= 0x00ffffff;
+defaultColor |= 0xff000000;
+}
 	}
 }
 
@@ -1612,6 +1617,9 @@ if (!passesAlphaThreshold(sourceAlpha,threshold)) continue;
 int sample=tex.sample(u,v,textureLod);
 			int tr=(sample>>>16)&255,tg=(sample>>>8)&255,tb=sample&255,ta=(sample>>>24)&255;
 			switch(tex.blending) {
+case Texture2D.FUNC_ADD:
+rr=Math.min(255,rr+tr); gg=Math.min(255,gg+tg); bb=Math.min(255,bb+tb);
+aa=aa*ta/255; break;
 			case Texture2D.FUNC_REPLACE:
 				rr=tr; gg=tg; bb=tb; aa=aa*ta/255; break;
 			case Texture2D.FUNC_DECAL:

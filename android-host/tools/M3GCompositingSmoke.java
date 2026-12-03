@@ -250,6 +250,54 @@ public final class M3GCompositingSmoke {
         check((unlitCenter&0xffffff)==0xffffff,
                 String.format("No-material textured mesh lost its opaque texture: #%08x",unlitCenter));
 
+        // Tower Bloxx animates its tint through black during combos and uses
+        // FUNC_ADD. A black primary color must preserve the base texture.
+        Image2D coloredTexel=new Image2D(Image2D.RGB,1,1,
+                new byte[]{0x70,(byte)0xc4,0x3a});
+        Texture2D addTexture=new Texture2D(coloredTexel);
+        addTexture.setBlending(Texture2D.FUNC_ADD);
+        Appearance zeroDefaultColorAppearance=new Appearance();
+        zeroDefaultColorAppearance.setPolygonMode(unlitPolygon);
+        zeroDefaultColorAppearance.setTexture(0,addTexture);
+        Image zeroDefaultColorTarget=Image.createImage(64,64);
+        Graphics zeroDefaultColorGraphics=zeroDefaultColorTarget.getGraphics();
+        renderer.bindTarget(zeroDefaultColorGraphics); renderer.clear(background);
+        renderer.setCamera(camera,new Transform());
+        renderer.render(triangle(0x00000000),indices,zeroDefaultColorAppearance,null);
+        renderer.releaseTarget();
+        int zeroDefaultColorPixel=read(zeroDefaultColorTarget)[32*64+32];
+        check((zeroDefaultColorPixel&0xffffff)==0x70c43a,
+                String.format("FUNC_ADD with a black primary hid the base texture: #%08x",
+                        zeroDefaultColorPixel));
+
+        Image addTintTarget=Image.createImage(64,64);
+        Graphics addTintGraphics=addTintTarget.getGraphics();
+        renderer.bindTarget(addTintGraphics); renderer.clear(background);
+        renderer.setCamera(camera,new Transform());
+        renderer.render(triangle(0x00203010),indices,zeroDefaultColorAppearance,null);
+        renderer.releaseTarget();
+        int addTintPixel=read(addTintTarget)[32*64+32];
+        check((addTintPixel&0xffffff)==0x90f44a,
+                String.format("FUNC_ADD did not add combo tint to the texture: #%08x",
+                        addTintPixel));
+
+        Image2D clampTexel=new Image2D(Image2D.RGB,1,1,
+                new byte[]{(byte)0xd0,(byte)0xc0,0x40});
+        Texture2D clampAddTexture=new Texture2D(clampTexel);
+        clampAddTexture.setBlending(Texture2D.FUNC_ADD);
+        Appearance clampAddAppearance=new Appearance();
+        clampAddAppearance.setPolygonMode(unlitPolygon);
+        clampAddAppearance.setTexture(0,clampAddTexture);
+        Image addClampTarget=Image.createImage(64,64);
+        Graphics addClampGraphics=addClampTarget.getGraphics();
+        renderer.bindTarget(addClampGraphics); renderer.clear(background);
+        renderer.setCamera(camera,new Transform());
+        renderer.render(triangle(0x00306090),indices,clampAddAppearance,null);
+        renderer.releaseTarget();
+        int addClampPixel=read(addClampTarget)[32*64+32];
+        check((addClampPixel&0xffffff)==0xffffd0,
+                String.format("FUNC_ADD did not clamp saturated RGB: #%08x",addClampPixel));
+
         // Partial default alpha on an unlit RGB texture is intentional for
         // translucent shadows; FUNC_REPLACE replaces RGB but must retain it.
         Image partialDefaultAlphaTarget=Image.createImage(64,64);

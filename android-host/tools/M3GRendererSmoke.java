@@ -171,6 +171,8 @@ Camera camera,Background background)
 	if (texture.getWrappingS()!=Texture2D.WRAP_REPEAT
 		|| texture.getWrappingT()!=Texture2D.WRAP_REPEAT)
 		throw new AssertionError("Texture2D must default to J2ME Loader's REPEAT wrapping");
+	if (texture.getBlending()!=Texture2D.FUNC_MODULATE)
+		throw new AssertionError("Texture2D must default to J2ME Loader's MODULATE blending");
 	texture.setFiltering(Texture2D.FILTER_BASE_LEVEL,Texture2D.FILTER_NEAREST);
 	VertexBuffer vertices=triangle(-2,0xffffffff);
 	VertexArray coords=new VertexArray(3,2,VertexArray.BYTE);
