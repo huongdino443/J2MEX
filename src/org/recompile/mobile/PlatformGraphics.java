@@ -116,6 +116,17 @@ private void drawPlatformImage(PlatformImage source, int sourceX, int sourceY,
 int sourceWidth, int sourceHeight, int destinationX, int destinationY,
 int destinationWidth, int destinationHeight)
 {
+if (BitmapUpscaling.draw(gc, source, sourceX, sourceY, sourceWidth, sourceHeight,
+destinationX, destinationY, destinationWidth, destinationHeight,
+getPixelScale(), Sprite.TRANS_NONE)) return;
+drawPlatformImageRaw(source, sourceX, sourceY, sourceWidth, sourceHeight,
+destinationX, destinationY, destinationWidth, destinationHeight);
+}
+
+private void drawPlatformImageRaw(PlatformImage source, int sourceX, int sourceY,
+int sourceWidth, int sourceHeight, int destinationX, int destinationY,
+int destinationWidth, int destinationHeight)
+{
 int scale = source.getPixelScale();
 gc.drawImage(source.getCanvas(),
 destinationX, destinationY,
@@ -360,11 +371,21 @@ x, y, subw, subh);
 			}
 			else
 			{
+				boolean swapsAxes = transform == Sprite.TRANS_ROT90
+						|| transform == Sprite.TRANS_ROT270
+						|| transform == Sprite.TRANS_MIRROR_ROT90
+						|| transform == Sprite.TRANS_MIRROR_ROT270;
+				int destinationWidth = swapsAxes ? subh : subw;
+				int destinationHeight = swapsAxes ? subw : subh;
+				x = AnchorX(x, destinationWidth, anchor);
+				y = AnchorY(y, destinationHeight, anchor);
+				if (BitmapUpscaling.draw(gc, image.platformImage, subx, suby, subw, subh,
+						x, y, destinationWidth, destinationHeight, getPixelScale(), transform)) {
+					return;
+				}
 				PlatformImage sub = new PlatformImage(image, subx, suby, subw, subh, transform);
-				x = AnchorX(x, sub.width, anchor);
-				y = AnchorY(y, sub.height, anchor);
-drawPlatformImage(sub, 0, 0, sub.width, sub.height,
-x, y, sub.width, sub.height);
+				drawPlatformImageRaw(sub, 0, 0, sub.width, sub.height,
+						x, y, sub.width, sub.height);
 			}
 		}
 		catch (Exception e)

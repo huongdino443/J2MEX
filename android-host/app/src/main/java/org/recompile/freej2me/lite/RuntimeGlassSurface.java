@@ -22,7 +22,6 @@ final class RuntimeGlassSurface extends FrameLayout {
     private boolean blurAutoUpdateEnabled;
     private boolean blurAutoUpdateAllowed = true;
     private boolean externallyRefreshed;
-    private boolean viewportGatedBlurUpdates;
     private boolean occludesGamepad = true;
     private boolean frameSourceInvalidationEnabled = true;
 
@@ -133,14 +132,6 @@ final class RuntimeGlassSurface extends FrameLayout {
 
     boolean isExternallyRefreshed() {
         return externallyRefreshed;
-    }
-
-    void setViewportGatedBlurUpdates(boolean enabled) {
-        viewportGatedBlurUpdates = enabled;
-    }
-
-    boolean hasViewportGatedBlurUpdates() {
-        return viewportGatedBlurUpdates;
     }
 
     void setOccludesGamepad(boolean occludes) {

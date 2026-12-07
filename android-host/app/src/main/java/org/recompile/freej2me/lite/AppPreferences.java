@@ -20,6 +20,7 @@ final class AppPreferences {
     private static final String BACKGROUND_NOTIFICATION_PROMPTED =
             "background_notification_prompted";
     private static final String LANGUAGE = "language";
+    private static final String MIDI_SOUNDFONT_PATH = "midi_soundfont_path";
     static final String ACTION_RUNTIME_SETTINGS_CHANGED =
             "org.recompile.freej2me.lite.RUNTIME_SETTINGS_CHANGED";
     static final String ACTION_BACKGROUND_ACTIVITY_CHANGED =
@@ -39,6 +40,8 @@ final class AppPreferences {
             "org.recompile.freej2me.lite.VIBRATION_SETTING_CHANGED";
     static final String EXTRA_BACKGROUND_NOTIFICATION_PROMPTED =
             "app_preferences.background_notification_prompted";
+    static final String EXTRA_MIDI_SOUNDFONT_PATH =
+            "app_preferences.midi_soundfont_path";
 
     private AppPreferences() { }
 
@@ -56,6 +59,7 @@ final class AppPreferences {
         intent.putExtra(EXTRA_LAUNCHER_WALLPAPER_URI, launcherWallpaperUri(context));
         intent.putExtra(EXTRA_BACKGROUND_NOTIFICATION_PROMPTED,
                 backgroundNotificationPrompted(context));
+        intent.putExtra(EXTRA_MIDI_SOUNDFONT_PATH, midiSoundFontPath(context));
     }
 
     static void syncRuntimeSettingsToMain(Context context, boolean showFps,
@@ -210,5 +214,16 @@ final class AppPreferences {
     static void setLanguageChoice(Context context, int choice) {
         String selected = choice == 1 ? "vi" : choice == 2 ? "en" : "system";
         preferences(context).edit().putString(LANGUAGE, selected).apply();
+    }
+
+    static String midiSoundFontPath(Context context) {
+        return preferences(context).getString(MIDI_SOUNDFONT_PATH, null);
+    }
+
+    static void setMidiSoundFontPath(Context context, String path) {
+        SharedPreferences.Editor editor = preferences(context).edit();
+        if (path == null || path.isEmpty()) editor.remove(MIDI_SOUNDFONT_PATH);
+        else editor.putString(MIDI_SOUNDFONT_PATH, path);
+        editor.apply();
     }
 }

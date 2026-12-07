@@ -14,16 +14,17 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 
-/** CoreBridge's fixed-size glyph atlas, including the user-redrawn Vietnamese glyphs. */
+/** CoreBridge's fixed-size Latin and Vietnamese bitmap font. */
 final class CoreBridgeBitmapFont {
     private static final String BASE_ATLAS =
-            "bitmap-font/atlas/turbo-corebridge-atlas.png";
+            "bitmap-font/atlas/vnpixel-atlas.png";
+    private static final String BOLD_ATLAS =
+            "bitmap-font/atlas/vnpixel-atlas-bold.png";
     private static final String BASE_MAP =
-            "bitmap-font/maps/turbo-corebridge-keymap.json";
-    private static final String FONT_METRICS =
-            "bitmap-font/maps/corebridge-runtime-font.json";
+            "bitmap-font/maps/vnpixel-keymap.json";
 
     private final int[] atlasPixels;
+    private final int[] boldAtlasPixels;
     private final int atlasWidth;
     private final Map<Character, Glyph> glyphs;
     private final int glyphHeight;
@@ -31,10 +32,11 @@ final class CoreBridgeBitmapFont {
     private final int descent;
     private final int leading;
 
-    private CoreBridgeBitmapFont(int[] atlasPixels, int atlasWidth,
+    private CoreBridgeBitmapFont(int[] atlasPixels, int[] boldAtlasPixels, int atlasWidth,
             Map<Character, Glyph> glyphs, int glyphHeight,
             int ascent, int descent, int leading) {
         this.atlasPixels = atlasPixels;
+        this.boldAtlasPixels = boldAtlasPixels;
         this.atlasWidth = atlasWidth;
         this.glyphs = glyphs;
         this.glyphHeight = glyphHeight;
@@ -45,9 +47,11 @@ final class CoreBridgeBitmapFont {
 
     static CoreBridgeBitmapFont load(AssetManager assets) throws IOException {
         Bitmap source = decodeBitmap(assets, BASE_ATLAS);
+        Bitmap boldSource = null;
         try {
+            boldSource = decodeBitmap(assets, BOLD_ATLAS);
             JSONObject keymap = new JSONObject(readAsset(assets, BASE_MAP));
-            JSONObject metrics = new JSONObject(readAsset(assets, FONT_METRICS));
+            JSONObject metrics = keymap.getJSONObject("metrics");
             int columns = keymap.getInt("columns");
             int cellWidth = keymap.getInt("cellWidth");
             int cellHeight = keymap.getInt("cellHeight");
@@ -62,6 +66,9 @@ final class CoreBridgeBitmapFont {
             if (source.getWidth() != atlasWidth || source.getHeight() != rows * cellHeight) {
                 throw new IOException("CoreBridge bitmap-font atlas dimensions do not match its maps");
             }
+            if (boldSource.getWidth() != atlasWidth || boldSource.getHeight() != rows * cellHeight) {
+                throw new IOException("CoreBridge bold bitmap-font atlas dimensions do not match its maps");
+            }
 
             Map<Character, Glyph> glyphs = new HashMap<>();
             JSONArray entries = keymap.getJSONArray("entries");
@@ -72,27 +79,34 @@ final class CoreBridgeBitmapFont {
                 if (character.length() != 1) continue;
                 int glyphWidth = entry.getInt("glyphWidth");
                 int advanceWidth = entry.getInt("advanceWidth");
+                int boldGlyphWidth = advanceWidth + 1;
                 int x = cell.getInt("x");
                 int y = cell.getInt("y");
                 if (glyphWidth < 0 || glyphWidth > cellWidth || advanceWidth < 0
-                        || x < 0 || y < 0 || x + glyphWidth > atlasWidth
+                        || boldGlyphWidth > cellWidth || x < 0 || y < 0
+                        || x + boldGlyphWidth > atlasWidth
                         || y + cellHeight > atlasHeight) {
                     throw new IOException("Invalid CoreBridge glyph metrics");
                 }
                 glyphs.put(character.charAt(0),
-                        new Glyph(entry.getInt("index"), x, y, glyphWidth, advanceWidth));
+                        new Glyph(entry.getInt("index"), x, y, glyphWidth,
+                                boldGlyphWidth, advanceWidth));
             }
 
             int[] atlasPixels = new int[atlasWidth * atlasHeight];
             source.getPixels(atlasPixels, 0, atlasWidth,
                     0, 0, atlasWidth, atlasHeight);
-            return new CoreBridgeBitmapFont(atlasPixels, atlasWidth, glyphs, cellHeight,
-                    metrics.getInt("ascent"), metrics.getInt("descent"),
-                    metrics.getInt("leading"));
+            int[] boldAtlasPixels = new int[atlasWidth * atlasHeight];
+            boldSource.getPixels(boldAtlasPixels, 0, atlasWidth,
+                    0, 0, atlasWidth, atlasHeight);
+            return new CoreBridgeBitmapFont(atlasPixels, boldAtlasPixels, atlasWidth,
+                    glyphs, cellHeight, metrics.getInt("ascent"), metrics.getInt("descent"),
+                    metrics.optInt("leading", 3));
         } catch (JSONException error) {
             throw new IOException("Invalid CoreBridge bitmap-font map", error);
         } finally {
             if (!source.isRecycled()) source.recycle();
+            if (boldSource != null && !boldSource.isRecycled()) boldSource.recycle();
         }
     }
 
@@ -104,8 +118,19 @@ final class CoreBridgeBitmapFont {
         for (int index = 0; index < count; index++) {
             Glyph glyph = glyphs.get(text.charAt(index));
             if (glyph != null) width += glyph.advanceWidth + boldExtra;
+            if (index > 0) {
+                width -= pairSpacingReduction(text.charAt(index - 1), text.charAt(index));
+            }
         }
         return width;
+    }
+
+    private static int pairSpacingReduction(char left, char right) {
+        if (left == 'đ' && Character.isLetter(right)) return 1;
+        if ((left == 'î' || left == 'ï') && Character.isLetter(right)) return 1;
+        if (right == 'ĩ' && Character.isLetter(left)) return 1;
+        return Character.isLetter(right)
+                && (left == 'ĩ' || left == 'Ĩ' || left == 'í' || left == 'f') ? 1 : 0;
     }
 
     int ascent() { return ascent; }
@@ -123,18 +148,19 @@ final class CoreBridgeBitmapFont {
         int safeScale = Math.max(1, Math.min(4, scale));
         int cursorX = 0;
         boolean bold = (style & 1) != 0;
+        int[] selectedAtlas = bold ? boldAtlasPixels : atlasPixels;
         for (int index = 0; index < text.length(); index++) {
+            if (index > 0) {
+                cursorX -= pairSpacingReduction(
+                        text.charAt(index - 1), text.charAt(index)) * safeScale;
+            }
             Glyph glyph = glyphs.get(text.charAt(index));
             if (glyph == null) continue;
-            if (glyph.glyphWidth > 0) {
-                BitmapGlyphMask.blit(atlasPixels, atlasWidth, glyph.x, glyph.y,
-                        glyph.glyphWidth, glyphHeight, output, width, height,
+            int renderedWidth = bold ? glyph.boldGlyphWidth : glyph.glyphWidth;
+            if (renderedWidth > 0) {
+                BitmapGlyphMask.blit(selectedAtlas, atlasWidth, glyph.x, glyph.y,
+                        renderedWidth, glyphHeight, output, width, height,
                         cursorX, safeScale);
-                if (bold) {
-                    BitmapGlyphMask.blit(atlasPixels, atlasWidth, glyph.x, glyph.y,
-                            glyph.glyphWidth, glyphHeight, output, width, height,
-                            cursorX + safeScale, safeScale);
-                }
             }
             cursorX += (glyph.advanceWidth + (bold ? 1 : 0)) * safeScale;
         }
@@ -163,14 +189,18 @@ final class CoreBridgeBitmapFont {
         final int x;
         final int y;
         final int glyphWidth;
+        final int boldGlyphWidth;
         final int advanceWidth;
 
-        Glyph(int index, int x, int y, int glyphWidth, int advanceWidth) {
+        Glyph(int index, int x, int y, int glyphWidth, int boldGlyphWidth,
+                int advanceWidth) {
             this.index = index;
             this.x = x;
             this.y = y;
             this.glyphWidth = glyphWidth;
+            this.boldGlyphWidth = boldGlyphWidth;
             this.advanceWidth = advanceWidth;
         }
     }
+
 }

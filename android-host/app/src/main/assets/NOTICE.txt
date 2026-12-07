@@ -26,6 +26,14 @@ https://github.com/H3nb/JL-Mod-Plus/blob/3fa48d84c6b94dbd654b9f67e868bd586c312eb
 The applicable Apache-2.0 license text is included in
 licenses/J2ME-LOADER-APACHE-2.0.txt.
 
+The MMPX and xBR Lv3 bitmap reconstruction algorithms are adapted from the
+public JL-Mod Plus implementations:
+https://github.com/H3nb/JL-Mod-Plus/tree/alpha/app/src/main/java/io/github/h3nb/jlmodplus/graphics
+MMPX is copyright 2020 Morgan McGuire and Mara Gagiu; xBR Lv3 is copyright
+2011-2015 Hyllian. Both use MIT licenses; complete notices are in
+licenses/MMPX-MIT.txt and licenses/xBR-MIT.txt. The xBR Lv3 CPU scaler is not
+xBRZ.
+
 Native List/Form UI includes modified ports of J2ME Loader's Apache-2.0
 Form / CompoundListAdapter / CompoundAdapter presentation code.
 Upstream: https://github.com/nikita36078/J2ME-Loader
@@ -52,6 +60,14 @@ The pre-game canvas controls use Google's Material Icons “swap_horiz” and �
 https://github.com/google/material-design-icons/blob/master/src/action/swap_horiz/materialicons/24px.svg
 https://github.com/google/material-design-icons/blob/master/src/navigation/menu/materialicons/24px.svg
 These icons are also licensed under Apache License 2.0.
+The remaining launcher, browser, file, gamepad-editor and scroll-cue icons use
+Google Material Icons Outlined, including home, folder_open, add, search,
+more_horiz, filter_list, close, edit, expand_more, layers, grid_view, view_list,
+select_all, archive, insert_drive_file, apps, arrow_drop_down,
+arrow_downward, play_arrow and play_circle. Their vector assets are based on
+https://github.com/google/material-design-icons and are licensed under Apache
+License 2.0. The full license text is included at
+licenses/J2ME-LOADER-APACHE-2.0.txt.
 
 The integrated game file browser was developed for J2MEX using the folder
 browsing source supplied from Near Transfer 1.0.2 as a reference. The supplied
@@ -103,6 +119,13 @@ https://github.com/H3nb/JL-Mod-Plus/blob/3fa48d84c6b94dbd654b9f67e868bd586c312eb
 Toàn văn giấy phép Apache 2.0 có tại
 licenses/J2ME-LOADER-APACHE-2.0.txt.
 
+Các thuật toán tái tạo bitmap MMPX và xBR Lv3 được chuyển thể từ mã nguồn
+công khai của JL Mod Plus:
+https://github.com/H3nb/JL-Mod-Plus/tree/alpha/app/src/main/java/io/github/h3nb/jlmodplus/graphics
+MMPX thuộc bản quyền Morgan McGuire và Mara Gagiu (2020); xBR Lv3 thuộc bản
+quyền Hyllian (2011-2015). Cả hai dùng giấy phép MIT; toàn văn có tại
+licenses/MMPX-MIT.txt và licenses/xBR-MIT.txt. Bộ lọc CPU xBR Lv3 không phải xBRZ.
+
 Giao diện List/Form native có các phần trình bày được chuyển đổi và chỉnh sửa
 từ Form / CompoundListAdapter / CompoundAdapter của J2ME Loader theo Apache 2.0.
 Upstream: https://github.com/nikita36078/J2ME-Loader
@@ -125,11 +148,24 @@ Các nút Canvas dùng Material Icons “swap_horiz” và “menu” của Goog
 https://github.com/google/material-design-icons/blob/master/src/action/swap_horiz/materialicons/24px.svg
 https://github.com/google/material-design-icons/blob/master/src/navigation/menu/materialicons/24px.svg
 Các biểu tượng này cũng dùng giấy phép Apache License 2.0.
+Các icon còn lại của launcher, trình duyệt, tệp, trình sửa gamepad và gợi ý
+cuộn dùng Google Material Icons Outlined, gồm home, folder_open, add, search,
+more_horiz, filter_list, close, edit, expand_more, layers, grid_view, view_list,
+select_all, archive, insert_drive_file, apps, arrow_drop_down,
+arrow_downward và play_arrow. Vector được dựa trên
+https://github.com/google/material-design-icons và dùng giấy phép Apache
+License 2.0. Toàn văn giấy phép có tại
+licenses/J2ME-LOADER-APACHE-2.0.txt.
 
 Trình duyệt tệp game tích hợp được phát triển cho J2MEX, có tham khảo mã nguồn
 duyệt thư mục do Near Transfer 1.0.2 cung cấp. Mã nguồn tham khảo dùng GPL
 3.0 trở lên; giấy phép được giữ tại
 licenses/NEAR-TRANSFER-GPL-3.0.txt.
+
+Sonivox EAS của Android Open Source Project được tích hợp làm bộ tổng hợp MIDI
+và hỗ trợ SoundFont/DLS theo Apache License 2.0. Mã nguồn và thông báo gốc được
+giữ trong android-host/native/sonivox; bản giấy phép được đóng gói tại
+licenses/SONIVOX-APACHE-2.0.txt.
 
 KHẢ NĂNG TRUY CẬP MÃ NGUỒN
 Mã nguồn J2MEX và thông báo giấy phép:

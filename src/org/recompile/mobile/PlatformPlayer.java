@@ -43,6 +43,8 @@ public class PlatformPlayer implements Player
 	private static volatile PlatformPlayer activeRemoteVolumePlayer;
 
 private volatile long duration = Player.TIME_UNKNOWN;
+	private volatile long lastStateApiDiagnosticNanos;
+	private volatile long lastMediaApiDiagnosticNanos;
 
 	private Vector<PlayerListener> listeners;
 
@@ -136,10 +138,22 @@ player = new audioplayer();
 
 	public void close()
 	{
+		if(state == Player.CLOSED) return;
+		if(player instanceof remotePlayer)
+		{
+			remotePlayer remote = (remotePlayer)player;
+			final PlayerListener[] snapshot = listenerSnapshot();
+			state = Player.CLOSED;
+			if(snapshot.length > 0)
+				AudioBridge.dispatchPlayerCloseCallback(remote.id,
+						() -> notifyListeners(snapshot, PlayerListener.CLOSED, null));
+			remote.close();
+			return;
+		}
 		try
 		{
 			player.stop();
-player.close();
+			player.close();
 			state = Player.CLOSED;
 			notifyListeners(PlayerListener.CLOSED, null);	
 		}
@@ -153,14 +167,21 @@ if(!(player instanceof remotePlayer) && player.isRunning()==false)
 		{
 			state = Player.PREFETCHED;
 		}
+		logRemoteApiSample("getState", state, true);
 		return state;
 	}
 
 	public void start()
 	{
+		logRemoteApiSample("start", state, false);
 		//System.out.println("Play "+contentType);
 		try
 		{
+			if(player instanceof remotePlayer && state < Player.PREFETCHED)
+			{
+				prefetch();
+				if(state < Player.PREFETCHED) return;
+			}
 			player.start();
 		}
 		catch (Exception e) {  }
@@ -168,8 +189,8 @@ if(!(player instanceof remotePlayer) && player.isRunning()==false)
 
 	public void stop()
 	{
+		logRemoteApiSample("stop", state, false);
 		//System.out.println("Stop "+contentType);
-		if(player instanceof remotePlayer) state = Player.PREFETCHED;
 		try
 		{
 			player.stop();
@@ -177,23 +198,48 @@ if(!(player instanceof remotePlayer) && player.isRunning()==false)
 		catch (Exception e) { }
 	}
 
-	public void addPlayerListener(PlayerListener playerListener)
+	public synchronized void addPlayerListener(PlayerListener playerListener)
 	{
-		//System.out.println("Add Player Listener");
-		listeners.add(playerListener);
+		if(playerListener != null && !listeners.contains(playerListener))
+			listeners.add(playerListener);
 	}
 
-	public void removePlayerListener(PlayerListener playerListener)
+	public synchronized void removePlayerListener(PlayerListener playerListener)
 	{
-		//System.out.println("Remove Player Listener");
 		listeners.remove(playerListener);
 	}
 
 	private void notifyListeners(String event, Object eventData)
 	{
-		for(int i=0; i<listeners.size(); i++)
+		notifyListeners(listenerSnapshot(), event, eventData);
+	}
+
+	private synchronized PlayerListener[] listenerSnapshot()
+	{
+		return listeners.toArray(new PlayerListener[listeners.size()]);
+	}
+
+	private void notifyListeners(PlayerListener[] snapshot, String event, Object eventData)
+	{
+		if(player instanceof remotePlayer)
 		{
-			listeners.get(i).playerUpdate(this, event, eventData);
+			remotePlayer remote = (remotePlayer)player;
+			System.out.println("[audio-lifecycle] listener player=" + remote.id
+					+ " event=" + event + " state=" + state
+					+ " count=" + snapshot.length
+					+ " owner=" + AudioBridge.activeSharedFilePlayerId());
+		}
+		for(PlayerListener listener : snapshot)
+		{
+			try
+			{
+				listener.playerUpdate(this, event, eventData);
+			}
+			catch(Throwable error)
+			{
+				System.err.println("MMAPI PlayerListener failed during " + event);
+				error.printStackTrace();
+			}
 		}
 	}
 
@@ -208,15 +254,73 @@ public String getContentType() { return contentType; }
 
 public long getDuration() { return player instanceof remotePlayer ? duration : Player.TIME_UNKNOWN; }
 
-	public long getMediaTime() { return player.getMediaTime(); }
+	public long getMediaTime()
+	{
+		long mediaTime = player.getMediaTime();
+		logRemoteApiSample("getMediaTime", mediaTime, true);
+		return mediaTime;
+	}
 
-	public void prefetch() { state = Player.PREFETCHED; }
+	public void prefetch()
+	{
+		if (player instanceof remotePlayer)
+		{
+			remotePlayer remote = (remotePlayer)player;
+			try
+			{
+				remote.recreateIfNeeded();
+			}
+			catch (IOException error)
+			{
+				state = Player.REALIZED;
+				notifyListeners(PlayerListener.ERROR, error.toString());
+				return;
+			}
+			if (!listeners.isEmpty())
+			{
+				state = remote.awaitPrepared(8000L) ? Player.PREFETCHED : Player.REALIZED;
+				return;
+			}
+		}
+		state = Player.PREFETCHED;
+	}
 
 	public void realize() { state = Player.REALIZED; }
 
 public void setLoopCount(int count) { player.setLoopCount(count); }
 
-	public long setMediaTime(long now) { return player.setMediaTime(now); }
+public long setMediaTime(long now)
+{
+	logRemoteApiSample("setMediaTime", now, false);
+	long actual = player.setMediaTime(now);
+	logRemoteApiSample("setMediaTime-result", actual, false);
+	return actual;
+}
+
+	private void logRemoteApiSample(String operation, long value, boolean throttled)
+	{
+		if(!(player instanceof remotePlayer)) return;
+		remotePlayer remote = (remotePlayer)player;
+		long now = System.nanoTime();
+		if(throttled)
+		{
+			if("getState".equals(operation))
+			{
+				if(now - lastStateApiDiagnosticNanos < 1_000_000_000L) return;
+				lastStateApiDiagnosticNanos = now;
+			}
+			else
+			{
+				if(now - lastMediaApiDiagnosticNanos < 1_000_000_000L) return;
+				lastMediaApiDiagnosticNanos = now;
+			}
+		}
+		System.out.println("[audio-api] op=" + operation + " player=" + remote.id
+				+ " value=" + value + " state=" + state
+				+ " running=" + remote.running + " startRequested=" + remote.startRequested
+				+ " owner=" + AudioBridge.activeSharedFilePlayerId()
+				+ " thread=" + Thread.currentThread().getName());
+	}
 
 	private void updateVolume(int level, boolean muted)
 	{
@@ -294,10 +398,16 @@ public void close() { }
 private class remotePlayer extends audioplayer implements AudioBridge.Listener
 {
 private final int id;
+private final Object preparationLock = new Object();
 private volatile boolean running;
 private volatile boolean startRequested;
 private volatile boolean closed;
 private volatile boolean deallocated;
+private volatile boolean prepared;
+private volatile boolean preparationFailed;
+private volatile boolean completed;
+private volatile boolean stopRequested;
+private String preparationError;
 private volatile long mediaPosition;
 private volatile long positionTimestamp;
 private int loopCount = 1;
@@ -318,39 +428,135 @@ AudioBridge.volume(id, 100, false);
 
 public void start()
 {
-if(closed) return;
-if(deallocated)
+	synchronized(PlatformPlayer.this)
+	{
+		if(closed || preparationFailed) return;
+		if(state == Player.STARTED && (running || startRequested)) return;
+		try
+		{
+			recreateIfNeeded();
+		}
+		catch(IOException error)
+		{
+			startRequested = false;
+			state = Player.PREFETCHED;
+			AudioBridge.dispatchPlayerCallback(id, this, () ->
+					notifyListeners(PlayerListener.ERROR, error.toString()));
+			return;
+		}
+		AudioBridge.markPlayerStarting(id);
+		activeRemoteVolumePlayer = PlatformPlayer.this;
+		if(completed)
+		{
+			mediaPosition = 0L;
+			positionTimestamp = 0L;
+			completed = false;
+		}
+		if(toneSequence != null) AudioBridge.toneSequence(id, toneSequence);
+		startRequested = true;
+		running = true;
+		positionTimestamp = System.nanoTime();
+		state = Player.STARTED;
+		final long startedAt = getMediaTime();
+final PlayerListener[] startedListeners = listenerSnapshot();
+		AudioBridge.dispatchPlayerCallback(id, this, () -> {
+			if (AudioBridge.isCurrentSharedFilePlayer(id))
+notifyListeners(startedListeners, PlayerListener.STARTED, Long.valueOf(startedAt));
+			else
+				System.out.println("[audio-lifecycle] suppress player=" + id
+						+ " event=started owner=" + AudioBridge.activeSharedFilePlayerId());
+		});
+	}
+	AudioBridge.command(AudioBridge.START, id);
+}
+
+private void recreateIfNeeded() throws IOException
 {
-try
+if(closed || !deallocated) return;
+synchronized(preparationLock)
 {
-AudioBridge.recreatePlayer(id, this);
+prepared = false;
+preparationFailed = false;
+preparationError = null;
+}
 deallocated = false;
+AudioBridge.recreatePlayer(id, this);
 AudioBridge.volume(id, volumeLevel, muted);
 AudioBridge.loop(id, loopCount);
 if(mediaPosition > 0L) AudioBridge.seek(id, mediaPosition);
 }
-catch(IOException error)
+
+private boolean awaitPrepared(long timeoutMillis)
 {
-startRequested = false;
-notifyListeners(PlayerListener.ERROR, error.toString());
-return;
+if(prepared) return true;
+if(listeners.isEmpty()) return true;
+long deadline = System.nanoTime() + timeoutMillis * 1000000L;
+String failure = null;
+boolean reportFailure = false;
+synchronized(preparationLock)
+{
+while(!prepared && !preparationFailed && !closed && !deallocated)
+{
+long remainingNanos = deadline - System.nanoTime();
+if(remainingNanos <= 0L)
+{
+preparationFailed = true;
+preparationError = "Timed out waiting for Android audio preparation";
+reportFailure = true;
+break;
+}
+try
+{
+long millis = remainingNanos / 1000000L;
+int nanos = (int)(remainingNanos % 1000000L);
+preparationLock.wait(millis, nanos);
+}
+catch(InterruptedException error)
+{
+Thread.currentThread().interrupt();
+preparationFailed = true;
+preparationError = "Interrupted while waiting for Android audio preparation";
+reportFailure = true;
+break;
 }
 }
-activeRemoteVolumePlayer = PlatformPlayer.this;
-if(toneSequence != null) AudioBridge.toneSequence(id, toneSequence);
-startRequested = true;
-AudioBridge.command(AudioBridge.START, id);
+if(preparationFailed) failure = preparationError;
+}
+if(failure != null)
+{
+if(reportFailure)
+{
+AudioBridge.command(AudioBridge.STOP, id);
+notifyListeners(PlayerListener.ERROR, failure);
+}
+return false;
+}
+return prepared;
 }
 
 public void stop()
 {
-if(closed || deallocated) return;
-if(activeRemoteVolumePlayer == PlatformPlayer.this) activeRemoteVolumePlayer = null;
-mediaPosition = getMediaTime();
-running = false;
-startRequested = false;
-positionTimestamp = 0L;
-AudioBridge.command(AudioBridge.STOP, id);
+	synchronized(PlatformPlayer.this)
+	{
+		if(closed || deallocated || (state != Player.STARTED && !running && !startRequested)) return;
+		if(activeRemoteVolumePlayer == PlatformPlayer.this) activeRemoteVolumePlayer = null;
+		mediaPosition = getMediaTime();
+		running = false;
+		startRequested = false;
+		positionTimestamp = 0L;
+		state = Player.PREFETCHED;
+		stopRequested = true;
+		final long stoppedAt = mediaPosition;
+		final PlayerListener[] stoppedListeners = listenerSnapshot();
+		AudioBridge.dispatchPlayerCallback(id, this, () -> {
+			if (AudioBridge.isCurrentSharedFilePlayer(id))
+				notifyListeners(stoppedListeners, PlayerListener.STOPPED, Long.valueOf(stoppedAt));
+			else
+				System.out.println("[audio-lifecycle] suppress player=" + id
+						+ " event=stopped owner=" + AudioBridge.activeSharedFilePlayerId());
+		});
+	}
+	AudioBridge.command(AudioBridge.STOP, id);
 }
 
 public void deallocate()
@@ -362,6 +568,13 @@ startRequested = false;
 mediaPosition = 0L;
 positionTimestamp = 0L;
 deallocated = true;
+synchronized(preparationLock)
+{
+prepared = false;
+preparationFailed = false;
+preparationError = null;
+preparationLock.notifyAll();
+}
 AudioBridge.command(AudioBridge.RELEASE, id);
 }
 
@@ -372,8 +585,14 @@ closed = true;
 deallocated = true;
 if(activeRemoteVolumePlayer == PlatformPlayer.this) activeRemoteVolumePlayer = null;
 running = false;
+signalPreparationWaiters();
 AudioBridge.command(AudioBridge.RELEASE, id);
 AudioBridge.forget(id);
+}
+
+private void signalPreparationWaiters()
+{
+synchronized(preparationLock) { preparationLock.notifyAll(); }
 }
 
 public void updateVolume(int level, boolean isMuted)
@@ -410,50 +629,135 @@ public void onAudioEvent(int event, long value, String detail)
 if(event == AudioBridge.PREPARED)
 {
 duration = value < 0 ? Player.TIME_UNKNOWN : value;
+synchronized(preparationLock)
+{
+if(!closed && !deallocated && !preparationFailed) prepared = true;
+preparationLock.notifyAll();
+}
 }
 else if(event == AudioBridge.STARTED)
 {
-mediaPosition = Math.max(0L, value);
-positionTimestamp = System.nanoTime();
-running = true;
-startRequested = false;
-state = Player.STARTED;
-notifyListeners(PlayerListener.STARTED, Long.valueOf(mediaPosition));
+	boolean notifyStarted = false;
+	synchronized(PlatformPlayer.this)
+	{
+		if(closed || deallocated) return;
+		if(state != Player.STARTED) return;
+		notifyStarted = !startRequested;
+		startRequested = false;
+		stopRequested = false;
+		mediaPosition = Math.max(0L, value);
+		positionTimestamp = System.nanoTime();
+		running = true;
+		state = Player.STARTED;
+	}
+	signalPreparationWaiters();
+	if(notifyStarted) notifyListeners(PlayerListener.STARTED, Long.valueOf(mediaPosition));
 }
 else if(event == AudioBridge.STOPPED || event == AudioBridge.SEEK_COMPLETE)
 {
-mediaPosition = Math.max(0L, value);
-			if(event == AudioBridge.STOPPED)
+	boolean notifyStopped = false;
+	synchronized(PlatformPlayer.this)
+	{
+		if(closed || deallocated) return;
+		if(event == AudioBridge.STOPPED)
+		{
+			if(stopRequested)
 			{
+				stopRequested = false;
+				if(state != Player.STARTED)
+				{
+					mediaPosition = Math.max(0L, value);
+					positionTimestamp = 0L;
+					running = false;
+				}
+			}
+			else if(state == Player.STARTED && (running || startRequested))
+			{
+				mediaPosition = Math.max(0L, value);
 				positionTimestamp = 0L;
 				running = false;
-				if(activeRemoteVolumePlayer == PlatformPlayer.this) activeRemoteVolumePlayer = null;
+				startRequested = false;
 				state = Player.PREFETCHED;
-				notifyListeners(PlayerListener.STOPPED, Long.valueOf(mediaPosition));
+				if(activeRemoteVolumePlayer == PlatformPlayer.this) activeRemoteVolumePlayer = null;
+				notifyStopped = true;
 			}
-			else
+			else if(!running)
 			{
-				positionTimestamp = running ? System.nanoTime() : 0L;
+				mediaPosition = Math.max(0L, value);
+				positionTimestamp = 0L;
+			}
+		}
+		else
+		{
+			mediaPosition = Math.max(0L, value);
+			positionTimestamp = running ? System.nanoTime() : 0L;
+		}
+	}
+			if(event == AudioBridge.STOPPED)
+			{
+				if(notifyStopped)
+				{
+					if(AudioBridge.isCurrentSharedFilePlayer(id))
+						notifyListeners(PlayerListener.STOPPED, Long.valueOf(mediaPosition));
+					else
+						System.out.println("[audio-lifecycle] suppress player=" + id
+								+ " event=stopped owner=" + AudioBridge.activeSharedFilePlayerId());
+				}
 			}
 }
 else if(event == AudioBridge.COMPLETED)
 {
-mediaPosition = Math.max(0L, value);
-positionTimestamp = 0L;
-running = false;
-startRequested = false;
-if(activeRemoteVolumePlayer == PlatformPlayer.this) activeRemoteVolumePlayer = null;
-state = Player.PREFETCHED;
-notifyListeners(PlayerListener.END_OF_MEDIA, Long.valueOf(mediaPosition));
+	synchronized(PlatformPlayer.this)
+	{
+		if(closed || deallocated || state != Player.STARTED) return;
+		mediaPosition = Math.max(0L, value);
+		positionTimestamp = 0L;
+		running = false;
+		startRequested = false;
+		stopRequested = false;
+		completed = true;
+		if(activeRemoteVolumePlayer == PlatformPlayer.this) activeRemoteVolumePlayer = null;
+		state = Player.PREFETCHED;
+	}
+	if(AudioBridge.isCurrentSharedFilePlayer(id))
+		notifyListeners(PlayerListener.END_OF_MEDIA, Long.valueOf(mediaPosition));
+	else
+		System.out.println("[audio-lifecycle] suppress player=" + id
+				+ " event=endOfMedia owner=" + AudioBridge.activeSharedFilePlayerId());
 }
 else if(event == AudioBridge.ERROR)
 {
-running = false;
-startRequested = false;
-if(activeRemoteVolumePlayer == PlatformPlayer.this) activeRemoteVolumePlayer = null;
-positionTimestamp = 0L;
-state = Player.PREFETCHED;
-notifyListeners(PlayerListener.ERROR, detail);
+	synchronized(PlatformPlayer.this)
+	{
+		if(closed || deallocated) return;
+		running = false;
+		startRequested = false;
+		stopRequested = false;
+		if(activeRemoteVolumePlayer == PlatformPlayer.this) activeRemoteVolumePlayer = null;
+		positionTimestamp = 0L;
+		state = Player.PREFETCHED;
+	}
+	synchronized(preparationLock)
+	{
+		preparationFailed = true;
+		preparationError = detail;
+		preparationLock.notifyAll();
+	}
+	notifyListeners(PlayerListener.ERROR, detail);
+}
+}
+
+public void onAudioPreparationFailed(String detail)
+{
+if(detail == null) detail = "";
+synchronized(preparationLock)
+{
+if(!closed && !deallocated)
+{
+preparationFailed = true;
+preparationError = detail;
+}
+preparationLock.notifyAll();
 }
 }
 }
@@ -674,7 +978,20 @@ AudioBridge.midiChannelVolume(((remotePlayer)player).id, channel, volume);
 }
 }
 
-		public void setProgram(int channel, int bank, int program) {  }
+		public void setProgram(int channel, int bank, int program)
+		{
+			if(player instanceof remotePlayer)
+			{
+				int midiChannel = channel & 15;
+				int bankValue = Math.max(0, Math.min(16383, bank));
+				AudioBridge.midiEvent(((remotePlayer)player).id,
+					0xb0 | midiChannel, 0, (bankValue >> 7) & 127);
+				AudioBridge.midiEvent(((remotePlayer)player).id,
+					0xb0 | midiChannel, 32, bankValue & 127);
+				AudioBridge.midiEvent(((remotePlayer)player).id,
+					0xc0 | midiChannel, Math.max(0, Math.min(127, program)), 0);
+			}
+		}
 
 public void shortMidiEvent(int type, int data1, int data2)
 {

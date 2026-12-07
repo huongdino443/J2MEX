@@ -23,6 +23,7 @@ final class CanvasDecorationView extends View {
     private volatile int sourceHeight;
     private volatile int scalePercent = 100;
     private volatile int position;
+    private volatile boolean stretchToFill;
     private volatile boolean enabled = true;
 
     CanvasDecorationView(Context context) {
@@ -44,9 +45,10 @@ final class CanvasDecorationView extends View {
         postInvalidateOnAnimation();
     }
 
-    void setCanvasPresentation(int scale, int canvasPosition) {
+    void setCanvasPresentation(int scale, int canvasPosition, boolean stretchToFill) {
         scalePercent = Math.max(50, Math.min(100, scale));
         position = Math.max(0, Math.min(2, canvasPosition));
+        this.stretchToFill = stretchToFill;
         invalidate();
     }
 
@@ -70,14 +72,18 @@ final class CanvasDecorationView extends View {
         int viewportHeight = getHeight();
         if (width <= 0 || height <= 0 || viewportWidth <= 0 || viewportHeight <= 0) return;
 
-        float scale = Math.min(viewportWidth / (float) width,
-                viewportHeight / (float) height) * scalePercent / 100f;
-        float canvasWidth = width * scale;
-        float canvasHeight = height * scale;
-        float top = position == 2 ? viewportHeight - canvasHeight
-                : position == 1 ? (viewportHeight - canvasHeight) / 2f : 0f;
-        destination.set((viewportWidth - canvasWidth) / 2f, top,
-                (viewportWidth + canvasWidth) / 2f, top + canvasHeight);
+        if (stretchToFill) {
+            destination.set(0f, 0f, viewportWidth, viewportHeight);
+        } else {
+            float scale = Math.min(viewportWidth / (float) width,
+                    viewportHeight / (float) height) * scalePercent / 100f;
+            float canvasWidth = width * scale;
+            float canvasHeight = height * scale;
+            float top = position == 2 ? viewportHeight - canvasHeight
+                    : position == 1 ? (viewportHeight - canvasHeight) / 2f : 0f;
+            destination.set((viewportWidth - canvasWidth) / 2f, top,
+                    (viewportWidth + canvasWidth) / 2f, top + canvasHeight);
+        }
 
         float radius = enabled
                 ? Math.min(dp(10), Math.min(destination.width(),

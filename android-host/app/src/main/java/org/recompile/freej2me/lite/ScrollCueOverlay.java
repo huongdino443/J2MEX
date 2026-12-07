@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
-import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
@@ -142,23 +141,21 @@ final class ScrollCueOverlay {
     private static final class CueView extends View {
         private final Paint backgroundPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint arrowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path arrowPath = new Path();
         private final RectF capsuleBounds = new RectF();
         private final boolean drawBackground;
+        private final int arrowSize;
+        private final android.graphics.drawable.Drawable arrowIcon;
 
         CueView(Activity activity, boolean drawBackground) {
             super(activity);
             this.drawBackground = drawBackground;
+            arrowSize = Math.round(dp(activity, 20));
+            arrowIcon = activity.getDrawable(R.drawable.google_icon_arrow_downward).mutate();
+            arrowIcon.setTint(COLOR_CUE_ARROW);
             backgroundPaint.setColor(COLOR_CUE_BACKGROUND);
             borderPaint.setColor(0x66FFFFFF);
             borderPaint.setStyle(Paint.Style.STROKE);
             borderPaint.setStrokeWidth(dp(activity, 1));
-            arrowPaint.setColor(COLOR_CUE_ARROW);
-            arrowPaint.setStyle(Paint.Style.STROKE);
-            arrowPaint.setStrokeWidth(dp(activity, 2.5f));
-            arrowPaint.setStrokeCap(Paint.Cap.ROUND);
-            arrowPaint.setStrokeJoin(Paint.Join.ROUND);
             setClickable(false);
             setFocusable(false);
             setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -179,16 +176,10 @@ final class ScrollCueOverlay {
                         getHeight() * 0.5f, borderPaint);
             }
 
-            float shaftTop = centerY - getHeight() * 0.19f;
-            float shaftBottom = centerY + getHeight() * 0.13f;
-            float wing = getWidth() * 0.17f;
-            arrowPath.reset();
-            arrowPath.moveTo(centerX, shaftTop);
-            arrowPath.lineTo(centerX, shaftBottom);
-            arrowPath.moveTo(centerX - wing, centerY - getHeight() * 0.01f);
-            arrowPath.lineTo(centerX, shaftBottom);
-            arrowPath.lineTo(centerX + wing, centerY - getHeight() * 0.01f);
-            canvas.drawPath(arrowPath, arrowPaint);
+            int left = Math.round(centerX - arrowSize / 2f);
+            int top = Math.round(centerY - arrowSize / 2f);
+            arrowIcon.setBounds(left, top, left + arrowSize, top + arrowSize);
+            arrowIcon.draw(canvas);
         }
 
         private static float dp(Activity activity, float value) {

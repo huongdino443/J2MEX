@@ -6,8 +6,6 @@ import android.content.res.Configuration;
 import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.Paint;
-import android.graphics.Path;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
@@ -96,7 +94,7 @@ public final class GameFileManagerActivity extends LocalizedActivity {
     private FrameLayout searchButton;
     private LinearLayout searchPanel;
     private EditText searchField;
-    private BrowserIconView selectAllGlyph;
+    private MainActivity.IconView selectAllGlyph;
     private boolean searchVisible;
     private String restoredSearchQuery = "";
     private int renderedEntryIndex;
@@ -280,7 +278,7 @@ public final class GameFileManagerActivity extends LocalizedActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         selectAllButton = createHeaderButton("Chọn tất cả", false);
-        selectAllGlyph = new BrowserIconView(this, BrowserIconView.SELECT_ALL);
+        selectAllGlyph = new MainActivity.IconView(this, MainActivity.IconView.SELECT_ALL);
         selectAllButton.addView(selectAllGlyph, centeredIconParams());
         heading.addView(selectAllButton, new LinearLayout.LayoutParams(dp(40), dp(40)));
         selectAllButton.setOnClickListener(view -> toggleVisibleSelection());
@@ -315,7 +313,8 @@ public final class GameFileManagerActivity extends LocalizedActivity {
         });
 
         searchButton = createHeaderButton("Tìm tệp", true);
-        BrowserIconView searchGlyph = new BrowserIconView(this, BrowserIconView.SEARCH);
+        MainActivity.IconView searchGlyph =
+                new MainActivity.IconView(this, MainActivity.IconView.SEARCH);
         searchButton.addView(searchGlyph, centeredIconParams());
         LinearLayout.LayoutParams searchButtonParams =
                 new LinearLayout.LayoutParams(dp(40), dp(40));
@@ -349,8 +348,8 @@ public final class GameFileManagerActivity extends LocalizedActivity {
         }
         headerContainer.addView(searchPanelSurface, searchSurfaceParams);
 
-        BrowserIconView inputSearchGlyph =
-                new BrowserIconView(this, BrowserIconView.SEARCH);
+        MainActivity.IconView inputSearchGlyph =
+                new MainActivity.IconView(this, MainActivity.IconView.SEARCH);
         searchPanel.addView(inputSearchGlyph, new LinearLayout.LayoutParams(dp(22), dp(22)));
         searchField = new EditText(this);
         searchField.setSingleLine(true);
@@ -371,7 +370,8 @@ public final class GameFileManagerActivity extends LocalizedActivity {
         searchPanel.addView(searchField, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         FrameLayout closeSearch = createHeaderButton("Đóng tìm kiếm", false);
-        BrowserIconView closeGlyph = new BrowserIconView(this, BrowserIconView.CLOSE);
+        MainActivity.IconView closeGlyph =
+                new MainActivity.IconView(this, MainActivity.IconView.CLEAR);
         closeSearch.addView(closeGlyph, centeredIconParams());
         searchPanel.addView(closeSearch, new LinearLayout.LayoutParams(dp(40), dp(40)));
         closeSearch.setOnClickListener(view -> closeSearch());
@@ -1029,137 +1029,24 @@ public final class GameFileManagerActivity extends LocalizedActivity {
     }
 
     private static final class FileGlyph extends View {
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path path = new Path();
-        private final boolean directory;
-        private final String extension;
-        private final int iconColor;
-        private final int labelColor;
+        private final android.graphics.drawable.Drawable icon;
 
         FileGlyph(Activity activity, boolean directory, String fileName) {
             super(activity);
-            this.directory = directory;
             String lower = fileName.toLowerCase(Locale.ROOT);
-            this.extension = lower.endsWith(".zip") ? "ZIP" : "JAR";
-            this.iconColor = COLOR_ACCENT;
-            this.labelColor = lower.endsWith(".zip") ? 0xFFFFC66E : 0xFF6ED6E8;
+            boolean zip = lower.endsWith(".zip");
+            int iconResource = directory ? R.drawable.google_icon_folder_open
+                    : zip ? R.drawable.google_icon_archive
+                    : R.drawable.google_icon_insert_drive_file;
+            icon = activity.getDrawable(iconResource).mutate();
+            icon.setTint(directory ? COLOR_ACCENT
+                    : zip ? 0xFFFFC66E : 0xFF6ED6E8);
         }
 
         @Override protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
-            float s = Math.min(getWidth(), getHeight()) / 24f;
-            canvas.save();
-            canvas.translate((getWidth() - 24f * s) / 2f, (getHeight() - 24f * s) / 2f);
-            canvas.scale(s, s);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1.8f);
-            paint.setStrokeJoin(Paint.Join.ROUND);
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setColor(iconColor);
-            if (directory) {
-                path.reset();
-                path.moveTo(3.5f, 7f);
-                path.lineTo(9.5f, 7f);
-                path.lineTo(11.5f, 9.5f);
-                path.lineTo(20.5f, 9.5f);
-                path.lineTo(20.5f, 18.5f);
-                path.lineTo(3.5f, 18.5f);
-                path.close();
-                canvas.drawPath(path, paint);
-                canvas.drawLine(3.5f, 11f, 20.5f, 11f, paint);
-            } else {
-                path.reset();
-                path.moveTo(6f, 3.5f);
-                path.lineTo(14.5f, 3.5f);
-                path.lineTo(19f, 8f);
-                path.lineTo(19f, 20.5f);
-                path.lineTo(5f, 20.5f);
-                path.lineTo(5f, 3.5f);
-                path.close();
-                canvas.drawPath(path, paint);
-                canvas.drawLine(14.5f, 3.5f, 14.5f, 8f, paint);
-                canvas.drawLine(14.5f, 8f, 19f, 8f, paint);
-                paint.setStyle(Paint.Style.FILL);
-                paint.setTypeface(android.graphics.Typeface.create(
-                        "sans-serif-medium", android.graphics.Typeface.BOLD));
-                paint.setTextAlign(Paint.Align.CENTER);
-                paint.setTextSize(5.6f);
-                paint.setColor(labelColor);
-                canvas.drawText(extension, 12f, 17.2f, paint);
-            }
-            canvas.restore();
-        }
-    }
-
-    private static final class BrowserIconView extends View {
-        static final int SELECT_ALL = 1;
-        static final int FILTER = 2;
-        static final int SEARCH = 3;
-        static final int CLOSE = 4;
-
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final int type;
-        private boolean active;
-
-        BrowserIconView(Activity activity, int type) {
-            super(activity);
-            this.type = type;
-        }
-
-        void setActive(boolean active) {
-            if (this.active == active) return;
-            this.active = active;
-            invalidate();
-        }
-
-        @Override protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);
-            float scale = Math.min(getWidth(), getHeight()) / 24f;
-            canvas.save();
-            canvas.translate((getWidth() - 24f * scale) / 2f,
-                    (getHeight() - 24f * scale) / 2f);
-            canvas.scale(scale, scale);
-            paint.setColor(active ? COLOR_ACCENT : COLOR_TEXT);
-            paint.setStrokeWidth(1.9f);
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setStrokeJoin(Paint.Join.ROUND);
-            paint.setStyle(Paint.Style.STROKE);
-            Path path = new Path();
-            switch (type) {
-                case SELECT_ALL:
-                    paint.setStyle(Paint.Style.FILL);
-                    for (int row = 0; row < 5; row++) {
-                        for (int column = 0; column < 5; column++) {
-                            if (row != 0 && row != 4 && column != 0 && column != 4) continue;
-                            float centerX = 4f + column * 4f;
-                            float centerY = 4f + row * 4f;
-                            canvas.drawRoundRect(centerX - 0.9f, centerY - 0.9f,
-                                    centerX + 0.9f, centerY + 0.9f,
-                                    0.6f, 0.6f, paint);
-                        }
-                    }
-                    paint.setStyle(Paint.Style.STROKE);
-                    paint.setStrokeWidth(1.8f);
-                    canvas.drawRect(8.4f, 8.4f, 15.6f, 15.6f, paint);
-                    break;
-                case FILTER:
-                    paint.setStrokeWidth(2.1f);
-                    canvas.drawLine(3f, 5f, 21f, 5f, paint);
-                    canvas.drawLine(6f, 12f, 18f, 12f, paint);
-                    canvas.drawLine(9f, 19f, 15f, 19f, paint);
-                    break;
-                case SEARCH:
-                    canvas.drawCircle(10f, 10f, 6.3f, paint);
-                    canvas.drawLine(14.8f, 14.8f, 20.5f, 20.5f, paint);
-                    break;
-                case CLOSE:
-                    canvas.drawLine(6f, 6f, 18f, 18f, paint);
-                    canvas.drawLine(18f, 6f, 6f, 18f, paint);
-                    break;
-                default:
-                    break;
-            }
-            canvas.restore();
+            icon.setBounds(0, 0, getWidth(), getHeight());
+            icon.draw(canvas);
         }
     }
 }

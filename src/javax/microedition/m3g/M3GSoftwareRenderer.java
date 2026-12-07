@@ -32,6 +32,7 @@ private static final int GPU_PROFILE_WINDOW_FRAMES = 120;
 private static final int GPU_INDEX_CACHE_MAX_ENTRIES = 512;
 private static final int GPU_INDEX_CACHE_MAX_INDICES = 2048;
 private static final int GPU_VERTEX_WORDS = 9;
+private static final short[] GPU_SPRITE_INDICES = new short[]{0,1,2,0,2,3};
 private final long[] gpuProfileNativeStats = GPU_PROFILE_ENABLED
 ? new long[M3GNativeGpu.PROFILE_STAT_COUNT] : null;
 	private Graphics target;
@@ -483,7 +484,7 @@ if (!gpuFrameActive) gpuFrameUnavailable=true;
 return gpuFrameActive;
 }
 
-private void disableGpuForCurrentFrame()
+void disableGpuForCurrentFrame()
 {
 if (gpuFrameActive) syncGpuToCpu();
 gpuFrameUnavailable=true;
@@ -1200,7 +1201,6 @@ static float depthOffsetUnitsScaleForBits(int depthBits)
 	{
 		if (target == null) throw new IllegalStateException("No M3G target is bound");
 		if (sprite == null) throw new NullPointerException("sprite");
-if (gpuFrameActive) disableGpuForCurrentFrame();
 		Image2D image=sprite.getImage();
 		if (image==null) return;
 		Appearance appearance=sprite.getAppearance();
@@ -1268,6 +1268,17 @@ if (gpuFrameActive) disableGpuForCurrentFrame();
 		boolean depthWrite=depthBufferEnabled&&(compositing==null||compositing.isDepthWriteEnabled());
 		boolean colorWrite=compositing==null||compositing.isColorWriteEnabled();
 		float threshold=compositing==null?0:compositing.getAlphaThreshold();
+		if ((gpuFrameActive||beginGpuFrameIfNeeded())
+				&&drawGpuSprite(texture,compositing,fog,imageWidth,imageHeight,
+						visibleX,visibleY,visibleRight,visibleBottom,
+						visibleCenterX-halfWidth,visibleCenterY-halfHeight,
+						visibleCenterX+halfWidth,visibleCenterY+halfHeight))
+			return;
+		if (gpuFrameActive) {
+			logGpuFallback("native draw rejected Sprite3D");
+			if (GPU_PROFILE_ENABLED) gpuProfileFallbackMeshes++;
+			disableGpuForCurrentFrame();
+		}
 		for(int py=minY;py<=maxY;py++) {
 			float v=(visibleY+((py+0.5f-(visibleCenterY-halfHeight))/(2f*halfHeight))*visibleHeight)/imageHeight;
 			for(int px=minX;px<=maxX;px++) {
@@ -1282,6 +1293,49 @@ if (gpuFrameActive) disableGpuForCurrentFrame();
 				if(colorWrite) color[pos]=blend(src,color[pos],compositing);
 			}
 		}
+	}
+
+	private boolean drawGpuSprite(TextureData texture,CompositingMode compositing,Fog fog,
+			int imageWidth,int imageHeight,int visibleX,int visibleY,int visibleRight,
+			int visibleBottom,float left,float top,float right,float bottom)
+	{
+		if (!gpuFrameActive||texture==null||texture.pixels==null||width<=0||height<=0
+				||!(spriteCenter.clipW>0f)) return false;
+		long packStarted=GPU_PROFILE_ENABLED?System.nanoTime():0;
+		ensureGpuVertexCapacity(4);
+		packGpuSpriteVertex(0,left,top,visibleX/(float)imageWidth,
+				visibleY/(float)imageHeight);
+		packGpuSpriteVertex(1,right,top,visibleRight/(float)imageWidth,
+				visibleY/(float)imageHeight);
+		packGpuSpriteVertex(2,right,bottom,visibleRight/(float)imageWidth,
+				visibleBottom/(float)imageHeight);
+		packGpuSpriteVertex(3,left,bottom,visibleX/(float)imageWidth,
+				visibleBottom/(float)imageHeight);
+		fillGpuDrawState(null,compositing,fog,texture,false,null,null);
+		int textureId=gpuTextureId(texture);
+		if (GPU_PROFILE_ENABLED) {
+			gpuProfilePackNanos+=System.nanoTime()-packStarted;
+			gpuProfileTriangles+=2;
+			gpuProfileVertices+=4;
+		}
+		long submitStarted=GPU_PROFILE_ENABLED?System.nanoTime():0;
+		boolean drawn=M3GNativeGpu.draw(gpuVertexData,4*GPU_VERTEX_WORDS,
+				GPU_SPRITE_INDICES,GPU_SPRITE_INDICES.length,textureId,
+				texture.pixels,gpuState,gpuParameters,GPU_PROFILE_ENABLED);
+		if (GPU_PROFILE_ENABLED) {
+			gpuProfileSubmitNanos+=System.nanoTime()-submitStarted;
+			if (drawn) gpuProfileGpuMeshes++;
+		}
+		return drawn;
+	}
+
+	private void packGpuSpriteVertex(int index,float screenX,float screenY,float u,float v)
+	{
+		float clipW=spriteCenter.clipW;
+		float clipX=((screenX-viewportX)*2f/width-1f)*clipW;
+		float clipY=(1f-(screenY-viewportY)*2f/height)*clipW;
+		packGpuVertexWords(gpuVertexData,index,clipX,clipY,spriteCenter.clipZ,clipW,
+				u,v,1f,1f,1f,nodeAlphaFactor,spriteCenter.distance);
 	}
 
 	private boolean projectSpritePoint(Vertex out,float x,float y,float z,float u,float v,float[] projection)

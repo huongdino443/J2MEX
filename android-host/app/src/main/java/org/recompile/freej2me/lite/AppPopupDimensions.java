@@ -21,6 +21,8 @@ final class AppPopupDimensions {
     static final int PANEL_HORIZONTAL_PADDING_DP = SPACE_5_DP;
     static final int PANEL_TOP_PADDING_DP = SPACE_5_DP;
     static final int PANEL_BOTTOM_PADDING_DP = SPACE_4_DP;
+    static final int INFO_PANEL_TOP_PADDING_DP = 18;
+    static final int INFO_PANEL_BOTTOM_PADDING_DP = SPACE_4_DP;
     static final int UPDATE_PANEL_TOP_PADDING_DP = 18;
     static final int UPDATE_PANEL_BOTTOM_PADDING_DP = 8;
     static final int PANEL_CORNER_RADIUS_DP = SPACE_6_DP;

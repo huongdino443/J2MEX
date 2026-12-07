@@ -6,12 +6,11 @@ import android.Manifest;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
-import android.graphics.Path;
 import android.graphics.Rect;
-import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
@@ -24,6 +23,7 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
+import android.provider.OpenableColumns;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.Layout;
@@ -92,6 +92,7 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
     private static final int PICK_STORAGE_FOLDER = 77;
     private static final int REQUEST_POST_NOTIFICATIONS = 78;
     private static final int PICK_LAUNCHER_WALLPAPER = 79;
+    private static final int PICK_MIDI_SOUNDFONT = 80;
     private static final String STATE_PENDING_EXTERNAL_GAME_URI =
             "main.pendingExternalGameUri";
     private static final String EXTRA_EXTERNAL_GAME_OPEN_HANDLED =
@@ -106,7 +107,10 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
     private static final int TAB_MORE = 4;
     private static final int GAME_GRID_BOTTOM_PADDING_DP = 80;
     private static final int CENTERED_LANDSCAPE_BOTTOM_PADDING_DP = 56;
-    private static final int OTHER_CONTENT_BOTTOM_PADDING_DP = 100;
+    private static final int OTHER_CONTENT_BOTTOM_PADDING_DP = GAME_GRID_BOTTOM_PADDING_DP;
+    private static final int NAVIGATION_BAR_BASE_BOTTOM_MARGIN_DP = 8;
+    private static final int NAVIGATION_BAR_HEIGHT_DP = 64;
+    private static final int PORTRAIT_NAVIGATION_BAR_HEIGHT_DP = 56;
     private static final int NAVIGATION_HIDE_EXTRA_DP = 24;
     private static final int LAUNCHER_BACKDROP_DIM_COLOR = 0x1A000000;
     private static final int MIN_FROSTED_GLASS_API = Build.VERSION_CODES.LOLLIPOP;
@@ -124,8 +128,8 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
     private static final int COLOR_DESCRIPTION = 0x80FFFFFF;
     private static final int COLOR_DISABLED_DESCRIPTION = 0x66FFFFFF;
     private static final int COLOR_ACCENT = Color.rgb(185, 195, 255);
-    private static final int COLOR_GLASS_NAV_ACTIVE = Color.rgb(151, 166, 255);
-    private static final int NAVIGATION_BAR_LAVENDER = 0xE51B2635;
+    private static final int NAVIGATION_BAR_COLOR = COLOR_SURFACE;
+    private static final int NAVIGATION_BAR_STROKE = 0x463D4A5E;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final ExecutorService wallpaperWorker = Executors.newSingleThreadExecutor();
@@ -167,11 +171,10 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
     private View multitaskHomeButton;
     private TextView multitaskHomeBadge;
     private View navigationGlow;
+    private View navigationFooter;
     private FrameLayout navigationBar;
     private BlurView navigationGlassView;
     private BlurViewFacade navigationGlassController;
-    private BlurView navigationContentGlassView;
-    private BlurViewFacade navigationContentGlassController;
     private NavigationGlassEdgeView navigationGlassEdge;
     private LinearLayout navigationItemsRow;
     private View navigationIndicator;
@@ -184,6 +187,7 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
     private final View[] navigationItems = new View[5];
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private boolean busy;
+    private String pendingMidiSoundBankMigrationPath;
     private volatile boolean runtimeReady;
     private boolean libraryScanComplete;
     private boolean skipNextResumeLibraryRefresh;
@@ -490,16 +494,10 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
         contentScroll.addView(contentColumn, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        navigationGlow = new GlowView(this, 36, 8, 7);
-        FrameLayout.LayoutParams glowParams = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(this, 80), Gravity.BOTTOM);
-        glowParams.setMargins(dp(this, 4), 0, dp(this, 4), 0);
-        contentStage.addView(navigationGlow, glowParams);
+        navigationGlow = new GlowView(this, 36, 12, 16, 8, 12);
+        navigationGlow.setVisibility(View.GONE);
 
         navigationBar = createNavigationBar();
-        FrameLayout.LayoutParams navigationParams = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(this, 64), Gravity.BOTTOM);
-        navigationParams.setMargins(dp(this, 12), 0, dp(this, 12), dp(this, 8));
 
         glassBackdropTarget = new BlurTarget(this);
         glassBackdropTarget.setBackgroundColor(Color.TRANSPARENT);
@@ -529,28 +527,6 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
                     error);
             navigationGlassController = null;
         }
-        navigationContentGlassView = new BlurView(this);
-        navigationContentGlassView.setBackground(new ColorDrawable(Color.TRANSPARENT));
-        navigationContentGlassView.setClickable(false);
-        navigationContentGlassView.setFocusable(false);
-        navigationContentGlassView.setImportantForAccessibility(
-                View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        navigationContentGlassView.setAlpha(0.38f);
-        try {
-            navigationContentGlassController =
-                    navigationContentGlassView.setupWith(contentBlurTarget)
-                            .setFrameClearDrawable(new ColorDrawable(Color.TRANSPARENT))
-                            .setBlurRadius(GlassEffectLevels.blurRadius(
-                                    GlassEffectLevels.LEVEL_2))
-                            .setOverlayColor(Color.TRANSPARENT);
-        } catch (RuntimeException error) {
-            android.util.Log.e("MainActivity",
-                    "Could not initialize navigation content BlurView.", error);
-            navigationContentGlassController = null;
-        }
-        navigationGlassView.addView(navigationContentGlassView,
-                new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT));
         navigationGlassEdge = new NavigationGlassEdgeView(this);
         navigationGlassEdge.setClickable(false);
         navigationGlassEdge.setFocusable(false);
@@ -559,13 +535,7 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
         navigationGlassView.addView(navigationGlassEdge, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         navigationGlassView.setVisibility(View.GONE);
-        FrameLayout.LayoutParams glassParams = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(this, 64), Gravity.BOTTOM);
-        glassParams.setMargins(navigationParams.leftMargin, navigationParams.topMargin,
-                navigationParams.rightMargin, navigationParams.bottomMargin);
-        contentStage.addView(navigationGlassView, glassParams);
 
-        contentStage.addView(navigationBar, navigationParams);
         navigationBar.addOnLayoutChangeListener((view, left, top, right, bottom,
                 oldLeft, oldTop, oldRight, oldBottom) -> syncNavigationGlassOverlay());
         contentScroll.getViewTreeObserver().addOnScrollChangedListener(() -> {
@@ -577,6 +547,23 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
         popupBlurTarget.setBackgroundColor(COLOR_BACKGROUND);
         popupBlurTarget.addView(glassBackdropTarget, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        popupBlurTarget.addView(root, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        navigationFooter = new View(this);
+        navigationFooter.setBackgroundColor(NAVIGATION_BAR_COLOR);
+        navigationFooter.setClickable(false);
+        navigationFooter.setFocusable(false);
+        navigationFooter.setImportantForAccessibility(
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        navigationFooter.setVisibility(View.GONE);
+        popupBlurTarget.addView(navigationFooter, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, Gravity.TOP | Gravity.LEFT));
+        popupBlurTarget.addView(navigationGlassView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, Gravity.TOP | Gravity.LEFT));
+        popupBlurTarget.addView(navigationGlow, new FrameLayout.LayoutParams(
+                0, 0, Gravity.TOP | Gravity.LEFT));
+        popupBlurTarget.addView(navigationBar, new FrameLayout.LayoutParams(
+                0, 0, Gravity.TOP | Gravity.LEFT));
         launcherWallpaperView = new LauncherWallpaperView(this);
         glassBackdropTarget.addView(launcherWallpaperView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -589,11 +576,10 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
                 View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         glassBackdropTarget.addView(glassBackdropDimmer, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        popupBlurTarget.addView(root, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(popupBlurTarget);
         updateLauncherWallpaperLayer(false);
         root.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
+            updateNavigationSurfaceGeometry();
             syncNavigationGlassOverlay();
             syncHeaderOverlayClip();
         });
@@ -672,8 +658,9 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
     }
 
     private FrameLayout createNavigationBar() {
+        boolean horizontalItems = isLandscape();
         FrameLayout bar = new FrameLayout(this);
-        bar.setBackground(rounded(NAVIGATION_BAR_LAVENDER, 36, 0));
+        bar.setBackground(rounded(NAVIGATION_BAR_COLOR, 36, NAVIGATION_BAR_STROKE));
         bar.setElevation(0);
         bar.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
         bar.setClipToOutline(true);
@@ -688,9 +675,16 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(dp(this, 7), dp(this, 7), dp(this, 7), dp(this, 7));
+        row.setPadding(dp(this, horizontalItems ? 10 : 7),
+                dp(this, horizontalItems ? 10 : 4),
+                dp(this, horizontalItems ? 10 : 7),
+                dp(this, horizontalItems ? 10 : 0));
+        row.setTranslationY(horizontalItems ? 0f : dp(this, 1));
         row.addOnLayoutChangeListener((view, left, top, right, bottom,
-                oldLeft, oldTop, oldRight, oldBottom) -> positionNavigationIndicator(false));
+                oldLeft, oldTop, oldRight, oldBottom) -> {
+            updateNavigationSelectionAppearance();
+            positionNavigationIndicator(false);
+        });
         navigationItemsRow = row;
         bar.addView(row, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -705,30 +699,80 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
         for (int i = 0; i < labels.length; i++) {
             final int tab = i;
             LinearLayout item = new LinearLayout(this);
-            item.setOrientation(LinearLayout.VERTICAL);
+            item.setOrientation(horizontalItems
+                    ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
             item.setGravity(Gravity.CENTER);
-            item.setPadding(dp(this, 2), dp(this, 3), dp(this, 2), dp(this, 2));
+            item.setPadding(dp(this, horizontalItems ? 0 : 2),
+                    dp(this, horizontalItems ? 2 : 1),
+                    dp(this, horizontalItems ? 0 : 2),
+                    dp(this, horizontalItems ? 2 : 1));
             item.setClickable(true);
             item.setFocusable(true);
             item.setContentDescription(labels[i]);
+
+            FrameLayout iconFocus = new FrameLayout(this);
+            iconFocus.setBackgroundColor(Color.TRANSPARENT);
+            iconFocus.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             IconView icon = new IconView(this, icons[i]);
-            item.addView(icon, new LinearLayout.LayoutParams(dp(this, 21), dp(this, 21)));
+            int iconSize = horizontalItems ? 23 : 21;
+            iconFocus.addView(icon, new FrameLayout.LayoutParams(
+                    dp(this, iconSize), dp(this, iconSize), Gravity.CENTER));
+
             TextView label = new TextView(this);
             label.setText(labels[i]);
             label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
-            label.setGravity(Gravity.CENTER);
+            if (!horizontalItems)
+                label.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             label.setSingleLine(true);
             label.setTextColor(COLOR_MUTED);
-            LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            labelParams.topMargin = dp(this, 3);
-            item.addView(label, labelParams);
-            item.setTag(new NavigationState(icon, label));
+            LinearLayout.LayoutParams labelParams;
+            if (horizontalItems) {
+                LinearLayout focusGroup = new LinearLayout(this);
+                focusGroup.setOrientation(LinearLayout.HORIZONTAL);
+                focusGroup.setGravity(Gravity.CENTER);
+                focusGroup.setPadding(0, 0, 0, 0);
+                focusGroup.addView(iconFocus, new LinearLayout.LayoutParams(
+                        dp(this, 30), dp(this, 30)));
+
+                label.setGravity(Gravity.CENTER_VERTICAL | Gravity.CENTER_HORIZONTAL);
+                label.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                labelParams = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT);
+                labelParams.leftMargin = dp(this, 4);
+                focusGroup.addView(label, labelParams);
+                item.addView(focusGroup, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT));
+            } else {
+                item.addView(iconFocus, new LinearLayout.LayoutParams(
+                        dp(this, 56), dp(this, 34)));
+                label.setGravity(Gravity.CENTER);
+                labelParams = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+                labelParams.topMargin = dp(this, 1);
+                item.addView(label, labelParams);
+            }
+            item.setTag(new NavigationState(icon, label, iconFocus));
             LinearLayout.LayoutParams itemParams = new LinearLayout.LayoutParams(0,
                     ViewGroup.LayoutParams.MATCH_PARENT, 1f);
             itemParams.setMargins(dp(this, 2), 0, dp(this, 2), 0);
             row.addView(item, itemParams);
             navigationItems[i] = item;
+            item.addOnLayoutChangeListener((view, left, top, right, bottom,
+                    oldLeft, oldTop, oldRight, oldBottom) ->
+                    {
+                        if (horizontalItems) {
+                            int contentWidth = item.getWidth()
+                                    - item.getPaddingLeft() - item.getPaddingRight();
+                            int maxLabelWidth = Math.max(dp(this, 24), contentWidth
+                                    - dp(this, 30 + 4));
+                            if (label.getMaxWidth() != maxLabelWidth)
+                                label.setMaxWidth(maxLabelWidth);
+                        }
+                        positionNavigationIndicator(false);
+                    });
             item.setOnClickListener(v -> selectNavigation(tab));
         }
         return bar;
@@ -800,6 +844,16 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
     private void setNavigationGlassOverlayEnabled(boolean enabled) {
         if (navigationBar == null || navigationGlassView == null) return;
         boolean active = enabled && navigationGlassController != null;
+        boolean footerLayout = !isLandscape();
+        if (navigationGlow != null) {
+            navigationGlow.setVisibility(active || footerLayout
+                    ? View.GONE : View.VISIBLE);
+            navigationGlow.setTranslationY(navigationBar.getTranslationY());
+            navigationGlow.setAlpha(navigationBar.getAlpha());
+        }
+        if (navigationFooter != null)
+            navigationFooter.setVisibility(footerLayout && !active
+                    ? View.VISIBLE : View.GONE);
         navigationGlassView.setVisibility(active ? View.VISIBLE : View.GONE);
         if (navigationGlassController != null) {
             navigationGlassController.setBlurEnabled(active)
@@ -809,21 +863,84 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
                             ? GlassEffectLevels.overlayColor(GlassEffectLevels.LEVEL_2)
                             : Color.TRANSPARENT);
         }
-        if (navigationContentGlassController != null) {
-            navigationContentGlassController.setBlurEnabled(active)
-                    .setBlurAutoUpdate(active && activityResumed)
-                    .setOverlayColor(Color.TRANSPARENT);
-        }
         if (navigationGlassEdge != null)
-            navigationGlassEdge.setVisibility(active ? View.VISIBLE : View.GONE);
+            navigationGlassEdge.setVisibility(active && !footerLayout
+                    ? View.VISIBLE : View.GONE);
+        navigationGlassView.setBackground(rounded(
+                Color.TRANSPARENT, footerLayout ? 0 : 36, 0));
+        navigationGlassView.setClipToOutline(!footerLayout);
         navigationBar.setBackground(rounded(
-                active ? Color.TRANSPARENT : NAVIGATION_BAR_LAVENDER, 36, 0));
+                active || footerLayout ? Color.TRANSPARENT : NAVIGATION_BAR_COLOR,
+                footerLayout ? 0 : 36,
+                active || footerLayout ? 0 : NAVIGATION_BAR_STROKE));
+        navigationBar.setClipToOutline(!footerLayout);
         navigationBar.setClickable(true);
-        if (navigationIndicator != null)
-            navigationIndicator.setVisibility(active ? View.GONE : View.VISIBLE);
+        if (navigationIndicator != null) {
+            navigationIndicator.setBackground(rounded(active
+                    ? COLOR_ACCENT
+                    : COLOR_NAVIGATION_SELECTED, 32, 0));
+            navigationIndicator.setVisibility(View.VISIBLE);
+        }
         positionNavigationIndicator(false);
         updateNavigationSelectionAppearance();
+        updateNavigationSurfaceGeometry();
         syncNavigationGlassOverlay();
+    }
+
+    private void updateNavigationSurfaceGeometry() {
+        if (navigationBar == null || popupBlurTarget == null || contentStage == null
+                || contentStage.getWidth() <= 0 || contentStage.getHeight() <= 0
+                || popupBlurTarget.getWidth() <= 0 || popupBlurTarget.getHeight() <= 0) return;
+        boolean footerLayout = !isLandscape();
+        int[] stageLocation = new int[2];
+        int[] parentLocation = new int[2];
+        contentStage.getLocationInWindow(stageLocation);
+        popupBlurTarget.getLocationInWindow(parentLocation);
+        int stageLeft = stageLocation[0] - parentLocation[0];
+        int stageTop = stageLocation[1] - parentLocation[1];
+        int sideMargin = footerLayout ? 0 : dp(this, 12);
+        int barHeight = dp(this, footerLayout
+                ? PORTRAIT_NAVIGATION_BAR_HEIGHT_DP : NAVIGATION_BAR_HEIGHT_DP);
+        int bottomMargin = dp(this, NAVIGATION_BAR_BASE_BOTTOM_MARGIN_DP);
+        int barLeft = footerLayout ? 0 : stageLeft + sideMargin;
+        int barTop = stageTop + contentStage.getHeight() - bottomMargin - barHeight;
+        int barWidth = footerLayout ? popupBlurTarget.getWidth()
+                : Math.max(0, contentStage.getWidth() - sideMargin * 2);
+        layoutNavigationSurface(navigationBar, barLeft, barTop, barWidth, barHeight);
+
+        int footerHeight = Math.max(0, popupBlurTarget.getHeight() - barTop);
+        int surfaceHeight = footerLayout ? footerHeight : barHeight;
+        int surfaceWidth = footerLayout ? popupBlurTarget.getWidth() : barWidth;
+        int surfaceLeft = footerLayout ? 0 : barLeft;
+        layoutNavigationSurface(navigationFooter, surfaceLeft, barTop,
+                surfaceWidth, surfaceHeight);
+        layoutNavigationSurface(navigationGlassView, surfaceLeft, barTop,
+                surfaceWidth, surfaceHeight);
+
+        int glowInset = dp(this, 12);
+        int glowTopInset = dp(this, 16);
+        int glowHeight = dp(this, 88);
+        layoutNavigationSurface(navigationGlow,
+                footerLayout ? 0 : barLeft - glowInset,
+                barTop - glowTopInset,
+                footerLayout ? 0 : barWidth + glowInset * 2,
+                footerLayout ? 0 : glowHeight);
+    }
+
+    private void layoutNavigationSurface(View surface, int left, int top,
+            int width, int height) {
+        if (surface == null
+                || !(surface.getLayoutParams() instanceof FrameLayout.LayoutParams)) return;
+        FrameLayout.LayoutParams params =
+                (FrameLayout.LayoutParams) surface.getLayoutParams();
+        if (params.width == width && params.height == height
+                && params.leftMargin == left && params.topMargin == top
+                && params.rightMargin == 0 && params.bottomMargin == 0) return;
+        params.width = width;
+        params.height = height;
+        params.gravity = Gravity.TOP | Gravity.LEFT;
+        params.setMargins(left, top, 0, 0);
+        surface.setLayoutParams(params);
     }
 
     private void syncNavigationGlassOverlay() {
@@ -895,26 +1012,31 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
 
     private void updateNavigationSelectionAppearance() {
         boolean glass = isFrostedGlassActive();
-        int selectedColor = glass ? COLOR_GLASS_NAV_ACTIVE : COLOR_ACCENT;
+        boolean landscape = isLandscape();
+        int selectedIconColor = !glass ? COLOR_ACCENT
+                : landscape ? COLOR_BACKGROUND : Color.WHITE;
+        int selectedLabelColor = !glass ? COLOR_ACCENT
+                : landscape ? COLOR_BACKGROUND : Color.WHITE;
         for (int i = 0; i < navigationItems.length; i++) {
             View item = navigationItems[i];
             if (item == null) continue;
             boolean active = i == activeNavigationTab;
             NavigationState state = (NavigationState) item.getTag();
             state.icon.setActive(active);
-            state.icon.setActiveColor(selectedColor);
-            state.icon.setActiveShadowEnabled(glass && active);
-            state.label.setTextColor(active ? selectedColor : COLOR_TEXT);
-            boolean activeGlassLabel = glass && active;
-            state.label.setShadowLayer(activeGlassLabel ? dp(this, 3) : 0f,
-                    0f, 0f, activeGlassLabel ? 0x1AFFFFFF : Color.TRANSPARENT);
+            state.icon.setActiveColor(selectedIconColor);
+            state.label.setTextColor(active ? selectedLabelColor : COLOR_TEXT);
+            state.label.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT);
         }
     }
 
     private void positionNavigationIndicator(boolean animate) {
         if (navigationIndicator == null || navigationItemsRow == null
                 || activeNavigationTab < 0 || activeNavigationTab >= navigationItems.length) return;
-        View target = navigationItems[activeNavigationTab];
+        View item = navigationItems[activeNavigationTab];
+        if (item == null) return;
+        NavigationState state = (NavigationState) item.getTag();
+        boolean horizontalItems = isLandscape();
+        View target = horizontalItems ? item : state.iconFocus;
         if (target == null) return;
         if (target.getWidth() <= 0 || target.getHeight() <= 0) {
             navigationItemsRow.post(() -> positionNavigationIndicator(false));
@@ -925,29 +1047,48 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
                 (FrameLayout.LayoutParams) navigationIndicator.getLayoutParams();
         int leftExpansion = 0;
         int rightExpansion = 0;
-        ViewGroup.LayoutParams targetParams = target.getLayoutParams();
-        if (targetParams instanceof LinearLayout.LayoutParams) {
-            LinearLayout.LayoutParams itemParams = (LinearLayout.LayoutParams) targetParams;
-            leftExpansion = Math.max(0, itemParams.leftMargin);
-            rightExpansion = Math.max(0, itemParams.rightMargin);
+        if (horizontalItems) {
+            ViewGroup.LayoutParams targetParams = item.getLayoutParams();
+            if (targetParams instanceof LinearLayout.LayoutParams) {
+                LinearLayout.LayoutParams itemParams = (LinearLayout.LayoutParams) targetParams;
+                leftExpansion = Math.max(0, itemParams.leftMargin);
+                rightExpansion = Math.max(0, itemParams.rightMargin);
+            }
         }
+        int targetLeft = 0;
+        int targetTop = 0;
+        View current = target;
+        while (current != navigationItemsRow) {
+            targetLeft += current.getLeft();
+            targetTop += current.getTop();
+            if (!(current.getParent() instanceof View)) return;
+            current = (View) current.getParent();
+        }
+        targetTop += Math.round(navigationItemsRow.getTranslationY());
         params.width = target.getWidth() + leftExpansion + rightExpansion;
         params.height = target.getHeight();
         params.gravity = Gravity.TOP | Gravity.LEFT;
         params.leftMargin = 0;
-        params.topMargin = navigationItemsRow.getTop() + target.getTop();
-        navigationIndicator.setLayoutParams(params);
-        float destinationX = navigationItemsRow.getLeft() + target.getLeft() - leftExpansion;
-        navigationIndicator.animate().cancel();
+        params.topMargin = navigationItemsRow.getTop() + targetTop;
+        float destinationX = navigationItemsRow.getLeft() + targetLeft - leftExpansion;
+        applyNavigationIndicatorGeometry(navigationIndicator, params, destinationX, animate);
+        navigationIndicatorLaidOut = true;
+    }
+
+    private void applyNavigationIndicatorGeometry(View indicator,
+            FrameLayout.LayoutParams sourceParams, float destinationX, boolean animate) {
+        if (indicator == null) return;
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(sourceParams);
+        indicator.setLayoutParams(params);
+        indicator.animate().cancel();
         if (animate && navigationIndicatorLaidOut) {
-            navigationIndicator.animate().translationX(destinationX)
+            indicator.animate().translationX(destinationX)
                     .setDuration(230)
                     .setInterpolator(new DecelerateInterpolator())
                     .start();
         } else {
-            navigationIndicator.setTranslationX(destinationX);
+            indicator.setTranslationX(destinationX);
         }
-        navigationIndicatorLaidOut = true;
     }
 
     private void renderHeader() {
@@ -1248,8 +1389,7 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
                     right.jar.lastModified(), left.jar.lastModified());
         }
         Collections.sort(visible, comparator);
-        Set<String> runningSessionPaths = currentScreen == TAB_HOME
-                ? getRunningSessionJarPaths() : Collections.emptySet();
+        Set<String> runningSessionPaths = getRunningSessionJarPaths();
 
         if (visible.isEmpty()) {
             setContentColumnLayout(true);
@@ -1270,8 +1410,8 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
                 int iconSize = Math.min(dp(this, 124), Math.round(cellWidth * 0.92f));
                 for (int i = 0; i < visible.size(); i++) {
                     GameLibrary.Game game = visible.get(i);
-                    boolean runningInBackground = currentScreen == TAB_HOME
-                            && isGamePathRunning(game.jar, runningSessionPaths);
+                    boolean runningInBackground =
+                            isGamePathRunning(game.jar, runningSessionPaths);
                     gameGrid.addView(createGameCell(game, iconSize, i / columns, i % columns,
                                     runningInBackground),
                             gridCellParams(i / columns, i % columns));
@@ -1366,8 +1506,10 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
             contentColumn.addView(empty, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         } else {
+            Set<String> runningSessionPaths = getRunningSessionJarPaths();
             for (GameCollectionStore.Collection collection : collections) {
-                contentColumn.addView(createCollectionCard(collection));
+                contentColumn.addView(
+                        createCollectionCard(collection, runningSessionPaths));
             }
         }
 
@@ -1438,6 +1580,21 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
                 vietnamese ? "Chọn ngôn ngữ hoặc dựa theo thiết bị."
                         : "Choose a language or follow the device.",
                 languageChoiceLabel(), view -> showLanguagePopup());
+        boolean soundBankLocked = isMidiSoundBankLocked();
+        String soundFontPath = migrateLegacyMidiSoundBank();
+        String midiSoundBankLabel = midiSoundBankSummaryLabel(soundFontPath, vietnamese);
+        LinearLayout midiSoundBankRow = addMoreRow(preferencesCard,
+                vietnamese ? "Trình phát MIDI" : "MIDI player",
+                vietnamese
+                        ? "Chọn bộ phát MIDI cho các trò chơi."
+                        : "Choose the MIDI player for games.",
+                midiSoundBankLabel,
+                view -> showMidiSoundFontPopup(), !soundBankLocked);
+        TextView midiSoundBankValue =
+                (TextView) midiSoundBankRow.getChildAt(midiSoundBankRow.getChildCount() - 1);
+        midiSoundBankValue.setSingleLine(true);
+        midiSoundBankValue.setText(shortMidiSoundBankLabel(midiSoundBankLabel));
+        midiSoundBankValue.setContentDescription(midiSoundBankLabel);
         contentColumn.addView(preferencesSurface);
 
         MoreGlassCard appearanceSurface = moreCard();
@@ -1846,6 +2003,356 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
         showModalPopup(panel, false);
     }
 
+    private void showMidiSoundFontPopup() {
+        if (isMidiSoundBankLocked()) {
+            Toast.makeText(this, AppLocalization.text(this,
+                    "Không thể đổi ngân hàng âm thanh khi game đang chạy."),
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        boolean vietnamese = "Tiếng Việt".equals(AppPreferences.automaticLanguage(this));
+        LinearLayout panel = collectionModalPanel(
+                vietnamese ? "Trình phát MIDI" : "MIDI player");
+        panel.setPadding(dp(this, AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP),
+                dp(this, AppPopupDimensions.INFO_PANEL_TOP_PADDING_DP),
+                dp(this, AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP),
+                dp(this, AppPopupDimensions.INFO_PANEL_BOTTOM_PADDING_DP));
+
+        String selectedPath = migrateLegacyMidiSoundBank();
+        File directory = SoundFontFileStore.directory(Environment.getExternalStorageDirectory());
+        ScrollView listScroll = new ScrollView(this);
+        listScroll.setFillViewport(false);
+        int maxListHeight = Math.min(dp(this, 320),
+                (int)(getResources().getDisplayMetrics().heightPixels * 0.42f));
+        LinearLayout choices = new LinearLayout(this);
+        choices.setOrientation(LinearLayout.VERTICAL);
+        listScroll.addView(choices, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        addMidiSoundBankOption(choices,
+                vietnamese ? "Android (mặc định)" : "Android (default)",
+                null, selectedPath == null, null);
+        boolean selectedBankListed = selectedPath == null;
+        List<File> banks = SoundFontFileStore.list(directory);
+        for (File bank : banks) {
+            boolean selected = bank.getAbsolutePath().equals(selectedPath);
+            selectedBankListed |= selected;
+            addMidiSoundBankOption(choices,
+                    bank.getName(),
+                    bank.getAbsolutePath(), selected, bank);
+        }
+        if (selectedPath != null && !selectedBankListed) {
+            File legacy = new File(selectedPath);
+            addMidiSoundBankOption(choices, legacy.getName(), selectedPath, true, null);
+        }
+
+        int estimatedListHeight = dp(this, Math.max(1, choices.getChildCount()) * 54);
+        int listHeight = Math.min(maxListHeight, estimatedListHeight);
+        LinearLayout.LayoutParams listParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, listHeight);
+        listParams.topMargin = dp(this, 8);
+        panel.addView(listScroll, listParams);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams actionsParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        panel.addView(actions, actionsParams);
+        TextView cancelButton = styledActionButton(vietnamese ? "Hủy" : "Cancel", false);
+        actions.addView(cancelButton, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        TextView importButton = styledActionButton(
+                vietnamese ? "Nhập từ bộ nhớ" : "Import from storage", true);
+        LinearLayout.LayoutParams importParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        importParams.leftMargin = dp(this, 10);
+        actions.addView(importButton, importParams);
+        PopupWindow popup = showModalPopup(panel, false);
+        cancelButton.setOnClickListener(view -> popup.dismiss());
+        importButton.setOnClickListener(view -> {
+            popup.dismiss();
+            chooseMidiSoundFont();
+        });
+    }
+
+    private void addMidiSoundBankOption(LinearLayout parent, String label, String path,
+            boolean selected, File deletableBank) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        RadioButton option = new RadioButton(this) {
+            private String fullLabel = label;
+
+            @Override
+            protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                int widthMode = MeasureSpec.getMode(widthMeasureSpec);
+                if (widthMode == MeasureSpec.EXACTLY || widthMode == MeasureSpec.AT_MOST) {
+                    int availableWidth = Math.max(0, MeasureSpec.getSize(widthMeasureSpec)
+                            - getCompoundPaddingLeft() - getCompoundPaddingRight());
+                    String fittedLabel = fitMidiSoundBankLabel(
+                            fullLabel, getPaint(), availableWidth);
+                    if (!fittedLabel.contentEquals(getText())) setText(fittedLabel);
+                }
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+            }
+        };
+        option.setText(label);
+        option.setContentDescription(label);
+        option.setTextColor(COLOR_TEXT);
+        option.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        option.setSingleLine(true);
+        option.setEllipsize(null);
+        option.setButtonTintList(new ColorStateList(
+                new int[][]{{android.R.attr.state_checked}, {}},
+                new int[]{COLOR_ACCENT, COLOR_CONTROL_MUTED}));
+        option.setMinHeight(dp(this, 54));
+        option.setPadding(dp(this, 4), 0, dp(this, 4), 0);
+        option.setChecked(selected);
+        option.setFocusable(false);
+        option.setFocusableInTouchMode(false);
+        option.setBackgroundColor(Color.TRANSPARENT);
+        row.addView(option, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (deletableBank != null) {
+            ImageView remove = new ImageView(this);
+            remove.setImageResource(R.drawable.google_icon_delete);
+            remove.setImageTintList(ColorStateList.valueOf(COLOR_DESCRIPTION));
+            remove.setScaleType(ImageView.ScaleType.CENTER);
+            remove.setContentDescription(AppLocalization.text(this, "Xóa"));
+            remove.setBackgroundColor(Color.TRANSPARENT);
+            remove.setClickable(true);
+            remove.setFocusable(true);
+            remove.setMinimumWidth(dp(this, 48));
+            remove.setMinimumHeight(dp(this, 48));
+            remove.setTranslationX(dp(this, 8));
+            row.addView(remove);
+            remove.setOnClickListener(view -> showDeleteMidiSoundBankConfirmation(deletableBank));
+        }
+        parent.addView(row, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        View.OnClickListener choose = view -> {
+            if (isMidiSoundBankLocked()) {
+                if (activeStyledPopup != null) activeStyledPopup.dismiss();
+                Toast.makeText(this, AppLocalization.text(this,
+                        "Không thể đổi ngân hàng âm thanh khi game đang chạy."),
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+            AppPreferences.setMidiSoundFontPath(this, path);
+            if (activeStyledPopup != null) activeStyledPopup.dismiss();
+            if (currentScreen == TAB_MORE && contentScroll != null)
+                renderMore(contentScroll.getScrollY());
+        };
+        option.setOnClickListener(choose);
+        row.setOnClickListener(choose);
+    }
+
+    private String fitMidiSoundBankLabel(String label, TextPaint paint, int availableWidth) {
+        if (availableWidth <= 0 || paint.measureText(label) <= availableWidth) return label;
+        final String ellipsis = "...";
+        if (paint.measureText(ellipsis) > availableWidth) return ellipsis;
+        int end = label.length();
+        while (end > 0) {
+            end -= Character.charCount(label.codePointBefore(end));
+            String candidate = label.substring(0, end) + ellipsis;
+            if (paint.measureText(candidate) <= availableWidth) return candidate;
+        }
+        return ellipsis;
+    }
+
+    private String midiSoundBankSummaryLabel(String selectedPath, boolean vietnamese) {
+        if (selectedPath == null) return "Android";
+        File selected = new File(selectedPath);
+        return SoundFontFileStore.isUsable(selected)
+                ? selected.getName()
+                : (vietnamese ? "Không khả dụng" : "Unavailable");
+    }
+
+    private String shortMidiSoundBankLabel(String label) {
+        if (label == null || label.isEmpty()) return label;
+        final int maximumVisibleCharacters = 10;
+        final int ellipsisCharacters = 3;
+        if (label.codePointCount(0, label.length()) <= maximumVisibleCharacters) return label;
+        int end = label.offsetByCodePoints(
+                0, maximumVisibleCharacters - ellipsisCharacters);
+        return label.substring(0, end) + "...";
+    }
+
+    private void showDeleteMidiSoundBankConfirmation(File bank) {
+        boolean vietnamese = "Tiếng Việt".equals(AppPreferences.automaticLanguage(this));
+        LinearLayout panel = collectionModalPanel(vietnamese ? "Xóa chứ?" : "Delete it?");
+        TextView message = moreDescriptionText((vietnamese
+                ? "Xóa " : "Delete ")
+                + bank.getName()
+                + (vietnamese
+                        ? " khỏi thư mục lưu trữ?"
+                        : " from the storage folder?"));
+        message.setTextColor(COLOR_DESCRIPTION);
+        message.setPadding(0, dp(this, 10), 0, 0);
+        panel.addView(message);
+        LinearLayout actions = new LinearLayout(this);
+        actions.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams actionsParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        actionsParams.topMargin = dp(this, 18);
+        panel.addView(actions, actionsParams);
+        TextView cancel = styledActionButton(vietnamese ? "Hủy" : "Cancel", false);
+        actions.addView(cancel);
+        TextView delete = styledActionButton(vietnamese ? "Xóa" : "Delete", true);
+        LinearLayout.LayoutParams deleteParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        deleteParams.leftMargin = dp(this, 10);
+        actions.addView(delete, deleteParams);
+        PopupWindow popup = showConfirmationPopup(panel);
+        cancel.setOnClickListener(view -> popup.dismiss());
+        delete.setOnClickListener(view -> {
+            popup.dismiss();
+            if (isMidiSoundBankLocked()) {
+                Toast.makeText(this, AppLocalization.text(this,
+                        "Không thể xóa ngân hàng âm thanh khi game đang chạy."),
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+            worker.execute(() -> {
+                try {
+                    File directory = SoundFontFileStore.directory(
+                            Environment.getExternalStorageDirectory());
+                    String selected = AppPreferences.midiSoundFontPath(this);
+                    SoundFontFileStore.delete(directory, bank);
+                    if (bank.getAbsolutePath().equals(selected))
+                        AppPreferences.setMidiSoundFontPath(this, null);
+                    mainHandler.post(() -> {
+                        Toast.makeText(this, AppLocalization.text(this, "Đã xóa."),
+                                Toast.LENGTH_SHORT).show();
+                        if (currentScreen == TAB_MORE && contentScroll != null)
+                            renderMore(contentScroll.getScrollY());
+                    });
+                } catch (IOException error) {
+                    mainHandler.post(() -> Toast.makeText(this,
+                            AppLocalization.text(this, "Không thể xóa tệp."),
+                            Toast.LENGTH_LONG).show());
+                    android.util.Log.e("MainActivity", "Could not delete MIDI soundbank", error);
+                }
+            });
+        });
+    }
+
+    private void chooseMidiSoundFont() {
+        if (isMidiSoundBankLocked()) {
+            Toast.makeText(this, AppLocalization.text(this,
+                    "Không thể nhập ngân hàng âm thanh khi game đang chạy."),
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        picker.addCategory(Intent.CATEGORY_OPENABLE);
+        picker.setType("*/*");
+        picker.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivityForResult(picker, PICK_MIDI_SOUNDFONT);
+        } catch (android.content.ActivityNotFoundException error) {
+            Toast.makeText(this, AppLocalization.isEnglish(this)
+                    ? "No file picker is available." : "Không thể mở bộ chọn tệp.",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void importMidiSoundFont(Uri uri) {
+        if (isMidiSoundBankLocked()) {
+            Toast.makeText(this, AppLocalization.text(this,
+                    "Không thể nhập ngân hàng âm thanh khi game đang chạy."),
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        worker.execute(() -> {
+            try {
+                String path = copyMidiSoundFont(uri);
+                mainHandler.post(() -> {
+                    AppPreferences.setMidiSoundFontPath(this, path);
+                    Toast.makeText(this, AppLocalization.isEnglish(this)
+                            ? "MIDI soundbank imported and selected."
+                            : "Đã nhập và chọn ngân hàng âm thanh MIDI.",
+                            Toast.LENGTH_SHORT).show();
+                    if (currentScreen == TAB_MORE && contentScroll != null)
+                        renderMore(contentScroll.getScrollY());
+                });
+            } catch (IOException error) {
+                mainHandler.post(() -> {
+                    String message = AppLocalization.isEnglish(this)
+                            ? "Could not import the SF2/DLS soundbank."
+                            : "Không thể nhập ngân hàng âm thanh SF2/DLS.";
+                    Toast.makeText(this, message,
+                            Toast.LENGTH_LONG).show();
+                    android.util.Log.e("MainActivity", "Could not import MIDI soundbank", error);
+                });
+            }
+        });
+    }
+
+    private String copyMidiSoundFont(Uri uri) throws IOException {
+        if (isMidiSoundBankLocked())
+            throw new IOException("Cannot import a MIDI soundbank while a game is running");
+        File directory = SoundFontFileStore.directory(Environment.getExternalStorageDirectory());
+        String displayName = midiSoundBankDisplayName(uri);
+        try (java.io.InputStream input = getContentResolver().openInputStream(uri)) {
+            return SoundFontFileStore.importBank(input, displayName, directory).getAbsolutePath();
+        }
+    }
+
+    private String midiSoundBankDisplayName(Uri uri) {
+        try (Cursor cursor = getContentResolver().query(uri,
+                new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (column >= 0) {
+                    String name = cursor.getString(column);
+                    if (name != null && !name.trim().isEmpty()) return name;
+                }
+            }
+        } catch (RuntimeException error) {
+            android.util.Log.w("MainActivity", "Could not read soundbank filename", error);
+        }
+        return "soundfont.sf2";
+    }
+
+    private String migrateLegacyMidiSoundBank() {
+        String selectedPath = AppPreferences.midiSoundFontPath(this);
+        if (selectedPath == null || selectedPath.isEmpty()) return null;
+        File selected = new File(selectedPath);
+        if (!SoundFontFileStore.isUsable(selected)) return selectedPath;
+        File directory = SoundFontFileStore.directory(Environment.getExternalStorageDirectory());
+        if (SoundFontFileStore.isInside(selected, directory)) return selected.getAbsolutePath();
+        if (!selectedPath.equals(pendingMidiSoundBankMigrationPath)) {
+            pendingMidiSoundBankMigrationPath = selectedPath;
+            worker.execute(() -> {
+                String migratedPath = null;
+                try (java.io.InputStream input = new java.io.FileInputStream(selected)) {
+                    migratedPath = SoundFontFileStore.importBank(
+                            input, selected.getName(), directory).getAbsolutePath();
+                } catch (IOException error) {
+                    android.util.Log.w("MainActivity",
+                            "Could not migrate the old private MIDI soundbank", error);
+                }
+                final String completedPath = migratedPath;
+                mainHandler.post(() -> {
+                    if (selectedPath.equals(pendingMidiSoundBankMigrationPath))
+                        pendingMidiSoundBankMigrationPath = null;
+                    if (completedPath == null
+                            || !selectedPath.equals(AppPreferences.midiSoundFontPath(this)))
+                        return;
+                    AppPreferences.setMidiSoundFontPath(this, completedPath);
+                    if (currentScreen == TAB_MORE && contentScroll != null)
+                        renderMore(contentScroll.getScrollY());
+                });
+            });
+        }
+        return selectedPath;
+    }
+
+    private boolean isMidiSoundBankLocked() {
+        pruneStaleRuntimeSessions();
+        return !RuntimeSessionStore.list(this).isEmpty();
+    }
+
     private void updateNavigationLanguage() {
         boolean vietnamese = "Tiếng Việt".equals(AppPreferences.automaticLanguage(this));
         String[] labels = vietnamese
@@ -1859,7 +2366,8 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
         }
     }
 
-    private View createCollectionCard(GameCollectionStore.Collection collection) {
+    private View createCollectionCard(GameCollectionStore.Collection collection,
+            Set<String> runningSessionPaths) {
         boolean useGlass = isFrostedGlassActive() && glassBackdropTarget != null;
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -1962,7 +2470,8 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
                 gameGrid.setAlignmentMode(GridLayout.ALIGN_BOUNDS);
                 gameGrid.setUseDefaultMargins(false);
                 for (int i = 0; i < items.size(); i++) {
-                    gameGrid.addView(createCollectionGameRow(collection, items.get(i)),
+                    gameGrid.addView(createCollectionGameRow(
+                                    collection, items.get(i), runningSessionPaths),
                             gridCellParams(i / 2, i % 2));
                 }
                 body.addView(gameGrid, new LinearLayout.LayoutParams(
@@ -1970,7 +2479,8 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
                         ViewGroup.LayoutParams.WRAP_CONTENT));
             } else {
                 for (GameLibrary.Game game : items) {
-                    body.addView(createCollectionGameRow(collection, game),
+                    body.addView(createCollectionGameRow(
+                                    collection, game, runningSessionPaths),
                             new LinearLayout.LayoutParams(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                     ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -2024,13 +2534,18 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
     }
 
     private View createCollectionGameRow(GameCollectionStore.Collection collection,
-            GameLibrary.Game game) {
+            GameLibrary.Game game, Set<String> runningSessionPaths) {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(this, 14), dp(this, 6), dp(this, 14), dp(this, 6));
         row.setMinimumHeight(dp(this, 62));
         row.setClickable(true);
         row.setFocusable(true);
+        boolean runningInBackground =
+                isGamePathRunning(game.jar, runningSessionPaths);
+        row.setContentDescription(game.title + (runningInBackground
+                ? ", " + AppLocalization.text(this, "Đang chạy nền") : "")
+                + ", " + AppLocalization.text(this, "Khởi chạy"));
 
         GameIconView icon = new GameIconView(this);
         icon.setCornerRadiusDp(8);
@@ -2041,6 +2556,9 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
                 dp(this, 46), dp(this, 46));
         iconFrame.addView(icon, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (runningInBackground) {
+            addBackgroundRunningIndicator(iconFrame, icon, dp(this, 46), true);
+        }
         row.addView(iconFrame, iconParams);
 
         TextView title = new TextView(this);
@@ -2861,12 +3379,13 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
         int distance = navigationHiddenDistance();
         float translation = hidden ? distance : 0f;
         float alpha = hidden ? 0f : 1f;
-        View[] views = {navigationGlow, navigationBar};
+        View[] views = {navigationGlow, navigationFooter, navigationBar};
         for (View view : views) {
             if (view == null) continue;
             view.animate().cancel();
             if (animate) {
-                ViewPropertyAnimator animator = view.animate().translationY(translation).alpha(alpha)
+                ViewPropertyAnimator animator = view.animate().translationY(translation)
+                        .alpha(alpha)
                         .setDuration(hidden
                                 ? NAVIGATION_HIDE_DURATION_MS : NAVIGATION_SHOW_DURATION_MS)
                         .setInterpolator(new DecelerateInterpolator());
@@ -2883,8 +3402,16 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
 
     private int navigationHiddenDistance() {
         int height = navigationBar != null && navigationBar.getHeight() > 0
-                ? navigationBar.getHeight() : dp(this, 64);
-        return height + dp(this, NAVIGATION_HIDE_EXTRA_DP);
+                ? navigationBar.getHeight()
+                : dp(this, isLandscape()
+                        ? NAVIGATION_BAR_HEIGHT_DP : PORTRAIT_NAVIGATION_BAR_HEIGHT_DP);
+        int distance = height + dp(this, NAVIGATION_HIDE_EXTRA_DP);
+        if (navigationFooter != null && navigationFooter.getVisibility() == View.VISIBLE)
+            distance = Math.max(distance, navigationFooter.getHeight());
+        if (navigationGlassView != null
+                && navigationGlassView.getVisibility() == View.VISIBLE)
+            distance = Math.max(distance, navigationGlassView.getHeight());
+        return distance;
     }
 
     private boolean isFrostedGlassRequested() {
@@ -3039,11 +3566,7 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
         updateHeaderGlassSurfaces(enabled);
         updateMoreGlassCards();
         if (root != null) {
-            if (customWallpaper) {
-                root.setBackgroundColor(Color.TRANSPARENT);
-            } else {
-                root.setBackgroundColor(COLOR_BACKGROUND);
-            }
+            root.setBackgroundColor(customWallpaper ? Color.TRANSPARENT : COLOR_BACKGROUND);
             if (navigationGlassController != null)
                 navigationGlassController.setFrameClearDrawable(
                         new ColorDrawable(Color.TRANSPARENT));
@@ -3055,25 +3578,7 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
         syncHeaderOverlayClip();
         if (navigationBar != null) {
             updateNavigationSelectionAppearance();
-            if (enabled) {
-                navigationBar.setBackground(rounded(Color.TRANSPARENT, 36, 0));
-                navigationBar.setElevation(0);
-                if (navigationGlow != null) {
-                    navigationGlow.animate().cancel();
-                    navigationGlow.setVisibility(View.GONE);
-                    navigationGlow.setTranslationY(0f);
-                    navigationGlow.setAlpha(0f);
-                }
-            } else {
-                navigationBar.setBackground(rounded(NAVIGATION_BAR_LAVENDER, 36, 0));
-                navigationBar.setElevation(0);
-                if (navigationGlow != null) {
-                    navigationGlow.setVisibility(View.VISIBLE);
-                    navigationGlow.setTranslationY(navigationHidden
-                            ? navigationHiddenDistance() : 0f);
-                    navigationGlow.setAlpha(navigationHidden ? 0f : 1f);
-                }
-            }
+            navigationBar.setElevation(0);
         }
         syncNavigationGlassOverlay();
     }
@@ -3133,13 +3638,7 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
         iconFrame.addView(icon, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         if (runningInBackground) {
-            View badge = createBackgroundRunningTriangle();
-            badge.setContentDescription(AppLocalization.text(this, "Đang chạy nền"));
-            badge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            FrameLayout.LayoutParams badgeParams = new FrameLayout.LayoutParams(
-                    dp(this, 19), dp(this, 21), Gravity.BOTTOM | Gravity.RIGHT);
-            badgeParams.setMargins(0, 0, dp(this, 1), dp(this, 1));
-            iconFrame.addView(badge, badgeParams);
+            addBackgroundRunningIndicator(iconFrame, icon, iconSize);
         }
         row.addView(iconFrame, new LinearLayout.LayoutParams(iconSize, iconSize));
 
@@ -3219,13 +3718,7 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
         iconFrame.addView(icon, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         if (runningInBackground) {
-            View badge = createBackgroundRunningTriangle();
-            badge.setContentDescription(AppLocalization.text(this, "Đang chạy nền"));
-            badge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            FrameLayout.LayoutParams badgeParams = new FrameLayout.LayoutParams(
-                    dp(this, 25), dp(this, 28), Gravity.BOTTOM | Gravity.RIGHT);
-            badgeParams.setMargins(0, 0, dp(this, 2), dp(this, 2));
-            iconFrame.addView(badge, badgeParams);
+            addBackgroundRunningIndicator(iconFrame, icon, iconSize);
         }
         cell.addView(iconFrame, iconParams);
 
@@ -3249,24 +3742,35 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
         return cell;
     }
 
-    private View createBackgroundRunningTriangle() {
-        return new View(this) {
-            private final Paint badgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private void addBackgroundRunningIndicator(
+            FrameLayout iconFrame, GameIconView icon, int iconSize) {
+        addBackgroundRunningIndicator(iconFrame, icon, iconSize, false);
+    }
 
-            @Override protected void onDraw(Canvas canvas) {
-                super.onDraw(canvas);
-                float inset = dp(MainActivity.this, 2);
-                float side = getHeight() - inset * 2;
-                Path triangle = new Path();
-                triangle.moveTo(inset, inset);
-                triangle.lineTo(inset, getHeight() - inset);
-                triangle.lineTo(inset + side * 0.8660254f, getHeight() / 2f);
-                triangle.close();
-                badgePaint.setStyle(Paint.Style.FILL);
-                badgePaint.setColor(0xFF00E52E);
-                canvas.drawPath(triangle, badgePaint);
-            }
-        };
+    private void addBackgroundRunningIndicator(
+            FrameLayout iconFrame, GameIconView icon, int iconSize,
+            boolean compactCollectionIcon) {
+        icon.setRunningInBackground(true);
+
+        int indicatorSize;
+        if (compactCollectionIcon) {
+            indicatorSize = Math.min(dp(this, 30), iconSize - dp(this, 8));
+        } else {
+            int badgeWidth = Math.min(dp(this, 52),
+                    Math.max(dp(this, 34), Math.round(iconSize * 0.48f)));
+            indicatorSize = Math.round(badgeWidth * 0.86f);
+        }
+
+        ImageView playIndicator = new ImageView(this);
+        Drawable playIcon = getDrawable(R.drawable.google_icon_play_circle).mutate();
+        playIcon.setTint(GameIconView.BACKGROUND_RUNNING_COLOR);
+        playIndicator.setImageDrawable(playIcon);
+        playIndicator.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        playIndicator.setClickable(false);
+        playIndicator.setFocusable(false);
+        playIndicator.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        iconFrame.addView(playIndicator, new FrameLayout.LayoutParams(
+                indicatorSize, indicatorSize, Gravity.CENTER));
     }
 
     static void setTextWithLiteralDots(TextView view, String value, int maxLines) {
@@ -3629,7 +4133,10 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
     private int measureInfoPopupHeight(int panelWidth) {
         String title = AppLocalization.isEnglish(this) ? "About" : "Giới thiệu";
         LinearLayout panel = collectionModalPanel(title);
-        panel.setPadding(dp(this, 20), dp(this, 18), dp(this, 20), dp(this, 16));
+        panel.setPadding(dp(this, AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP),
+                dp(this, AppPopupDimensions.INFO_PANEL_TOP_PADDING_DP),
+                dp(this, AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP),
+                dp(this, AppPopupDimensions.INFO_PANEL_BOTTOM_PADDING_DP));
 
         ScrollView body = new EdgeFadeScrollView(this);
         body.setFillViewport(false);
@@ -3980,6 +4487,14 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
     private void showStyledPopup(View anchor, String[] labels,
             boolean belowAnchor, boolean alignRight, StyledPopupListener listener,
             StyledPopupDismissListener dismissListener, Set<Integer> disabledPositions) {
+        showStyledPopup(anchor, labels, belowAnchor, alignRight, listener, dismissListener,
+                disabledPositions, dp(this, 24));
+    }
+
+    private void showStyledPopup(View anchor, String[] labels,
+            boolean belowAnchor, boolean alignRight, StyledPopupListener listener,
+            StyledPopupDismissListener dismissListener, Set<Integer> disabledPositions,
+            int aboveAnchorGapPx) {
         if (anchor == null || labels == null || labels.length == 0) return;
         final String[] displayedLabels = AppLocalization.texts(this, labels);
         final Set<Integer> disabledItems = disabledPositions == null
@@ -4111,7 +4626,7 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
             popup.showAsDropDown(anchor, horizontalOffset, dp(this, 8));
         } else {
             popup.showAsDropDown(anchor, horizontalOffset,
-                    -height - anchor.getHeight() - dp(this, 24));
+                    -height - anchor.getHeight() - aboveAnchorGapPx);
         }
         syncNavigationGlassOverlay();
         menu.requestFocus();
@@ -4187,7 +4702,10 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
 
     private void showInfoPopup(String title, String message, boolean scrollable) {
         LinearLayout panel = collectionModalPanel(title);
-        panel.setPadding(dp(this, 20), dp(this, 18), dp(this, 20), dp(this, 16));
+        panel.setPadding(dp(this, AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP),
+                dp(this, AppPopupDimensions.INFO_PANEL_TOP_PADDING_DP),
+                dp(this, AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP),
+                dp(this, AppPopupDimensions.INFO_PANEL_BOTTOM_PADDING_DP));
         TextView body = new TextView(this);
         body.setText(AppLocalization.text(this, message));
         body.setTextColor(COLOR_TEXT);
@@ -4262,7 +4780,21 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
                 belowAnchor, true, position -> openGameFileManager(position == 1),
                 itemSelected -> {
                     if (!itemSelected) setActiveNavigation(previousNavigationTab);
-                });
+                }, Collections.emptySet(), isLandscape()
+                        ? dp(this, 24) : addSourcePopupGapFromNavigationBar(anchor));
+    }
+
+    private int addSourcePopupGapFromNavigationBar(View anchor) {
+        int sideMargin = dp(this, 12);
+        if (anchor == null || navigationBar == null || navigationBar.getHeight() <= 0)
+            return sideMargin;
+
+        int[] anchorLocation = new int[2];
+        int[] barLocation = new int[2];
+        anchor.getLocationOnScreen(anchorLocation);
+        navigationBar.getLocationOnScreen(barLocation);
+        int anchorInset = Math.max(0, anchorLocation[1] - barLocation[1]);
+        return sideMargin + anchorInset;
     }
 
     private void openGameFileManager(boolean folderPicker) {
@@ -5049,8 +5581,6 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
         updateHeaderGlassSurfaces(false);
         if (navigationGlassController != null)
             navigationGlassController.setBlurAutoUpdate(false);
-        if (navigationContentGlassController != null)
-            navigationContentGlassController.setBlurAutoUpdate(false);
         for (MoreGlassCard card : moreGlassCards)
             card.controller.setBlurAutoUpdate(false);
         for (BlurViewFacade controller : collectionGlassControllers)
@@ -5194,6 +5724,12 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
         if (request == PICK_LAUNCHER_WALLPAPER) {
             if (result == RESULT_OK && data != null) {
                 applySelectedLauncherWallpaper(data);
+            }
+            return;
+        }
+        if (request == PICK_MIDI_SOUNDFONT) {
+            if (result == RESULT_OK && data != null && data.getData() != null) {
+                importMidiSoundFont(data.getData());
             }
             return;
         }
@@ -5344,22 +5880,29 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
     private static final class NavigationState {
         final IconView icon;
         final TextView label;
-        NavigationState(IconView icon, TextView label) {
+        final View iconFocus;
+        NavigationState(IconView icon, TextView label, View iconFocus) {
             this.icon = icon;
             this.label = label;
+            this.iconFocus = iconFocus;
         }
     }
 
     private final class GlowView extends View {
         private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final int cornerRadiusDp;
-        private final int insetDp;
+        private final int horizontalInsetDp;
+        private final int topInsetDp;
+        private final int bottomInsetDp;
         private final int blurRadiusDp;
 
-        GlowView(Context context, int cornerRadiusDp, int insetDp, int blurRadiusDp) {
+        GlowView(Context context, int cornerRadiusDp, int horizontalInsetDp,
+                int topInsetDp, int bottomInsetDp, int blurRadiusDp) {
             super(context);
             this.cornerRadiusDp = cornerRadiusDp;
-            this.insetDp = insetDp;
+            this.horizontalInsetDp = horizontalInsetDp;
+            this.topInsetDp = topInsetDp;
+            this.bottomInsetDp = bottomInsetDp;
             this.blurRadiusDp = blurRadiusDp;
             setLayerType(View.LAYER_TYPE_SOFTWARE, null);
             setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -5367,16 +5910,17 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
 
         @Override protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
-            float inset = dp(MainActivity.this, insetDp);
-            float left = inset;
-            float top = inset;
-            float right = Math.max(left, getWidth() - inset);
-            float bottom = Math.max(top, getHeight() - inset);
+            float horizontalInset = dp(MainActivity.this, horizontalInsetDp);
+            float left = horizontalInset;
+            float top = dp(MainActivity.this, topInsetDp);
+            float right = Math.max(left, getWidth() - horizontalInset);
+            float bottom = Math.max(top, getHeight()
+                    - dp(MainActivity.this, bottomInsetDp));
             float radius = Math.min(dp(MainActivity.this, cornerRadiusDp),
                     Math.min((right - left) / 2f, (bottom - top) / 2f));
-            glowPaint.setColor(0x0AFFFFFF);
-            glowPaint.setShadowLayer(dp(MainActivity.this, blurRadiusDp), 0f, 0f,
-                    0x42FFFFFF);
+            glowPaint.setColor(0x0C070E18);
+            glowPaint.setShadowLayer(dp(MainActivity.this, blurRadiusDp), 0f,
+                    dp(MainActivity.this, 3), 0xB8050A12);
             canvas.drawRoundRect(left, top, right, bottom, radius, radius, glowPaint);
             glowPaint.clearShadowLayer();
         }
@@ -5395,17 +5939,46 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
         static final int MULTITASK = 10;
         static final int GRID = 11;
         static final int LIST = 12;
+        static final int SELECT_ALL = 13;
+        static final int VISIBILITY_OFF = 14;
+        static final int YOUTUBE_SEARCHED_FOR = 15;
 
         private final int type;
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.drawable.Drawable icon;
+        private final Rect iconBounds = new Rect();
         private boolean active;
-        private boolean activeShadowEnabled;
         private int activeColor = COLOR_ACCENT;
 
         IconView(Context context, int type) {
             super(context);
             this.type = type;
+            int resource = drawableForType(type);
+            android.graphics.drawable.Drawable drawable = context.getDrawable(resource);
+            if (drawable == null)
+                throw new IllegalStateException("Missing Google Material icon: " + type);
+            icon = drawable.mutate();
             setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+
+        private static int drawableForType(int type) {
+            switch (type) {
+                case HOME: return R.drawable.google_icon_home;
+                case FOLDER: return R.drawable.google_icon_folder_open;
+                case ADD: return R.drawable.google_icon_add;
+                case SEARCH: return R.drawable.google_icon_search;
+                case MORE: return R.drawable.google_icon_more_horiz;
+                case FILTER: return R.drawable.google_icon_filter_list;
+                case CLEAR: return R.drawable.google_icon_close;
+                case EDIT: return R.drawable.google_icon_edit;
+                case CHEVRON: return R.drawable.google_icon_expand_more;
+                case MULTITASK: return R.drawable.edge_multitask;
+                case GRID: return R.drawable.google_icon_grid_view;
+                case LIST: return R.drawable.google_icon_view_list;
+                case SELECT_ALL: return R.drawable.google_icon_select_all;
+                case VISIBILITY_OFF: return R.drawable.google_icon_visibility_off;
+                case YOUTUBE_SEARCHED_FOR: return R.drawable.google_icon_youtube_searched_for;
+                default: throw new IllegalArgumentException("Unknown icon type: " + type);
+            }
         }
 
         void setActive(boolean selected) {
@@ -5418,123 +5991,17 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
             invalidate();
         }
 
-        void setActiveShadowEnabled(boolean enabled) {
-            if (activeShadowEnabled == enabled) return;
-            activeShadowEnabled = enabled;
-            setLayerType(enabled ? View.LAYER_TYPE_SOFTWARE : View.LAYER_TYPE_NONE, null);
-            invalidate();
-        }
-
         @Override protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
-            float unit = Math.min(getWidth(), getHeight());
-            float scale = unit / 24f;
-            canvas.save();
-            canvas.translate((getWidth() - 24 * scale) / 2f,
-                    (getHeight() - 24 * scale) / 2f);
-            canvas.scale(scale, scale);
-            paint.clearShadowLayer();
-            paint.setColor(active ? activeColor : COLOR_TEXT);
-            if (active && activeShadowEnabled)
-                paint.setShadowLayer(3.4f, 0f, 0f, 0x1AFFFFFF);
-            paint.setStrokeWidth(1.9f);
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setStrokeJoin(Paint.Join.ROUND);
-            paint.setStyle(Paint.Style.STROKE);
-            Path path = new Path();
-            switch (type) {
-                case HOME:
-                    path.moveTo(3, 10.5f); path.lineTo(12, 3); path.lineTo(21, 10.5f);
-                    path.moveTo(5.5f, 9.5f); path.lineTo(5.5f, 21); path.lineTo(18.5f, 21);
-                    path.lineTo(18.5f, 9.5f);
-                    canvas.drawPath(path, paint);
-                    canvas.drawLine(10, 21, 10, 14, paint);
-                    canvas.drawLine(10, 14, 14, 14, paint);
-                    canvas.drawLine(14, 14, 14, 21, paint);
-                    break;
-                case FOLDER:
-                    path.moveTo(3, 6); path.lineTo(9.3f, 6); path.lineTo(11.4f, 8.5f);
-                    path.lineTo(21, 8.5f); path.lineTo(21, 19); path.lineTo(3, 19);
-                    path.close();
-                    canvas.drawPath(path, paint);
-                    canvas.drawLine(3.5f, 10.5f, 20.5f, 10.5f, paint);
-                    break;
-                case MULTITASK:
-                    paint.setStyle(Paint.Style.FILL);
-                    path.moveTo(12, 2); path.lineTo(2, 8); path.lineTo(12, 14);
-                    path.lineTo(22, 8); path.close();
-                    canvas.drawPath(path, paint);
-                    path.reset();
-                    path.moveTo(2, 12); path.lineTo(12, 18); path.lineTo(22, 12);
-                    path.lineTo(19.99f, 10.79f); path.lineTo(12, 15.59f);
-                    path.lineTo(3.99f, 10.79f); path.close();
-                    canvas.drawPath(path, paint);
-                    path.reset();
-                    path.moveTo(2, 16.5f); path.lineTo(12, 22.5f); path.lineTo(22, 16.5f);
-                    path.lineTo(19.99f, 15.29f); path.lineTo(12, 20.09f);
-                    path.lineTo(3.99f, 15.29f); path.close();
-                    canvas.drawPath(path, paint);
-                    break;
-                case ADD:
-                    canvas.drawLine(12, 4, 12, 20, paint);
-                    canvas.drawLine(4, 12, 20, 12, paint);
-                    break;
-                case SEARCH:
-                    canvas.drawCircle(10.5f, 10.5f, 6.5f, paint);
-                    canvas.drawLine(15.5f, 15.5f, 21, 21, paint);
-                    break;
-                case CLEAR:
-                    paint.setColor(Color.rgb(190, 201, 215));
-                    paint.setStrokeWidth(2.5f);
-                    canvas.drawLine(6, 6, 18, 18, paint);
-                    canvas.drawLine(18, 6, 6, 18, paint);
-                    break;
-                case MORE:
-                    paint.setStyle(Paint.Style.FILL);
-                    canvas.drawCircle(5, 12, 1.6f, paint);
-                    canvas.drawCircle(12, 12, 1.6f, paint);
-                    canvas.drawCircle(19, 12, 1.6f, paint);
-                    break;
-                case FILTER:
-                    paint.setStrokeWidth(2.1f);
-                    canvas.drawLine(3, 5, 21, 5, paint);
-                    canvas.drawLine(6, 12, 18, 12, paint);
-                    canvas.drawLine(9, 19, 15, 19, paint);
-                    break;
-                case GRID:
-                    canvas.drawRoundRect(4, 4, 10, 10, 1, 1, paint);
-                    canvas.drawRoundRect(14, 4, 20, 10, 1, 1, paint);
-                    canvas.drawRoundRect(4, 14, 10, 20, 1, 1, paint);
-                    canvas.drawRoundRect(14, 14, 20, 20, 1, 1, paint);
-                    break;
-                case LIST:
-                    paint.setStrokeWidth(1.8f);
-                    canvas.drawCircle(5, 6, 1, paint);
-                    canvas.drawCircle(5, 12, 1, paint);
-                    canvas.drawCircle(5, 18, 1, paint);
-                    canvas.drawLine(9, 6, 20, 6, paint);
-                    canvas.drawLine(9, 12, 20, 12, paint);
-                    canvas.drawLine(9, 18, 20, 18, paint);
-                    break;
-                case EDIT:
-                    path.moveTo(3.5f, 20.5f);
-                    path.lineTo(7.8f, 19.4f);
-                    path.lineTo(19.4f, 7.8f);
-                    path.lineTo(16.2f, 4.6f);
-                    path.lineTo(4.6f, 16.2f);
-                    path.close();
-                    canvas.drawPath(path, paint);
-                    canvas.drawLine(14.9f, 5.9f, 18.1f, 9.1f, paint);
-                    break;
-                case CHEVRON:
-                    canvas.drawLine(5, 9, 12, 16, paint);
-                    canvas.drawLine(12, 16, 19, 9, paint);
-                    break;
-                default:
-                    break;
-            }
-            canvas.restore();
-            paint.clearShadowLayer();
+            int size = Math.min(getWidth(), getHeight());
+            if (size <= 0) return;
+            int left = (getWidth() - size) / 2;
+            int top = (getHeight() - size) / 2;
+            iconBounds.set(left, top, left + size, top + size);
+            icon.setTint(active ? activeColor
+                    : type == CLEAR ? Color.rgb(190, 201, 215) : COLOR_TEXT);
+            icon.setBounds(iconBounds);
+            icon.draw(canvas);
         }
     }
 
@@ -5542,8 +6009,6 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
         if (activeInstance == this) activeInstance = null;
         if (navigationGlassController != null)
             navigationGlassController.setBlurAutoUpdate(false);
-        if (navigationContentGlassController != null)
-            navigationContentGlassController.setBlurAutoUpdate(false);
         for (MoreGlassCard card : moreGlassCards)
             card.controller.setBlurAutoUpdate(false);
         for (BlurViewFacade controller : collectionGlassControllers)

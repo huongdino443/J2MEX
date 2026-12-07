@@ -44,6 +44,20 @@ public final class CanvasReentrancySmoke {
             }
         }
     }
+    private static class ApplicationLockCanvas extends Canvas {
+        final Object applicationLock;
+        final CountDownLatch painted = new CountDownLatch(1);
+        ApplicationLockCanvas(Object applicationLock) {
+            this.applicationLock = applicationLock;
+        }
+        protected void paint(Graphics graphics) {
+            synchronized (applicationLock) {
+                graphics.setColor(0x234567);
+                graphics.fillRect(0, 0, getWidth(), getHeight());
+                painted.countDown();
+            }
+        }
+    }
     public static void main(String[] args) throws Exception {
         MobilePlatform platform = new MobilePlatform(24, 32);
         Mobile.setPlatform(platform);
@@ -97,13 +111,38 @@ public final class CanvasReentrancySmoke {
         canvas.serviceRepaints();
         require(frames.get() == publishedBeforeService,
                 "serviceRepaints must not duplicate an already completed repaint");
-        display.setCurrent(new Form("Other"));
+        display.setCurrent(new Form("Form return"));
         before = frames.get();
         canvas.repaint();
         canvas.repaint(0, 0, 4, 4);
         canvas.serviceRepaints();
         require(frames.get() == before, "hidden Canvas cannot publish");
         require(display.getCurrent() != canvas, "deferred repaint cannot reactivate hidden Canvas");
+
+        Object applicationLock = new Object();
+        ApplicationLockCanvas lockCanvas = new ApplicationLockCanvas(applicationLock);
+        CountDownLatch setCurrentReturned = new CountDownLatch(1);
+        AtomicReference<Throwable> setCurrentFailure = new AtomicReference<>();
+        Thread commandCallback = new Thread(() -> {
+            synchronized (applicationLock) {
+                try {
+                    display.setCurrent(lockCanvas);
+                } catch (Throwable error) {
+                    setCurrentFailure.set(error);
+                } finally {
+                    setCurrentReturned.countDown();
+                }
+            }
+        }, "Canvas-setCurrent-lock-test");
+        commandCallback.setDaemon(true);
+        commandCallback.start();
+        require(setCurrentReturned.await(1, TimeUnit.SECONDS),
+                "Form-to-Canvas must return while a game callback holds a lock needed by paint");
+        require(setCurrentFailure.get() == null,
+                "setCurrent with a held application lock completes normally: "
+                        + setCurrentFailure.get());
+        require(lockCanvas.painted.await(2, TimeUnit.SECONDS),
+                "queued Canvas paint runs after the game callback releases its lock");
 
         display.setCurrent(canvas);
         Canvas.setFrameRateLimit(60);
@@ -117,7 +156,8 @@ public final class CanvasReentrancySmoke {
         Canvas.setFrameRateLimit(0);
         System.out.println("CanvasReentrancySmoke: " + checks
                 + " checks passed; asynchronous repaint, repaint pacing, no duplicate "
-                + "serviceRepaints publish, bounded lazy initialization, pixels and visibility");
+                + "serviceRepaints publish, lock-safe screen return, bounded lazy initialization, "
+                + "pixels and visibility");
     }
     private static void require(boolean value, String message) {
         checks++;

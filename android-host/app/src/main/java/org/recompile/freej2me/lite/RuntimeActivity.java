@@ -79,6 +79,7 @@ public class RuntimeActivity extends LocalizedActivity {
     private static final int MEMORY_MODE_TABS_RADIUS_DP = 8;
     private static final int MEMORY_MODE_TABS_GLASS_RADIUS_DP = 12;
     private static final int MEMORY_MODE_TABS_INSET_DP = 3;
+    private static final int MEMORY_GLASS_STATIC_FILL = 0x1FFFFFFF;
     private static final int DIALOG_ROW_COLOR = UI_SURFACE;
     private static final int DIALOG_ROW_STROKE_COLOR = 0x33455770;
     private static final int REQUEST_BT_PERMISSIONS = 7101;
@@ -163,6 +164,33 @@ public class RuntimeActivity extends LocalizedActivity {
             this.pageIndex = pageIndex;
             this.pageCount = pageCount;
             this.entries = entries;
+        }
+    }
+    private static final class MemoryEditorSessionSnapshot {
+        final String queryText;
+        final String selectedFilter;
+        final int currentPage, currentPageCount, initialSearchTotal, historyTotal, scrollY;
+        final boolean historyMode, hasSearchBaseline, hasRefinedSearch;
+        final LinkedHashSet<Integer> selectedCandidateIds;
+        final LinkedHashMap<Integer, String> candidateValues;
+
+        MemoryEditorSessionSnapshot(String queryText, String selectedFilter,
+                int currentPage, int currentPageCount, int initialSearchTotal, int historyTotal,
+                int scrollY, boolean historyMode, boolean hasSearchBaseline,
+                boolean hasRefinedSearch, Set<Integer> selectedCandidateIds,
+                Map<Integer, String> candidateValues) {
+            this.queryText = queryText == null ? "" : queryText;
+            this.selectedFilter = selectedFilter == null ? "All" : selectedFilter;
+            this.currentPage = currentPage;
+            this.currentPageCount = currentPageCount;
+            this.initialSearchTotal = initialSearchTotal;
+            this.historyTotal = historyTotal;
+            this.scrollY = Math.max(0, scrollY);
+            this.historyMode = historyMode;
+            this.hasSearchBaseline = hasSearchBaseline;
+            this.hasRefinedSearch = hasRefinedSearch;
+            this.selectedCandidateIds = new LinkedHashSet<>(selectedCandidateIds);
+            this.candidateValues = new LinkedHashMap<>(candidateValues);
         }
     }
     private interface MemoryEditorCallback {
@@ -286,6 +314,7 @@ public class RuntimeActivity extends LocalizedActivity {
     private boolean runtimeLaunchStarted;
     private volatile boolean runtimeHostExited;
     private MemoryEditorDialog memoryEditorDialog;
+    private MemoryEditorSessionSnapshot memoryEditorSessionSnapshot;
     private boolean activityResumed;
     private boolean frostedGlassActive;
     private boolean memoryEditorDisclaimerAccepted;
@@ -370,6 +399,8 @@ public class RuntimeActivity extends LocalizedActivity {
     private boolean fpsEnabled;
     private volatile boolean debugLogsEnabled;
     private volatile boolean sessionLogStarted;
+    private final Object audioDiagnosticLock = new Object();
+    private final ArrayList<String> pendingAudioDiagnostics = new ArrayList<>();
     private Thread.UncaughtExceptionHandler previousUncaughtExceptionHandler;
     private Thread.UncaughtExceptionHandler diagnosticUncaughtExceptionHandler;
     private boolean statusBarVisible;
@@ -547,7 +578,7 @@ public class RuntimeActivity extends LocalizedActivity {
                     gameSettings.filterMode);
         } else {
             screen = new FrameView(this, (action, x, y) -> send(action, x, y),
-                    displayRefreshHz);
+                    displayRefreshHz, gameSettings.bitmapFontEnabled);
         }
         screenView = (View)screen;
         screen.setPointerLogicalSize(gameSettings.canvasWidth, gameSettings.canvasHeight);
@@ -572,7 +603,7 @@ public class RuntimeActivity extends LocalizedActivity {
                 Gravity.TOP | Gravity.LEFT));
         if (frostedGlassActive) {
             runtimeGlassFrameSource = new FrameView(this, (action, x, y) -> { },
-                    displayRefreshHz);
+                    displayRefreshHz, gameSettings.bitmapFontEnabled);
             runtimeGlassFrameSource.setPointerInputEnabled(false);
             gameplayBlurTarget.addView(runtimeGlassFrameSource,
                     new FrameLayout.LayoutParams(-1, -1, Gravity.TOP | Gravity.LEFT));
@@ -614,7 +645,24 @@ public class RuntimeActivity extends LocalizedActivity {
             applyRuntimeInsets(insets);
             return insets;
         });
-        audio = new AndroidAudioController(new File(getCacheDir(), "freej2me-audio"), this::sendAudioEvent);
+        String soundFontPath = getIntent().getStringExtra(
+                AppPreferences.EXTRA_MIDI_SOUNDFONT_PATH);
+        File soundBankFile = soundFontPath == null ? null : new File(soundFontPath);
+        if (soundFontPath != null && !SoundFontFileStore.isUsable(soundBankFile)) {
+            appendAudioDiagnostic(
+                    "Selected MIDI soundbank is missing or invalid; using the Android default bank.");
+            android.util.Log.e("RuntimeActivity",
+                    "Selected MIDI soundbank is missing or invalid; audio will use the default bank.");
+            Toast.makeText(this, AppLocalization.isEnglish(this)
+                    ? "The selected MIDI soundbank is missing; using the Android default bank."
+                    : "Không tìm thấy ngân hàng âm thanh MIDI đã chọn; tạm dùng ngân hàng mặc định.",
+                    Toast.LENGTH_LONG).show();
+            soundBankFile = null;
+        }
+        audio = new AndroidAudioController(new File(getCacheDir(), "freej2me-audio"),
+                Environment.getExternalStorageDirectory(),
+                soundBankFile == null ? null : soundBankFile.getAbsolutePath(),
+                this::sendAudioEvent, this::appendAudioDiagnostic);
         setContentView(root);
         loadGameplayBackdrop(gameplayBackdropUri);
         gamePane.addOnLayoutChangeListener((view, left, top, right, bottom,
@@ -890,6 +938,10 @@ public class RuntimeActivity extends LocalizedActivity {
             }
         }
 
+        void setPanelAlpha(float alpha) {
+            if (panel != null) panel.setAlpha(Math.max(0f, Math.min(1f, alpha)));
+        }
+
         void setSoftInputMode(int mode) {
             softInputMode = mode;
             if (popup != null) popup.setSoftInputMode(mode);
@@ -1040,15 +1092,7 @@ public class RuntimeActivity extends LocalizedActivity {
     }
 
     private boolean shouldUpdateRuntimeGlassSurface(RuntimeGlassSurface surface) {
-        return surface != null && surface.isShown()
-                && (!surface.hasViewportGatedBlurUpdates()
-                        || isRuntimeGlassSurfaceVisible(surface));
-    }
-
-    private boolean isRuntimeGlassSurfaceVisible(RuntimeGlassSurface surface) {
-        if (surface == null || !surface.isShown()) return false;
-        android.graphics.Rect visibleBounds = new android.graphics.Rect();
-        return surface.getGlobalVisibleRect(visibleBounds) && !visibleBounds.isEmpty();
+        return surface != null && surface.isShown();
     }
 
     private void refreshRuntimeGlassVisibility() {
@@ -1485,9 +1529,10 @@ public class RuntimeActivity extends LocalizedActivity {
             decorationParams.rightMargin = rightMargin;
             canvasDecoration.setLayoutParams(decorationParams);
         }
-        int canvasScale = separateCanvas ? 100 : gameSettings.canvasScale;
+        boolean stretchToFill = gameSettings.canvasStretchToFill && !separateCanvas;
+        int canvasScale = separateCanvas || stretchToFill ? 100 : gameSettings.canvasScale;
         int canvasPosition = separateCanvas ? (landscape ? 1 : 0) : gameSettings.canvasPosition;
-        screen.setCanvasPresentation(canvasScale, canvasPosition);
+        screen.setCanvasPresentation(canvasScale, canvasPosition, stretchToFill);
         if (runtimeGlassFrameSource != null) {
             FrameLayout.LayoutParams paneParams =
                     (FrameLayout.LayoutParams) gamePane.getLayoutParams();
@@ -1502,7 +1547,8 @@ public class RuntimeActivity extends LocalizedActivity {
             sourceParams.leftMargin = paneParams.leftMargin + screenParams.leftMargin;
             sourceParams.rightMargin = paneParams.rightMargin + screenParams.rightMargin;
             runtimeGlassFrameSource.setLayoutParams(sourceParams);
-            runtimeGlassFrameSource.setCanvasPresentation(canvasScale, canvasPosition);
+            runtimeGlassFrameSource.setCanvasPresentation(
+                    canvasScale, canvasPosition, stretchToFill);
             if (runtimeGlassDecorationSource != null) {
                 FrameLayout.LayoutParams liveDecorationParams =
                         (FrameLayout.LayoutParams) canvasDecoration.getLayoutParams();
@@ -1520,12 +1566,12 @@ public class RuntimeActivity extends LocalizedActivity {
                         paneParams.rightMargin + liveDecorationParams.rightMargin;
                 runtimeGlassDecorationSource.setLayoutParams(sourceDecorationParams);
                 runtimeGlassDecorationSource.setCanvasPresentation(
-                        canvasScale, canvasPosition);
+                        canvasScale, canvasPosition, stretchToFill);
                 runtimeGlassDecorationSource.setOutlineEnabled(
                         gameSettings.canvasOutlineEnabled);
             }
         }
-        canvasDecoration.setCanvasPresentation(canvasScale, canvasPosition);
+        canvasDecoration.setCanvasPresentation(canvasScale, canvasPosition, stretchToFill);
         canvasDecoration.setOutlineEnabled(gameSettings.canvasOutlineEnabled);
     }
 
@@ -1765,16 +1811,21 @@ public class RuntimeActivity extends LocalizedActivity {
             }
             memoryEditorDisclaimerAccepted = true;
             MemoryEditorDialog editor = new MemoryEditorDialog();
+            editor.restoreSession(memoryEditorSessionSnapshot);
+            memoryEditorSessionSnapshot = null;
             memoryEditorDialog = editor;
             editor.show();
         });
     }
 
     private final class MemoryEditorDialog {
+        private static final long TEMPORARY_HIDE_HOLD_MS = 100L;
         private final String[] filterTypes = {
                 "All", "Int8", "Int16", "UInt16", "Int32", "Int64", "Float32", "Float64"
         };
         private final RuntimePopup dialog = new RuntimePopup();
+        private final Handler temporaryHideHandler = new Handler(Looper.getMainLooper());
+        private final Runnable temporaryHideTask = () -> onTemporaryHideTimeout();
         private final EditText query = new EditText(RuntimeActivity.this);
         private final TextView status = new TextView(RuntimeActivity.this);
         private final LinearLayout results = new LinearLayout(RuntimeActivity.this);
@@ -1788,6 +1839,8 @@ public class RuntimeActivity extends LocalizedActivity {
         private final Handler historyRefreshHandler = new Handler(Looper.getMainLooper());
         private final Runnable historyRefreshTask = () -> refreshHistoryValues();
         private TextView searchAction;
+        private FrameLayout resetSearchAction;
+        private FrameLayout temporaryHideAction;
         private LinearLayout filterAction;
         private TextView filterValue;
         private MainActivity.IconView dropdownArrow;
@@ -1798,15 +1851,16 @@ public class RuntimeActivity extends LocalizedActivity {
         private LinearLayout card;
         private LinearLayout titleRow;
         private LinearLayout modeTabs;
-        private RuntimeGlassSurface modeTabsSurface;
         private RuntimeGlassSurface querySurface;
         private LinearLayout searchRow;
+        private FrameLayout queryContainer;
         private LinearLayout resultToolbar;
         private LinearLayout pageControls;
         private ScrollView resultsScroll;
         private FrameLayout landscapeFooter;
         private FrameLayout popupRoot;
         private BlurTarget popupContentBlurTarget;
+        private RuntimeGlassSurface dialogGlassSurface;
         private View filterDismissLayer;
         private RuntimeGlassSurface filterGlassOverlay;
         private RuntimePopup batchEditPopup;
@@ -1815,11 +1869,39 @@ public class RuntimeActivity extends LocalizedActivity {
         private boolean landscapeLayout;
         private boolean historyMode;
         private boolean historyRequestPending;
+        private boolean hasSearchBaseline;
+        private boolean hasRefinedSearch;
+        private boolean searchRequestPending;
+        private boolean hidePressInProgress;
+        private boolean temporarilyHidden;
+        private boolean keyboardVisibleBeforeHide;
         private String selectedFilter = "All";
         private int currentPage;
         private int currentPageCount = 1;
+        private int initialSearchTotal;
         private int historyTotal;
+        private int pendingRestoreScrollY = -1;
         private boolean closing;
+
+        private void onTemporaryHideTimeout() {
+            setTemporarilyHidden(hidePressInProgress && dialog.isShowing());
+        }
+
+        private void restoreSession(MemoryEditorSessionSnapshot saved) {
+            if (saved == null) return;
+            query.setText(saved.queryText);
+            selectedFilter = saved.selectedFilter;
+            currentPage = saved.currentPage;
+            currentPageCount = saved.currentPageCount;
+            initialSearchTotal = saved.initialSearchTotal;
+            historyTotal = saved.historyTotal;
+            historyMode = saved.historyMode;
+            hasSearchBaseline = saved.hasSearchBaseline;
+            hasRefinedSearch = saved.hasRefinedSearch;
+            selectedCandidateIds.addAll(saved.selectedCandidateIds);
+            candidateValues.putAll(saved.candidateValues);
+            pendingRestoreScrollY = saved.scrollY;
+        }
 
         void show() {
             boolean landscape = getResources().getConfiguration().orientation
@@ -1841,6 +1923,11 @@ public class RuntimeActivity extends LocalizedActivity {
             title.setTextSize(landscape ? 19 : 21);
             titleRow.addView(title, new LinearLayout.LayoutParams(0,
                     ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            createTemporaryHideAction();
+            LinearLayout.LayoutParams temporaryHideParams = new LinearLayout.LayoutParams(
+                    dp(40), dp(40));
+            temporaryHideParams.rightMargin = dp(2);
+            titleRow.addView(temporaryHideAction, temporaryHideParams);
             TextView close = dialogAction(
                     AppLocalization.text(RuntimeActivity.this, "Đóng"));
             close.setTextColor(UI_ACCENT);
@@ -1868,6 +1955,21 @@ public class RuntimeActivity extends LocalizedActivity {
             query.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED
                     | InputType.TYPE_NUMBER_FLAG_DECIMAL);
             query.setHintTextColor(0xFF8290A2);
+            queryContainer = new FrameLayout(RuntimeActivity.this);
+            queryContainer.setClipChildren(false);
+            queryContainer.addView(query, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            resetSearchAction = MainActivity.iconButton(RuntimeActivity.this,
+                    MainActivity.IconView.YOUTUBE_SEARCHED_FOR, "Tìm mới");
+            resetSearchAction.setVisibility(View.GONE);
+            resetSearchAction.setOnClickListener(view -> resetSearch());
+            resetSearchAction.setFocusable(true);
+            View resetSearchIcon = resetSearchAction.getChildAt(0);
+            if (resetSearchIcon != null) resetSearchIcon.setTranslationX(-dp(2));
+            FrameLayout.LayoutParams resetParams = new FrameLayout.LayoutParams(
+                    dp(40), ViewGroup.LayoutParams.MATCH_PARENT,
+                    Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+            queryContainer.addView(resetSearchAction, resetParams);
             int queryHeight = frostedGlassActive
                     ? dp(AppPopupDimensions.STANDARD_ACTION_MIN_HEIGHT_DP)
                     : ViewGroup.LayoutParams.WRAP_CONTENT;
@@ -1876,10 +1978,10 @@ public class RuntimeActivity extends LocalizedActivity {
             if (frostedGlassActive) {
                 querySurface = createRuntimeGlassSurface(12, GlassEffectLevels.LEVEL_2,
                         Color.TRANSPARENT);
-                querySurface.setContent(query);
+                querySurface.setContent(queryContainer);
                 searchRow.addView(querySurface, queryParams);
             } else {
-                searchRow.addView(query, queryParams);
+                searchRow.addView(queryContainer, queryParams);
             }
             searchAction = primaryDialogAction(
                     AppLocalization.text(RuntimeActivity.this, "Tìm kiếm"));
@@ -1905,6 +2007,7 @@ public class RuntimeActivity extends LocalizedActivity {
             status.setSingleLine(true);
             status.setPadding(dp(8), dp(4), 0, dp(4));
             updateFilterLabel();
+            updateSearchAction();
 
             resultToolbar = new LinearLayout(RuntimeActivity.this);
             resultToolbar.setOrientation(LinearLayout.HORIZONTAL);
@@ -1914,8 +2017,6 @@ public class RuntimeActivity extends LocalizedActivity {
             results.setOrientation(LinearLayout.VERTICAL);
             resultsScroll.addView(results, new ScrollView.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            resultsScroll.getViewTreeObserver().addOnScrollChangedListener(
-                    this::updateVisibleResultGlassSurfaces);
 
             pageControls = new LinearLayout(RuntimeActivity.this);
             pageControls.setOrientation(LinearLayout.HORIZONTAL);
@@ -1936,17 +2037,17 @@ public class RuntimeActivity extends LocalizedActivity {
             nextPageAction.setOnClickListener(view -> requestPage(currentPage + 1));
 
             landscapeFooter = new FrameLayout(RuntimeActivity.this);
-            updatePager(0, 1);
+            updatePager(currentPage, currentPageCount);
 
             composeLayout(landscape);
             if (frostedGlassActive && gameplayBlurTarget != null) {
                 popupRoot = new FrameLayout(RuntimeActivity.this);
                 popupRoot.setClipChildren(false);
                 popupContentBlurTarget = new BlurTarget(RuntimeActivity.this);
-                RuntimeGlassSurface dialogGlass =
-                        createRuntimeGlassSurface(24, GlassEffectLevels.LEVEL_1);
-                dialogGlass.setContent(card);
-                popupContentBlurTarget.addView(dialogGlass,
+                dialogGlassSurface = createRuntimeGlassSurface(24,
+                        GlassEffectLevels.LEVEL_1);
+                dialogGlassSurface.setContent(card);
+                popupContentBlurTarget.addView(dialogGlassSurface,
                         new FrameLayout.LayoutParams(-1, -1));
                 popupRoot.addView(popupContentBlurTarget,
                         new FrameLayout.LayoutParams(-1, -1));
@@ -1958,15 +2059,124 @@ public class RuntimeActivity extends LocalizedActivity {
             dialog.setDimAmount(0.60f);
             DialogInterface.OnDismissListener dismissListener = ignored -> {
                 historyRefreshHandler.removeCallbacks(historyRefreshTask);
+                temporaryHideHandler.removeCallbacks(temporaryHideTask);
+                hidePressInProgress = false;
+                temporarilyHidden = false;
                 dismissMemoryTypeFilter();
                 dismissBatchEditPopup();
                 if (!closing) sendMemoryEditorRequest(4, "", 0, "", null);
-                if (memoryEditorDialog == this) memoryEditorDialog = null;
+                if (memoryEditorDialog == this) {
+                    memoryEditorSessionSnapshot = snapshotSession();
+                    memoryEditorDialog = null;
+                }
             };
             showRuntimeDialog(dialog);
             dialog.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
             registerResponsiveDialog(dialog, this::resizeToAvailableArea, dismissListener);
             refreshHistoryCount();
+            if (historyMode) {
+                requestHistoryPage(currentPage, true);
+                startHistoryRefresh();
+            } else if (hasSearchBaseline) {
+                requestPage(currentPage);
+            }
+        }
+
+        private void createTemporaryHideAction() {
+            temporaryHideAction = MainActivity.iconButton(RuntimeActivity.this,
+                    MainActivity.IconView.VISIBILITY_OFF, "Giữ để tạm ẩn");
+            View eyeIcon = temporaryHideAction.getChildAt(0);
+            if (eyeIcon != null) eyeIcon.setTranslationY(dp(1));
+            temporaryHideAction.setOnClickListener(view -> Toast.makeText(
+                    RuntimeActivity.this,
+                    AppLocalization.text(RuntimeActivity.this, "Giữ để tạm ẩn"),
+                    Toast.LENGTH_SHORT).show());
+            temporaryHideAction.setOnTouchListener((view, event) -> {
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        hidePressInProgress = true;
+                        temporaryHideHandler.removeCallbacks(temporaryHideTask);
+                        temporaryHideHandler.postDelayed(
+                                temporaryHideTask, TEMPORARY_HIDE_HOLD_MS);
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                        boolean hidden = temporarilyHidden;
+                        hidePressInProgress = false;
+                        temporaryHideHandler.removeCallbacks(temporaryHideTask);
+                        if (hidden) setTemporarilyHidden(false);
+                        else view.performClick();
+                        return true;
+                    case MotionEvent.ACTION_CANCEL:
+                        hidePressInProgress = false;
+                        temporaryHideHandler.removeCallbacks(temporaryHideTask);
+                        setTemporarilyHidden(false);
+                        return true;
+                    default:
+                        return true;
+                }
+            });
+        }
+
+        private void setTemporarilyHidden(boolean hidden) {
+            if (temporarilyHidden == hidden) return;
+            if (hidden) {
+                if (!dialog.isShowing()) return;
+                dismissMemoryTypeFilter();
+                dismissBatchEditPopup();
+                keyboardVisibleBeforeHide = isImeVisible();
+                if (keyboardVisibleBeforeHide) {
+                    android.view.inputmethod.InputMethodManager inputMethodManager =
+                            (android.view.inputmethod.InputMethodManager) getSystemService(
+                                    Context.INPUT_METHOD_SERVICE);
+                    if (inputMethodManager != null)
+                        inputMethodManager.hideSoftInputFromWindow(query.getWindowToken(), 0);
+                }
+                temporarilyHidden = true;
+                dialog.setDimAmount(0f);
+                dialog.setPanelAlpha(0f);
+                if (dialogGlassSurface != null) {
+                    dialogGlassSurface.setBlurAutoUpdate(false);
+                    dialogGlassSurface.setOccludesGamepad(false);
+                    refreshRuntimeGlassVisibility();
+                }
+                return;
+            }
+
+            temporarilyHidden = false;
+            dialog.setPanelAlpha(1f);
+            dialog.setDimAmount(0.60f);
+            if (dialogGlassSurface != null) {
+                dialogGlassSurface.setOccludesGamepad(true);
+                dialogGlassSurface.setBlurAutoUpdate(activityResumed
+                        && shouldUpdateRuntimeGlassSurface(dialogGlassSurface));
+                refreshRuntimeGlassVisibility();
+            }
+            if (keyboardVisibleBeforeHide && activityResumed && dialog.isShowing()
+                    && query.hasFocus()) {
+                query.postDelayed(() -> {
+                    if (temporarilyHidden || !activityResumed || !dialog.isShowing()
+                            || !query.hasFocus()) return;
+                    android.view.inputmethod.InputMethodManager inputMethodManager =
+                            (android.view.inputmethod.InputMethodManager) getSystemService(
+                                    Context.INPUT_METHOD_SERVICE);
+                    if (inputMethodManager != null)
+                        inputMethodManager.showSoftInput(query,
+                                android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+                }, 100L);
+            }
+            keyboardVisibleBeforeHide = false;
+        }
+
+        private boolean isImeVisible() {
+            View decor = getWindow().getDecorView();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                android.view.WindowInsets insets = decor.getRootWindowInsets();
+                if (insets != null)
+                    return insets.isVisible(android.view.WindowInsets.Type.ime());
+            }
+            android.graphics.Rect visibleFrame = new android.graphics.Rect();
+            decor.getWindowVisibleDisplayFrame(visibleFrame);
+            return decor.getRootView().getHeight() - visibleFrame.bottom > dp(120);
         }
 
         void resizeToAvailableArea() {
@@ -1994,9 +2204,10 @@ public class RuntimeActivity extends LocalizedActivity {
             LinearLayout.LayoutParams tabsParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
             tabsParams.topMargin = dp(landscape ? 5 : 8);
-            card.addView(modeTabsSurface != null ? modeTabsSurface : modeTabs, tabsParams);
+            card.addView(modeTabs, tabsParams);
 
             searchRow.setVisibility(historyMode ? View.GONE : View.VISIBLE);
+            updateSearchAction();
             if (landscape && !historyMode) {
                 LinearLayout.LayoutParams filterParams = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -2019,6 +2230,9 @@ public class RuntimeActivity extends LocalizedActivity {
             }
 
             styleMemoryInput(query, landscape);
+            query.setPadding(query.getPaddingLeft(), query.getPaddingTop(),
+                    dp(AppPopupDimensions.ACTION_HORIZONTAL_PADDING_DP + 40),
+                    query.getPaddingBottom());
             LinearLayout.LayoutParams searchRowParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             searchRowParams.topMargin = dp(landscape ? 5 : 10);
@@ -2064,7 +2278,6 @@ public class RuntimeActivity extends LocalizedActivity {
                 batchEditIcon.setTranslationX(!landscape && historyMode ? -dp(4) : 0f);
             }
             card.requestLayout();
-            resultsScroll.post(this::updateVisibleResultGlassSurfaces);
         }
 
         private void createFilterAction() {
@@ -2111,8 +2324,17 @@ public class RuntimeActivity extends LocalizedActivity {
                     dp(MEMORY_MODE_TABS_INSET_DP), dp(MEMORY_MODE_TABS_INSET_DP),
                     dp(MEMORY_MODE_TABS_INSET_DP));
             if (frostedGlassActive) {
-                modeTabs.setBackground(roundDrawable(Color.TRANSPARENT,
-                        dp(MEMORY_MODE_TABS_GLASS_RADIUS_DP), Color.TRANSPARENT));
+                android.graphics.drawable.GradientDrawable fill = roundDrawable(
+                        MEMORY_GLASS_STATIC_FILL,
+                        dp(MEMORY_MODE_TABS_GLASS_RADIUS_DP), Color.TRANSPARENT);
+                modeTabs.setBackground(new android.graphics.drawable.LayerDrawable(
+                        new android.graphics.drawable.Drawable[] {
+                                fill,
+                                new GlassEdgeDrawable(
+                                        dp(MEMORY_MODE_TABS_GLASS_RADIUS_DP), dp(1))
+                        }));
+                modeTabs.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+                modeTabs.setClipToOutline(true);
             } else {
                 modeTabs.setBackground(roundDrawable(0xFF111C2A,
                         dp(MEMORY_MODE_TABS_RADIUS_DP), 0x554B5E7A));
@@ -2123,16 +2345,6 @@ public class RuntimeActivity extends LocalizedActivity {
                     ViewGroup.LayoutParams.MATCH_PARENT, 1f));
             modeTabs.addView(historyTab, new LinearLayout.LayoutParams(0,
                     ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-            if (frostedGlassActive) {
-                modeTabsSurface = createRuntimeGlassSurface(
-                        MEMORY_MODE_TABS_GLASS_RADIUS_DP, GlassEffectLevels.LEVEL_2,
-                        Color.TRANSPARENT);
-                modeTabsSurface.setContent(modeTabs);
-                modeTabs.setBackground(new GlassEdgeDrawable(
-                        dp(MEMORY_MODE_TABS_GLASS_RADIUS_DP), dp(1)));
-                modeTabs.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
-                modeTabs.setClipToOutline(true);
-            }
             searchTab.setOnClickListener(view -> selectHistoryMode(false));
             historyTab.setOnClickListener(view -> selectHistoryMode(true));
             updateModeTabs();
@@ -2202,7 +2414,10 @@ public class RuntimeActivity extends LocalizedActivity {
                         getSystemService(Context.INPUT_METHOD_SERVICE);
                 if (inputMethodManager != null)
                     inputMethodManager.hideSoftInputFromWindow(query.getWindowToken(), 0);
-                if (query.getText().toString().trim().isEmpty()) {
+                if (hasSearchBaseline) {
+                    currentPage = 0;
+                    requestPage(0);
+                } else if (query.getText().toString().trim().isEmpty()) {
                     currentPage = 0;
                     status.setText("");
                 } else {
@@ -2245,10 +2460,12 @@ public class RuntimeActivity extends LocalizedActivity {
 
         private void onActivityPause() {
             historyRefreshHandler.removeCallbacks(historyRefreshTask);
+            temporaryHideHandler.removeCallbacks(temporaryHideTask);
+            hidePressInProgress = false;
+            setTemporarilyHidden(false);
         }
 
         private void onActivityResume() {
-            updateVisibleResultGlassSurfaces();
             startHistoryRefresh();
         }
 
@@ -2290,26 +2507,103 @@ public class RuntimeActivity extends LocalizedActivity {
         }
 
         private void runSearch() {
+            if (searchRequestPending || historyMode) return;
             String value = query.getText().toString().trim().replace(',', '.');
             if (value.isEmpty()) {
                 query.setError(AppLocalization.text(RuntimeActivity.this, "Nhập giá trị số"));
+                return;
+            }
+            boolean refine = hasSearchBaseline;
+            status.setText(AppLocalization.text(RuntimeActivity.this,
+                    refine ? "Đang lọc…" : "Đang tìm kiếm…"));
+            if (!refine) {
                 results.removeAllViews();
                 liveValueViews.clear();
-                status.setText("");
                 selectedCandidateIds.clear();
                 candidateValues.clear();
                 updateBatchEditAction();
                 updatePager(0, 1);
-                return;
+                currentPage = 0;
             }
-            status.setText(AppLocalization.text(RuntimeActivity.this, "Đang tìm kiếm…"));
-            results.removeAllViews();
+            setSearchRequestPending(true);
+            sendMemoryEditorRequest(refine ? 2 : 1, value, 0, "", selectedFilter, 0, reply -> {
+                setSearchRequestPending(false);
+                if (!reply.success) {
+                    if (refine) {
+                        status.setText(AppLocalization.text(RuntimeActivity.this,
+                                reply.message));
+                    } else {
+                        showResults(reply);
+                    }
+                    return;
+                }
+                if (refine) {
+                    hasRefinedSearch = true;
+                } else {
+                    hasSearchBaseline = reply.total > 0;
+                    hasRefinedSearch = false;
+                    initialSearchTotal = reply.total;
+                    if (hasSearchBaseline) {
+                        query.setText("");
+                        query.setError(null);
+                    }
+                }
+                selectedCandidateIds.clear();
+                candidateValues.clear();
+                updateBatchEditAction();
+                updateSearchAction();
+                showResults(reply);
+            });
+        }
+
+        private void setSearchRequestPending(boolean pending) {
+            searchRequestPending = pending;
+            query.setEnabled(!pending);
+            searchAction.setEnabled(!pending);
+            searchAction.setAlpha(pending ? 0.62f : 1f);
+            filterAction.setEnabled(!pending);
+            resultsScroll.setEnabled(!pending);
+            if (resetSearchAction != null) resetSearchAction.setEnabled(!pending);
+            updateBatchEditAction();
+        }
+
+        private void updateSearchAction() {
+            if (searchAction == null) return;
+            searchAction.setText(AppLocalization.text(RuntimeActivity.this,
+                    hasSearchBaseline ? "Lọc tiếp" : "Tìm kiếm"));
+            String hint = AppLocalization.text(RuntimeActivity.this,
+                    hasSearchBaseline ? "Giá trị hiện tại" : "Giá trị số");
+            android.text.SpannableString styledHint = new android.text.SpannableString(hint);
+            if (!hint.isEmpty()) {
+                styledHint.setSpan(new android.text.style.AbsoluteSizeSpan(14, true),
+                        0, hint.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            query.setHint(styledHint);
+            if (resetSearchAction != null)
+                resetSearchAction.setVisibility(hasSearchBaseline && !historyMode
+                        ? View.VISIBLE : View.GONE);
+            searchAction.setEnabled(!searchRequestPending);
+            searchAction.setAlpha(searchRequestPending ? 0.62f : 1f);
+            query.setEnabled(!searchRequestPending);
+            if (resetSearchAction != null)
+                resetSearchAction.setEnabled(!searchRequestPending);
+        }
+
+        private void resetSearch() {
+            if (searchRequestPending) return;
+            hasSearchBaseline = false;
+            hasRefinedSearch = false;
+            initialSearchTotal = 0;
+            query.setText("");
+            query.setError(null);
             selectedCandidateIds.clear();
             candidateValues.clear();
+            liveValueViews.clear();
+            results.removeAllViews();
+            status.setText("");
             updateBatchEditAction();
             updatePager(0, 1);
-            currentPage = 0;
-            sendMemoryEditorRequest(1, value, 0, "", selectedFilter, 0, this::showResults);
+            updateSearchAction();
         }
 
         private void showMemoryTypeFilter() {
@@ -2497,6 +2791,14 @@ public class RuntimeActivity extends LocalizedActivity {
             selectedCandidateIds.clear();
             candidateValues.clear();
             updateBatchEditAction();
+            if (hasSearchBaseline) {
+                currentPage = 0;
+                requestPage(0);
+                return;
+            }
+            hasRefinedSearch = false;
+            initialSearchTotal = 0;
+            updateSearchAction();
             if (!query.getText().toString().trim().isEmpty()) runSearch();
             else {
                 results.removeAllViews();
@@ -2517,7 +2819,7 @@ public class RuntimeActivity extends LocalizedActivity {
 
         private void updateBatchEditAction() {
             if (batchEditAction == null) return;
-            boolean enabled = !selectedCandidateIds.isEmpty();
+            boolean enabled = !searchRequestPending && !selectedCandidateIds.isEmpty();
             batchEditAction.setEnabled(enabled);
             batchEditAction.setVisibility(enabled ? View.VISIBLE : View.GONE);
             batchEditAction.setAlpha(1f);
@@ -2549,8 +2851,10 @@ public class RuntimeActivity extends LocalizedActivity {
             if (pageIndex < 0 || pageIndex >= currentPageCount) return;
             int operation = historyMode
                     ? BluetoothProtocol.MEMORY_EDITOR_HISTORY_PAGE : 5;
-            sendMemoryEditorRequest(operation, "", 0, "", selectedFilter,
+            String requestedFilter = selectedFilter;
+            sendMemoryEditorRequest(operation, "", 0, "", requestedFilter,
                     pageIndex, reply -> {
+                        if (!requestedFilter.equals(selectedFilter)) return;
                         if (historyMode && reply.success) {
                             historyTotal = reply.total;
                             updateModeTabs();
@@ -2565,7 +2869,7 @@ public class RuntimeActivity extends LocalizedActivity {
                 liveValueViews.clear();
                 status.setText(AppLocalization.text(RuntimeActivity.this, reply.message));
                 updatePager(0, 1);
-                resultsScroll.post(this::updateVisibleResultGlassSurfaces);
+                pendingRestoreScrollY = -1;
                 return;
             }
             if (historyMode) {
@@ -2591,7 +2895,7 @@ public class RuntimeActivity extends LocalizedActivity {
                         == Configuration.ORIENTATION_LANDSCAPE;
                 empty.setPadding(0, dp(landscape ? 16 : 32), 0, dp(landscape ? 16 : 32));
                 results.addView(empty);
-                resultsScroll.post(this::updateVisibleResultGlassSurfaces);
+                pendingRestoreScrollY = -1;
                 return;
             }
             boolean landscape = getResources().getConfiguration().orientation
@@ -2670,19 +2974,13 @@ public class RuntimeActivity extends LocalizedActivity {
                 LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 rowParams.bottomMargin = dp(landscape ? 4 : 7);
-                View rowSurface = row;
-                if (frostedGlassActive) {
-                    RuntimeGlassSurface glassRow = createRuntimeGlassSurface(
-                            18, GlassEffectLevels.LEVEL_2);
-                    glassRow.setViewportGatedBlurUpdates(true);
-                    glassRow.setContent(row);
-                    rowSurface = glassRow;
-                }
-                results.addView(rowSurface, rowParams);
+                results.addView(row, rowParams);
                 Runnable updateSelectedAppearance = () -> row.setBackground(roundDrawable(
                         frostedGlassActive
-                                ? checkbox.isChecked() ? 0x22FFFFFF
-                                        : row.hasFocus() ? 0x333A4A63 : 0x22192434
+                                ? checkbox.isChecked() ? 0x40FFFFFF
+                                        : row.hasFocus()
+                                                ? GlassEffectLevels.FOCUSED_ROW_OVERLAY_COLOR
+                                                : MEMORY_GLASS_STATIC_FILL
                                 : checkbox.isChecked() ? 0x553A4A63 : DIALOG_ROW_COLOR,
                         dp(frostedGlassActive ? 18 : 16),
                         frostedGlassActive ? Color.TRANSPARENT
@@ -2697,19 +2995,10 @@ public class RuntimeActivity extends LocalizedActivity {
                 });
                 row.setOnClickListener(view -> checkbox.setChecked(!checkbox.isChecked()));
             }
-            resultsScroll.post(this::updateVisibleResultGlassSurfaces);
-        }
-
-        private void updateVisibleResultGlassSurfaces() {
-            if (results == null || resultsScroll == null) return;
-            boolean editorVisible = activityResumed && dialog.isShowing();
-            for (int index = 0; index < results.getChildCount(); index++) {
-                View child = results.getChildAt(index);
-                if (child instanceof RuntimeGlassSurface) {
-                    RuntimeGlassSurface glass = (RuntimeGlassSurface) child;
-                    glass.setBlurAutoUpdate(editorVisible
-                            && isRuntimeGlassSurfaceVisible(glass));
-                }
+            if (pendingRestoreScrollY >= 0) {
+                int restoreY = pendingRestoreScrollY;
+                pendingRestoreScrollY = -1;
+                resultsScroll.post(() -> resultsScroll.scrollTo(0, restoreY));
             }
         }
 
@@ -2720,6 +3009,11 @@ public class RuntimeActivity extends LocalizedActivity {
         }
 
         private String resultCountLabel(int total) {
+            if (!historyMode && hasRefinedSearch) {
+                if (AppLocalization.isEnglish(RuntimeActivity.this))
+                    return total + "/" + initialSearchTotal + " results";
+                return total + "/" + initialSearchTotal + " kết quả";
+            }
             return memoryResultCount(total);
         }
 
@@ -2876,6 +3170,13 @@ public class RuntimeActivity extends LocalizedActivity {
                     selectedValue = currentValue;
             }
             return selectedValue;
+        }
+
+        private MemoryEditorSessionSnapshot snapshotSession() {
+            return new MemoryEditorSessionSnapshot(query.getText().toString(), selectedFilter,
+                    currentPage, currentPageCount, initialSearchTotal, historyTotal,
+                    resultsScroll == null ? 0 : resultsScroll.getScrollY(), historyMode,
+                    hasSearchBaseline, hasRefinedSearch, selectedCandidateIds, candidateValues);
         }
 
         private void close() {
@@ -4288,6 +4589,7 @@ public class RuntimeActivity extends LocalizedActivity {
                     SessionLog.begin(
                             sessionLogRoot(), work, header, android.os.Process.myPid());
                     sessionLogStarted = true;
+                    flushPendingAudioDiagnostics();
                     recordRuntimeState("runtime-start");
                     backgroundServiceHandler.removeCallbacks(memoryDiagnosticsRunnable);
                     backgroundServiceHandler.postDelayed(memoryDiagnosticsRunnable, 60_000L);
@@ -4372,6 +4674,7 @@ public class RuntimeActivity extends LocalizedActivity {
                     + (sharedFramebuffer != null) + " capacity="
                     + sharedFramebufferCapacity);
             launchArguments.add("--j2mex-render-scale=" + renderScale);
+            launchArguments.add("--j2mex-bitmap-upscale=" + gameSettings.bitmapUpscalingMode);
             launchArguments.add("--j2mex-shared-framebuffer="
                     + (sharedFramebuffer != null));
             screen.setRenderScale(renderScale);
@@ -5119,6 +5422,27 @@ public class RuntimeActivity extends LocalizedActivity {
             SessionLog.append(sessionLogRoot(), line);
         } catch (IOException error) {
             android.util.Log.w("FreeJ2ME", "Cannot append runtime diagnostic log", error);
+        }
+    }
+
+    private void appendAudioDiagnostic(String message) {
+        if (!debugLogsEnabled || message == null) return;
+        synchronized (audioDiagnosticLock) {
+            if (!sessionLogStarted) {
+                if (pendingAudioDiagnostics.size() < 32)
+                    pendingAudioDiagnostics.add(message);
+                return;
+            }
+            appendSessionLog("[audio-midi] " + message);
+        }
+    }
+
+    private void flushPendingAudioDiagnostics() {
+        synchronized (audioDiagnosticLock) {
+            if (!sessionLogStarted) return;
+            for (String message : pendingAudioDiagnostics)
+                appendSessionLog("[audio-midi] " + message);
+            pendingAudioDiagnostics.clear();
         }
     }
 

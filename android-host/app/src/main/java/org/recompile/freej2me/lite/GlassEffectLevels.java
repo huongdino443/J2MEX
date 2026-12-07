@@ -9,7 +9,8 @@ public final class GlassEffectLevels {
     public static final int POPUP = LEVEL_1;
     public static final int HEADER_CONTROLS = LEVEL_1;
     public static final int MORE_CARDS = LEVEL_1;
-    public static final int ACTIVE_NEUTRAL_OVERLAY_COLOR = 0x33808080;
+    public static final int FOCUSED_ROW_OVERLAY_COLOR = 0x2BFFFFFF;
+    public static final int ACTIVE_NEUTRAL_OVERLAY_COLOR = FOCUSED_ROW_OVERLAY_COLOR;
     private static final float COMMON_BLUR_RADIUS = 22f;
     private static final int LEVEL_1_OVERLAY_COLOR = 0x26181818;
     private static final int LEVEL_2_OVERLAY_COLOR = 0x33FFFFFF;

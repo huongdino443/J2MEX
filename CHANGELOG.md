@@ -1,5 +1,24 @@
 # J2MEX Changelog
 
+## J2MEX 0.1.9
+
+#### Audio and MIDI
+
+- Replace the hand-wired MIDI playback path with native Sonivox synthesis.
+- Add shared sound-bank selection and improve audio file discovery and player handling.
+
+#### Graphics and display
+
+- Add pixel-art upscaling options and improve canvas scaling controls.
+- Improve Vietnamese bitmap font rendering and M3G/Micro3D compatibility.
+
+#### Interface
+
+- Improve game settings, file management, and library interactions.
+- Show background-running games with a centered play-circle indicator.
+
+**Install this update over 0.1.8 without uninstalling; existing app and game data will be retained.**
+
 ## J2MEX 0.1.8
 
 #### Rendering

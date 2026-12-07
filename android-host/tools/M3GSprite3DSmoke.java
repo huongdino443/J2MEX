@@ -169,6 +169,36 @@ public final class M3GSprite3DSmoke {
         depthGraphics.releaseTarget();
         require((depthTarget.pixels[32*64+32]&0xffffff)==0x00ff00,
                 "A fully transparent Sprite3D texel occluded farther geometry");
-        System.out.println("M3GSprite3DSmoke: crop, one-unit world sizing, perspective distance and fixed-pixel sizing passed");
+
+        byte[] flowerPixels=new byte[4*4*4];
+        for(int pixel=0;pixel<16;pixel++) {
+            int offset=pixel*4;
+            flowerPixels[offset]=0;
+            flowerPixels[offset+1]=(byte)255;
+            flowerPixels[offset+2]=0;
+            flowerPixels[offset+3]=(byte)255;
+        }
+        flowerPixels[3]=0;
+        Appearance flowerAppearance=new Appearance();
+        Sprite3D flower=new Sprite3D(true,
+                new Image2D(Image2D.RGBA,4,4,flowerPixels),flowerAppearance);
+        flower.setTranslation(0,0,-4);
+        Mesh foregroundSnake=new Mesh(triangle(-2,0xffff0000),
+                new IndexBuffer[]{new TriangleStripArray(new int[]{0,1,2},new int[]{3})},
+                new Appearance[]{greenAppearance});
+        CaptureGraphics orderingTarget=new CaptureGraphics(64,64);
+        Graphics3D orderingGraphics=new Graphics3D();
+        orderingGraphics.bindTarget(orderingTarget,true,0);
+        orderingGraphics.setViewport(0,0,64,64);
+        orderingGraphics.setCamera(camera,new Transform());
+        World orderingWorld=new World();
+        orderingWorld.setActiveCamera(camera);
+        orderingWorld.addChild(foregroundSnake);
+        orderingWorld.addChild(flower);
+        orderingGraphics.render(orderingWorld);
+        orderingGraphics.releaseTarget();
+        require((orderingTarget.pixels[32*64+32]&0xffffff)==0xff0000,
+                "A foreground mesh must occlude a deferred Sprite3D using the shared depth buffer");
+        System.out.println("M3GSprite3DSmoke: crop, sprite sizing, alpha threshold and mesh/sprite depth ordering passed");
     }
 }

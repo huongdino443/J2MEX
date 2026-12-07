@@ -26,7 +26,7 @@ final class AndroidSystemFontServer implements Runnable {
     private static final int MAX_TEXT_BYTES = 1024 * 1024;
     private static final int MAX_BITMAP_DIMENSION = 4096;
     private static final int TEXT_RASTER_Y_OFFSET_PX = 1;
-    private static final int COREBRIDGE_BITMAP_TOP_OFFSET_PX = -12;
+    private static final int COREBRIDGE_BITMAP_TOP_OFFSET_PX = -13;
 
     private final ServerSocket server;
     private final String token;

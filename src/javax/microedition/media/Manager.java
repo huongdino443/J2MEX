@@ -53,7 +53,7 @@ return new String[]{"audio/midi", "audio/x-wav", "audio/amr", "audio/mpeg"};
 	
 	public static String[] getSupportedProtocols(String content_type)
 	{
-if(AudioBridge.isAvailable() && Mobile.sound) return new String[]{"http", "https"};
+if(AudioBridge.isAvailable() && Mobile.sound) return new String[]{"file", "http", "https"};
 return new String[]{};
 	}
 	

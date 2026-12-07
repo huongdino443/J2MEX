@@ -459,42 +459,25 @@ public final class GamepadEditorActivity extends LocalizedActivity {
     }
 
     private final class ToolHub extends View {
-        private final Paint iconPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.drawable.Drawable appGridIcon;
+        private final android.graphics.drawable.Drawable closeIcon;
 
         ToolHub() {
             super(GamepadEditorActivity.this);
+            appGridIcon = getDrawable(R.drawable.google_icon_apps).mutate();
+            closeIcon = getDrawable(R.drawable.google_icon_close).mutate();
             setClickable(true);
         }
 
         @Override protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
-            float cx = getWidth() / 2f;
-            float cy = getHeight() / 2f;
-            iconPaint.setColor(TOOL_TEXT);
-            iconPaint.setStyle(Paint.Style.STROKE);
-            iconPaint.setStrokeWidth(dp(2));
-            iconPaint.setStrokeCap(Paint.Cap.ROUND);
-            if (toolMenuOpen) {
-                float offset = dp(7);
-                iconPaint.setColor(TOOL_TEXT_ON_ACCENT);
-                canvas.drawLine(cx - offset, cy - offset, cx + offset, cy + offset,
-                        iconPaint);
-                canvas.drawLine(cx + offset, cy - offset, cx - offset, cy + offset,
-                        iconPaint);
-            } else {
-                iconPaint.setStyle(Paint.Style.FILL);
-                float size = dp(7);
-                float gap = dp(4);
-                for (int row = -1; row <= 1; row += 2) {
-                    for (int column = -1; column <= 1; column += 2) {
-                        float centerX = cx + column * (size + gap) / 2f;
-                        float centerY = cy + row * (size + gap) / 2f;
-                        canvas.drawRoundRect(centerX - size / 2f, centerY - size / 2f,
-                                centerX + size / 2f, centerY + size / 2f,
-                                dp(1.5f), dp(1.5f), iconPaint);
-                    }
-                }
-            }
+            android.graphics.drawable.Drawable icon = toolMenuOpen ? closeIcon : appGridIcon;
+            icon.setTint(toolMenuOpen ? TOOL_TEXT_ON_ACCENT : TOOL_TEXT);
+            int size = dp(24);
+            int left = (getWidth() - size) / 2;
+            int top = (getHeight() - size) / 2;
+            icon.setBounds(left, top, left + size, top + size);
+            icon.draw(canvas);
         }
 
         @Override public boolean performClick() {

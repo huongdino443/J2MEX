@@ -230,14 +230,22 @@ public final class AppLocalization {
         add("Chừa chỗ cho gamepad", "Reserve space for gamepad");
         add("Canvas neo phía trên và không chồng lên gamepad",
                 "Keep the canvas above the gamepad.");
+        add("Kéo giãn toàn màn hình", "Stretch to full screen");
+        add("Kéo giãn Canvas phủ kín vùng hiển thị, không giữ tỷ lệ khung hình.",
+                "Stretch the canvas to fill the display area without preserving its aspect ratio.");
         add("Đường bao", "Canvas border");
         add("Vị trí Canvas", "Canvas position");
         add("Tỷ lệ Canvas", "Canvas scale");
         add("Độ phân giải tăng cường", "Enhanced resolution");
+        add("Đồ hoạ 2D nâng cao", "Advanced 2D graphics");
+        add("Song tuyến tính", "Bilinear");
+        add("MMPX", "MMPX");
+        add("xBR Lv3", "xBR Lv3");
         add("Mặc định", "Default");
         add("Tự động", "Auto");
-        add("Font bitmap tiếng Việt", "Vietnamese bitmap font");
+        add("Font chữ bitmap", "Bitmap font");
         add("Bộ lọc", "Filter");
+        add("Không", "Off");
         add("Không dùng", "None");
         add("CRT Grid", "CRT Grid");
         add("LCD", "LCD");
@@ -477,6 +485,12 @@ public final class AppLocalization {
         add("Tìm giá trị số trong heap Java của MIDlet đang chạy. Kết quả bị giới hạn để tránh làm chậm game.",
                 "Search numeric values in the running MIDlet's Java heap. Results are bounded to limit impact on gameplay.");
         add("Tìm kiếm", "Search");
+        add("Lọc tiếp", "Refine");
+        add("Tìm mới", "New search");
+        add("Giá trị hiện tại", "Current value");
+        add("Còn", "Remaining");
+        add("Đang lọc…", "Refining…");
+        add("Giữ để tạm ẩn", "Hold to temporarily hide");
         add("Đã sửa", "Edited");
         add("Gốc", "Original");
         add("Chưa có giá trị nào được sửa.", "No values have been edited yet.");

@@ -31,6 +31,10 @@ final class GameSettings {
     static final int RENDER_RESOLUTION_3X = 3;
     static final int RENDER_RESOLUTION_4X = 4;
     static final int MAX_RENDER_RESOLUTION_SCALE = 4;
+    static final int BITMAP_UPSCALING_NEAREST = 0;
+    static final int BITMAP_UPSCALING_BILINEAR = 1;
+    static final int BITMAP_UPSCALING_MMPX = 2;
+    static final int BITMAP_UPSCALING_XBR_LV3 = 3;
     private static final long MAX_RENDER_FRAME_PIXELS = 2_000_000L;
 
     int canvasWidth = DEFAULT_WIDTH;
@@ -39,7 +43,9 @@ final class GameSettings {
     int orientationMode = ORIENTATION_SYSTEM;
     int canvasScale = 100;
     int renderResolutionMode = RENDER_RESOLUTION_DEFAULT;
+    int bitmapUpscalingMode = BITMAP_UPSCALING_NEAREST;
     boolean reserveGamepadArea = true;
+    boolean canvasStretchToFill;
     boolean canvasOutlineEnabled = true;
     boolean touchEnabled = true;
     boolean gamepadEnabled = true;
@@ -64,8 +70,12 @@ final class GameSettings {
                 100, 50, 100);
         settings.renderResolutionMode = renderResolutionModeFromProperty(
                 preferences.getProperty("render_resolution_mode"));
+        settings.bitmapUpscalingMode = bitmapUpscalingModeFromProperty(
+                preferences.getProperty("bitmap_upscaling_mode"));
         settings.reserveGamepadArea = booleanProperty(
                 preferences, "reserve_gamepad_area", true);
+        settings.canvasStretchToFill = booleanProperty(
+                preferences, "canvas_stretch_to_fill", false);
         settings.canvasOutlineEnabled = booleanProperty(
                 preferences, "canvas_outline_enabled", true);
         settings.touchEnabled = booleanProperty(preferences, "touch_enabled", true);
@@ -89,7 +99,10 @@ final class GameSettings {
         values.setProperty("canvas_scale", Integer.toString(canvasScale));
         values.setProperty("render_resolution_mode",
                 renderResolutionModeName(renderResolutionMode));
+        values.setProperty("bitmap_upscaling_mode",
+                bitmapUpscalingModeName(bitmapUpscalingMode));
         values.setProperty("reserve_gamepad_area", Boolean.toString(reserveGamepadArea));
+        values.setProperty("canvas_stretch_to_fill", Boolean.toString(canvasStretchToFill));
         values.setProperty("canvas_outline_enabled", Boolean.toString(canvasOutlineEnabled));
         values.setProperty("touch_enabled", Boolean.toString(touchEnabled));
         values.setProperty("gamepad_enabled", Boolean.toString(gamepadEnabled));
@@ -194,6 +207,22 @@ final class GameSettings {
             case RENDER_RESOLUTION_3X: return "3x";
             case RENDER_RESOLUTION_4X: return "4x";
             default: return "default";
+        }
+    }
+
+    static int bitmapUpscalingModeFromProperty(String value) {
+        if ("bilinear".equals(value)) return BITMAP_UPSCALING_BILINEAR;
+        if ("mmpx".equals(value)) return BITMAP_UPSCALING_MMPX;
+        if ("xbr_lv3".equals(value)) return BITMAP_UPSCALING_XBR_LV3;
+        return BITMAP_UPSCALING_NEAREST;
+    }
+
+    static String bitmapUpscalingModeName(int mode) {
+        switch (mode) {
+            case BITMAP_UPSCALING_BILINEAR: return "bilinear";
+            case BITMAP_UPSCALING_MMPX: return "mmpx";
+            case BITMAP_UPSCALING_XBR_LV3: return "xbr_lv3";
+            default: return "nearest";
         }
     }
 

@@ -11,9 +11,11 @@ final class FrameView extends View implements FramePresentation {
     private final Paint paint = new Paint();
     private final RectF destination = new RectF();
     private final Pointer pointer;
+    private final boolean bitmapFontPixelMode;
     private volatile long expectedFrameIntervalNanos;
     private volatile int canvasScalePercent = 100;
     private volatile int canvasPosition;
+    private volatile boolean stretchToFill;
     private volatile boolean pointerInputEnabled = true;
     private volatile int pointerLogicalWidth;
     private volatile int pointerLogicalHeight;
@@ -22,8 +24,10 @@ final class FrameView extends View implements FramePresentation {
     private long lastDrawNanos;
     private long drawSamples, drawIntervalTotal, drawIntervalMax, missedIntervals;
     private long drawCostTotal, drawCostMax;
-    FrameView(Context context, Pointer listener, int refreshRateHz) {
+    FrameView(Context context, Pointer listener, int refreshRateHz,
+            boolean bitmapFontPixelMode) {
         super(context); pointer = listener;
+        this.bitmapFontPixelMode = bitmapFontPixelMode;
         setRefreshRateHz(refreshRateHz);
         paint.setFilterBitmap(false); setContentDescription("Màn hình MIDlet, hỗ trợ cảm ứng");
     }
@@ -36,9 +40,11 @@ final class FrameView extends View implements FramePresentation {
     @Override public void setRefreshRateHz(int refreshRateHz) {
         expectedFrameIntervalNanos = 1_000_000_000L / Math.max(30, Math.min(240, refreshRateHz));
     }
-    @Override public void setCanvasPresentation(int scalePercent, int position) {
+    @Override public void setCanvasPresentation(int scalePercent, int position,
+            boolean stretchToFill) {
         canvasScalePercent = Math.max(50, Math.min(100, scalePercent));
         canvasPosition = Math.max(0, Math.min(2, position));
+        this.stretchToFill = stretchToFill;
         postInvalidateOnAnimation();
     }
     @Override public void setPointerLogicalSize(int width, int height) {
@@ -83,7 +89,11 @@ final class FrameView extends View implements FramePresentation {
         lastDrawNanos = drawStarted;
         super.onDraw(canvas);
         if (bitmap == null) return;
-        paint.setFilterBitmap(renderScale > 1);
+        // Bitmap-font glyphs are already rasterized at the physical render scale.
+        // Bilinear downsampling blends their hard pixel edges into uneven strokes.
+        // Text and game artwork share this framebuffer, so preserve nearest sampling
+        // for the full frame only when the bitmap-font route is active.
+        paint.setFilterBitmap(renderScale > 1 && !bitmapFontPixelMode);
         updateDestination(bitmap.getWidth(), bitmap.getHeight());
         long drawCostStarted = System.nanoTime();
         canvas.drawBitmap(bitmap, null, destination, paint);
@@ -92,6 +102,10 @@ final class FrameView extends View implements FramePresentation {
         drawCostMax = Math.max(drawCostMax, drawCost);
     }
     private void updateDestination(int sourceWidth, int sourceHeight) {
+        if (stretchToFill) {
+            destination.set(0f, 0f, getWidth(), getHeight());
+            return;
+        }
         float scale = Math.min(getWidth() / (float) sourceWidth,
                 getHeight() / (float) sourceHeight) * canvasScalePercent / 100f;
         float width = sourceWidth * scale, height = sourceHeight * scale;

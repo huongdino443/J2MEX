@@ -7,6 +7,7 @@ import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
@@ -17,6 +18,7 @@ final class GameIconView extends View {
     private static final int SURFACE = Color.rgb(35, 43, 57);
     private static final int ACCENT = Color.rgb(185, 195, 255);
     private static final int TEXT = Color.rgb(232, 239, 247);
+    static final int BACKGROUND_RUNNING_COLOR = 0xFF00E52E;
     private static final int ROUNDED_EDGE_ALPHA_THRESHOLD = 200;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private Bitmap bitmap;
@@ -24,14 +26,17 @@ final class GameIconView extends View {
     private boolean fullBleedSquare;
     private boolean sessionIconStyle;
     private boolean glassAppearance;
+    private boolean runningInBackground;
     private float cornerRadiusDp = 14f;
     private int artworkSurface = SURFACE;
     private final Paint glassEdgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint runningScrimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     GameIconView(Context context) {
         super(context);
         glassEdgePaint.setStyle(Paint.Style.STROKE);
         glassEdgePaint.setStrokeWidth(dp(1.1f));
+        runningScrimPaint.setStyle(Paint.Style.FILL);
     }
 
     void setArtwork(Bitmap artwork, String gameTitle) {
@@ -58,6 +63,18 @@ final class GameIconView extends View {
         if (glassAppearance == enabled) return;
         glassAppearance = enabled;
         invalidate();
+    }
+
+    void setRunningInBackground(boolean running) {
+        if (runningInBackground == running) return;
+        runningInBackground = running;
+        invalidate();
+    }
+
+    static LinearGradient createGlassEdgeGradient(float top, float bottom) {
+        return new LinearGradient(0f, top, 0f, bottom,
+                new int[]{0x75F5F8FF, 0x38E8F0FC, 0x20E8F0FC, 0x50A9B6CA},
+                new float[]{0f, 0.28f, 0.72f, 1f}, Shader.TileMode.CLAMP);
     }
 
     @Override protected void onDraw(Canvas canvas) {
@@ -102,13 +119,23 @@ final class GameIconView extends View {
         } else {
             drawFallback(canvas, bounds);
         }
+        if (runningInBackground) {
+            float scrimRadius = Math.max(bounds.width(), bounds.height()) * 0.72f;
+            runningScrimPaint.setShader(null);
+            runningScrimPaint.setColor(0x80000000);
+            canvas.drawRoundRect(bounds, radius, radius, runningScrimPaint);
+            runningScrimPaint.setShader(new RadialGradient(
+                    bounds.centerX(), bounds.centerY(), scrimRadius,
+                    new int[]{0x66000000, 0x33000000, 0x00000000},
+                    new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
+            canvas.drawRoundRect(bounds, radius, radius, runningScrimPaint);
+            runningScrimPaint.setShader(null);
+        }
         canvas.restore();
 
         paint.setStyle(Paint.Style.STROKE);
         if (glassAppearance) {
-            glassEdgePaint.setShader(new LinearGradient(0f, bounds.top, 0f, bounds.bottom,
-                    new int[]{0x75F5F8FF, 0x38E8F0FC, 0x20E8F0FC, 0x50A9B6CA},
-                    new float[]{0f, 0.28f, 0.72f, 1f}, Shader.TileMode.CLAMP));
+            glassEdgePaint.setShader(createGlassEdgeGradient(bounds.top, bounds.bottom));
             canvas.drawRoundRect(bounds, radius, radius, glassEdgePaint);
             glassEdgePaint.setShader(null);
         } else {

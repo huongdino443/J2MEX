@@ -26,6 +26,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadFactory;
 import org.recompile.freej2me.protocol.AudioCachePaths;
 import org.recompile.freej2me.protocol.AudioProtocol;
 
@@ -54,10 +58,21 @@ public final class AudioBridge {
     private static final long MAX_AUDIO_BYTES = 32L * 1024L * 1024L;
     private static final AtomicInteger nextId = new AtomicInteger(1);
     private static final AtomicInteger nextSequence = new AtomicInteger(1);
+    private static final AtomicInteger activeSharedFilePlayer = new AtomicInteger();
     private static final ConcurrentHashMap<Integer, Listener> listeners =
             new ConcurrentHashMap<Integer, Listener>();
+    private static final ConcurrentHashMap<Integer, ExecutorService> playerCallbacks =
+            new ConcurrentHashMap<Integer, ExecutorService>();
     private static final ConcurrentHashMap<Integer, PlayerSource> sources =
             new ConcurrentHashMap<Integer, PlayerSource>();
+    private static final ExecutorService inputCallbacks =
+            Executors.newSingleThreadExecutor(new ThreadFactory() {
+                public Thread newThread(Runnable runnable) {
+                    Thread thread = new Thread(runnable, "J2MEX-MIDletInput");
+                    thread.setDaemon(true);
+                    return thread;
+                }
+            });
     private static volatile Transport transport;
     private static volatile File cacheDirectory;
 
@@ -65,6 +80,7 @@ public final class AudioBridge {
 
     public interface Listener {
         void onAudioEvent(int event, long value, String detail);
+        void onAudioPreparationFailed(String detail);
     }
 
     public interface Transport {
@@ -82,6 +98,95 @@ public final class AudioBridge {
 
     public static boolean isAvailable() {
         return transport != null && cacheDirectory != null;
+    }
+
+    /** Serializes MIDlet key, pointer, and player callbacks away from the socket reader. */
+    public static void dispatchCallback(Runnable callback) {
+        if (callback == null) return;
+        try {
+            inputCallbacks.execute(callback);
+        } catch (RejectedExecutionException ignored) {
+            // The runtime is already closing; queued MIDlet callbacks are no longer useful.
+        }
+    }
+
+    private static ExecutorService playerExecutor(final int playerId) {
+        return Executors.newSingleThreadExecutor(new ThreadFactory() {
+            public Thread newThread(Runnable runnable) {
+                Thread thread = new Thread(runnable, "J2MEX-Player-" + playerId);
+                thread.setDaemon(true);
+                return thread;
+            }
+        });
+    }
+
+    private static void registerListener(int playerId, Listener listener) {
+        if (listener == null) return;
+        listeners.put(playerId, listener);
+        playerCallbacks.computeIfAbsent(playerId, AudioBridge::playerExecutor);
+    }
+
+    /** Posts lifecycle events on the owning Player's queue, matching JL-Mod's per-Player callbacks. */
+    public static void dispatchPlayerCallback(int playerId, Listener listener, Runnable callback) {
+        if (callback == null) return;
+        ExecutorService executor = playerCallbacks.get(playerId);
+        if (executor == null) return;
+        try {
+            executor.execute(() -> {
+                if (listeners.get(playerId) == listener) callback.run();
+            });
+        } catch (RejectedExecutionException ignored) {
+            // The Player was closed while an event was being posted.
+        }
+    }
+
+    /** Queues the final CLOSED callback before the owning Player shuts down its executor. */
+    public static void dispatchPlayerCloseCallback(int playerId, Runnable callback) {
+        if (callback == null) return;
+        ExecutorService executor = playerCallbacks.get(playerId);
+        if (executor == null) {
+            dispatchCallback(callback);
+            return;
+        }
+        try {
+            executor.execute(callback);
+        } catch (RejectedExecutionException ignored) {
+            dispatchCallback(callback);
+        }
+    }
+
+    /** Marks the newest shared-storage track so a late event from an older track cannot reset its UI. */
+    public static void markPlayerStarting(int playerId) {
+        PlayerSource source = sources.get(playerId);
+        if (source != null && source.isSharedFileLocator()) {
+            int previousId = activeSharedFilePlayer.getAndSet(playerId);
+            System.out.println("[audio-lifecycle] active-file player=" + playerId
+                    + " previous=" + previousId);
+        }
+    }
+
+    /** Non-file Players mix independently; only shared-storage file tracks have one active owner. */
+    public static boolean isCurrentSharedFilePlayer(int playerId) {
+        PlayerSource source = sources.get(playerId);
+        if (source == null || !source.isSharedFileLocator()) return true;
+        int activeId = activeSharedFilePlayer.get();
+        return activeId == 0 || activeId == playerId;
+    }
+
+    public static int activeSharedFilePlayerId() {
+        return activeSharedFilePlayer.get();
+    }
+
+    private static String eventName(int event) {
+        switch (event) {
+            case PREPARED: return "prepared";
+            case STARTED: return "started";
+            case STOPPED: return "stopped";
+            case COMPLETED: return "completed";
+            case ERROR: return "error";
+            case SEEK_COMPLETE: return "seek-complete";
+            default: return "event-" + event;
+        }
     }
 
     public static int createPlayer(InputStream input, String contentType, Listener listener) throws IOException {
@@ -119,13 +224,12 @@ public final class AudioBridge {
 
         sources.put(id, new PlayerSource(false, contentType == null ? "" : contentType,
                 complete.getCanonicalPath()));
-        if (listener != null) listeners.put(id, listener);
+        registerListener(id, listener);
         try {
             host.send(CREATE_STREAM, id, contentType == null ? "" : contentType,
                     complete.getCanonicalPath(), 0L, 0, 0);
         } catch (IOException error) {
-            listeners.remove(id);
-            sources.remove(id);
+            forget(id);
             complete.delete();
             throw error;
         }
@@ -138,12 +242,11 @@ public final class AudioBridge {
         if (host == null) throw new IOException("Android audio host is unavailable");
         int id = allocateId();
         sources.put(id, new PlayerSource(true, locator, ""));
-        if (listener != null) listeners.put(id, listener);
+        registerListener(id, listener);
         try {
             host.send(CREATE_LOCATOR, id, locator, "", 0L, 0, 0);
         } catch (IOException error) {
-            listeners.remove(id);
-            sources.remove(id);
+            forget(id);
             throw error;
         }
         return id;
@@ -160,7 +263,7 @@ public final class AudioBridge {
             if (directory == null || !AudioCachePaths.isPrivateFile(directory, file) || !file.isFile())
                 throw new IOException("Cached audio source is unavailable");
         }
-        if (listener != null) listeners.put(playerId, listener);
+        registerListener(playerId, listener);
         host.send(source.locator ? CREATE_LOCATOR : CREATE_STREAM, playerId,
                 source.typeOrLocator, source.path, 0L, 0, 0);
     }
@@ -173,6 +276,9 @@ public final class AudioBridge {
             this.locator = locator;
             this.typeOrLocator = typeOrLocator;
             this.path = path;
+        }
+        boolean isSharedFileLocator() {
+            return locator && typeOrLocator.regionMatches(true, 0, "file:", 0, 5);
         }
     }
 
@@ -263,12 +369,30 @@ public final class AudioBridge {
 
     public static void dispatchEvent(int event, int playerId, long value, String detail) {
         Listener listener = listeners.get(playerId);
-        if (listener != null) listener.onAudioEvent(event, value, detail == null ? "" : detail);
+        if (listener == null) return;
+        String safeDetail = detail == null ? "" : detail;
+        PlayerSource source = sources.get(playerId);
+        if (source != null && source.isSharedFileLocator()) {
+            System.out.println("[audio-lifecycle] host-event player=" + playerId
+                    + " event=" + eventName(event)
+                    + " current=" + isCurrentSharedFilePlayer(playerId)
+                    + " owner=" + activeSharedFilePlayerId()
+                    + (safeDetail.length() == 0 ? "" : " detail=" + safeDetail));
+        }
+        if (event == PREPARED) {
+            listener.onAudioEvent(event, value, safeDetail);
+            return;
+        }
+        if (event == ERROR) listener.onAudioPreparationFailed(safeDetail);
+        dispatchPlayerCallback(playerId, listener,
+                () -> listener.onAudioEvent(event, value, safeDetail));
     }
 
     public static void forget(int playerId) {
         listeners.remove(playerId);
         sources.remove(playerId);
+        ExecutorService executor = playerCallbacks.remove(playerId);
+        if (executor != null) executor.shutdown();
     }
 
     public static void closeAll() {
@@ -277,5 +401,8 @@ public final class AudioBridge {
         for (Integer id : ids) command(RELEASE, id.intValue());
         listeners.clear();
         sources.clear();
+        for (ExecutorService executor : playerCallbacks.values()) executor.shutdownNow();
+        playerCallbacks.clear();
+        inputCallbacks.shutdownNow();
     }
 }

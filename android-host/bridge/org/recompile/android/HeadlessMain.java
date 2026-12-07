@@ -28,6 +28,7 @@ import org.recompile.freej2me.protocol.RuntimeHostProtocol;
 import org.recompile.freej2me.protocol.BluetoothProtocol;
 import org.recompile.freej2me.protocol.JarManifestReader;
 import org.recompile.mobile.BluetoothBridge;
+import org.recompile.mobile.BitmapUpscaling;
 
 /** Java SE side. No desktop Window, Cacio, Android classes, or JAR-to-DEX. */
 public final class HeadlessMain {
@@ -46,6 +47,7 @@ public final class HeadlessMain {
             "--j2mex-memory-diagnostics=";
     private static final String SHARED_STORAGE_ARGUMENT = "--j2mex-shared-storage=";
     private static final String RENDER_SCALE_ARGUMENT = "--j2mex-render-scale=";
+    private static final String BITMAP_UPSCALING_ARGUMENT = "--j2mex-bitmap-upscale=";
     private static final String SHARED_FRAMEBUFFER_ARGUMENT =
             "--j2mex-shared-framebuffer=";
 
@@ -183,6 +185,7 @@ public final class HeadlessMain {
         boolean memoryDiagnosticsEnabled = false;
         boolean sharedFramebufferEnabled = false;
         int renderScale = RenderResolution.DEFAULT_SCALE;
+        int bitmapUpscalingMode = BitmapUpscaling.NEAREST;
         String uiLanguage = "en";
         String selectedMidletClass = null;
         String sharedStoragePath = "";
@@ -193,6 +196,17 @@ public final class HeadlessMain {
             if (!"true".equalsIgnoreCase(value) && !"false".equalsIgnoreCase(value))
                 throw new IllegalArgumentException("Invalid shared framebuffer setting: " + value);
             sharedFramebufferEnabled = Boolean.parseBoolean(value);
+            launchArgumentCount--;
+        }
+        if (launchArgumentCount > 10
+                && args[launchArgumentCount - 1].startsWith(BITMAP_UPSCALING_ARGUMENT)) {
+            bitmapUpscalingMode = Integer.parseInt(args[launchArgumentCount - 1]
+                    .substring(BITMAP_UPSCALING_ARGUMENT.length()));
+            if (bitmapUpscalingMode < BitmapUpscaling.NEAREST
+                    || bitmapUpscalingMode > BitmapUpscaling.XBR_LV3) {
+                throw new IllegalArgumentException(
+                        "Invalid bitmap upscaling setting: " + bitmapUpscalingMode);
+            }
             launchArgumentCount--;
         }
         if (launchArgumentCount > 10
@@ -246,6 +260,7 @@ public final class HeadlessMain {
                     + "optionally followed by runtime settings and shared storage flags");
         System.setProperty("j2mex.ui.language", "vi".equalsIgnoreCase(uiLanguage) ? "vi" : "en");
         RenderResolution.setEffectiveScale(renderScale);
+        BitmapUpscaling.configure(bitmapUpscalingMode, renderScale);
         System.setProperty("j2mex.render.profile", Boolean.toString(renderProfileEnabled));
         Canvas.setPointerInputEnabled(touchInputEnabled);
         String deviceLocale = applyDeviceLocale(args.length >= 9
@@ -609,17 +624,21 @@ public final class HeadlessMain {
             status(2, "JAR loaded; invoking MIDlet.startApp()");
             new Thread(platform::runJar, "MIDletStarter").start();
             DataInputStream input = new DataInputStream(socket.getInputStream());
-            boolean pointerFailureReported = false;
+            AtomicBoolean pointerFailureReported = new AtomicBoolean();
             while (running) {
                 int command = input.readUnsignedByte();
                 if (command == 9) break;
                 if (command == 1 || command == 2) {
+                    final int inputCommand = command;
                     int key = input.readInt();
-                    if (Mobile.getDisplay() != null && Mobile.getDisplay().getCurrent() != null) {
-                        if (command == 1) platform.keyPressed(key); else platform.keyReleased(key);
-                    }
+                    AudioBridge.dispatchCallback(() -> {
+                        if (Mobile.getDisplay() != null && Mobile.getDisplay().getCurrent() != null) {
+                            if (inputCommand == 1) platform.keyPressed(key); else platform.keyReleased(key);
+                        }
+                    });
                 } else if (command >= 3 && command <= 5) {
                     int x = input.readInt(), y = input.readInt();
+                    AudioBridge.dispatchCallback(() -> {
                     if (Mobile.getDisplay() != null && Mobile.getDisplay().getCurrent() != null) {
                         long dispatchStartedAt = System.nanoTime();
                         String action = command == 3 ? "pointer-down"
@@ -633,13 +652,13 @@ public final class HeadlessMain {
                                     + " duration-us=" + ((System.nanoTime() - dispatchStartedAt) / 1000L));
                         } catch (RuntimeException inputFailure) {
                             // A broken MIDlet pointer callback must not kill the engine event pump.
-                            if (!pointerFailureReported) {
+                            if (pointerFailureReported.compareAndSet(false, true)) {
                                 System.err.println("MIDlet pointer callback failed; input event ignored");
                                 inputFailure.printStackTrace();
-                                pointerFailureReported = true;
                             }
                         }
                     }
+                    });
                 } else if (command == 6) {
                     int requestId = input.readInt();
                     platform.updateTextInput(requestId, readText(input));
@@ -721,7 +740,7 @@ public final class HeadlessMain {
                                         "Trình sửa bộ nhớ phải được mở trước.");
                     } else if (operation == 5) {
                         result = MemoryEditorGuard.isEditorOpen()
-                                ? memoryEditor.page(pageIndex)
+                                ? memoryEditor.page(pageIndex, typeFilter)
                                 : ManagedMemoryEditor.notice(false,
                                         "Trình sửa bộ nhớ phải được mở trước.");
                     } else if (operation == 6) {

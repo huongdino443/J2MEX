@@ -73,6 +73,14 @@ public final class ManagedMemoryEditorSmoke {
             }
             if (!foundLiveInstance || liveHistory.total != 2)
                 throw new AssertionError("Search/refine cleared or merged the edit history");
+            int[] liveCounters = (int[]) fixtureClass.getField("counters").get(fixture);
+            liveCounters[0] = 3000;
+            ManagedMemoryEditor.Result refinedAgain = editor.search("3000", true);
+            if (!refinedAgain.success || refinedAgain.total != 1
+                    || !"3000".equals(refinedAgain.entries.get(0).value)
+                    || !"Chưa truy được nguồn".equals(
+                            refinedAgain.entries.get(0).referenceKind))
+                throw new AssertionError("Repeated refine did not isolate the live array value");
 
             ManagedMemoryEditor.Result unsigned = editor.search("60000", false, "UInt16", 0);
             if (!unsigned.success || unsigned.total != 3)
@@ -125,6 +133,24 @@ public final class ManagedMemoryEditorSmoke {
                     throw new AssertionError("Re-editing replaced the first original value");
             }
 
+            ManagedMemoryEditor.Result filterBaseline =
+                    editor.search("40000", false, "All", 0);
+            if (!filterBaseline.success || filterBaseline.total != 1
+                    || !"UInt16".equals(filterBaseline.entries.get(0).type))
+                throw new AssertionError("All-types baseline was not created for filter test");
+            ManagedMemoryEditor.Result filteredTypeView = editor.page(0, "Int32");
+            if (!filteredTypeView.success || filteredTypeView.total != 0)
+                throw new AssertionError("Type filter did not narrow the existing result view");
+            ManagedMemoryEditor.Result restoredTypeView = editor.page(0, "All");
+            if (!restoredTypeView.success || restoredTypeView.total != 1
+                    || !"40000".equals(restoredTypeView.entries.get(0).value))
+                throw new AssertionError("Changing the type view discarded the search session");
+            fixtureClass.getField("characterValue").setChar(fixture, (char) 41000);
+            ManagedMemoryEditor.Result refinedAfterTypeChange =
+                    editor.search("41000", true, "All", 0);
+            if (!refinedAfterTypeChange.success || refinedAfterTypeChange.total != 1)
+                throw new AssertionError("Type filter change reset the baseline before refine");
+
             ManagedMemoryEditor.Result firstPage =
                     editor.search("7777", false, "Int32", 0);
             if (!firstPage.success || firstPage.total != 205 || firstPage.entries.size() != 100
@@ -152,6 +178,7 @@ public final class ManagedMemoryEditorSmoke {
                     editor.search("200", false, "Int32", 0);
             if (!repeatedSearch.success || repeatedSearch.total != 1)
                 throw new AssertionError("A fresh search could not find the edited value");
+            int retainedSearchCandidateId = repeatedSearch.entries.get(0).id;
             String repeatedLocation = repeatedSearch.entries.get(0).location;
             editor.edit(repeatedSearch.entries.get(0).id, "250");
             ManagedMemoryEditor.Result repeatedEditHistory = editor.historyPage(0);
@@ -169,6 +196,10 @@ public final class ManagedMemoryEditorSmoke {
             MemoryEditorGuard.closeEditor();
             if (!MemoryEditorGuard.openEditor(true))
                 throw new AssertionError("Memory editor did not reopen in the same game session");
+            ManagedMemoryEditor.Result reopenedSearch = editor.page(0, "Int32");
+            if (!reopenedSearch.success || reopenedSearch.total != 1
+                    || reopenedSearch.entries.get(0).id != retainedSearchCandidateId)
+                throw new AssertionError("Search candidates were lost after close and reopen");
             ManagedMemoryEditor.Result reopenedHistory = editor.historyPage(0);
             boolean retainedEditedValue = false;
             for (ManagedMemoryEditor.Entry entry : reopenedHistory.entries)

@@ -1,0 +1,8 @@
+Manifest-Version: 1.0
+MIDlet-Name: J2MEX Font Atlas Test
+MIDlet-Version: 1.0
+MIDlet-Vendor: J2MEX Test
+MIDlet-1: Font Atlas Test,,FontAtlasTestMIDlet
+MicroEdition-Profile: MIDP-2.0
+MicroEdition-Configuration: CLDC-1.1
+

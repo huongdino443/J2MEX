@@ -13,6 +13,9 @@ if [ "$M3G_GPU_DEPTH_DIAGNOSTIC" != "0" ] \
 fi
 rm -rf build/engine build/bridge
 mkdir -p build/{engine,bridge,sample,network-test,fileconnection-test,lcdui-test,lcdui-matrix,native-input-test,clone-owner-test,clone-jar-test,canvas-visibility-test,canvas-paint-notify-fixture,canvas-paint-notify-test,audio-test,framebuffer-test,font-mask-test,frame-compat-test,m3g-test,micro3d-test,game-key-test} app/src/main/{assets,jniLibs/arm64-v8a}
+mkdir -p app/src/main/assets/licenses
+cp native/sonivox/LICENSE-2.0.txt app/src/main/assets/licenses/SONIVOX-APACHE-2.0.txt
+cp native/sonivox/NOTICE app/src/main/assets/licenses/SONIVOX-NOTICE.txt
 rm -f app/src/main/assets/lcdui-sample.jar
 python3 tools/test_prepare_runtime.py
 if [ ! -f build/runtime/lib/aarch64/server/libjvm.so ]; then
@@ -137,6 +140,7 @@ mkdir -p build/graphics-anchor-test
 javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar:app/src/main/assets/bridge.jar \
     -d build/graphics-anchor-test tools/PlatformGraphicsBaselineSmoke.java \
     tools/PlatformGraphicsCopyAreaSmoke.java tools/PlatformGraphicsDrawRegionSmoke.java \
+    tools/BitmapUpscalingSmoke.java \
     tools/DirectGraphicsAlphaSmoke.java tools/CreateRGBImageAlphaModeSmoke.java \
     tools/BluetoothOptionPresenceSmoke.java tools/SystemFontRenderingSmoke.java \
     tools/AndroidFontBridgeSmoke.java \
@@ -150,6 +154,9 @@ java -Djava.awt.headless=true \
 java -Djava.awt.headless=true \
     -cp app/src/main/assets/engine.jar:build/graphics-anchor-test \
     org.recompile.mobile.PlatformGraphicsDrawRegionSmoke
+java -Djava.awt.headless=true \
+    -cp app/src/main/assets/engine.jar:build/graphics-anchor-test \
+    org.recompile.mobile.BitmapUpscalingSmoke
 java -Djava.awt.headless=true \
     -cp app/src/main/assets/engine.jar:build/graphics-anchor-test \
     org.recompile.mobile.SystemFontRenderingSmoke \
@@ -214,9 +221,10 @@ java -Djava.awt.headless=true -cp app/src/main/assets/engine.jar:build/m3g-test 
 java -Djava.awt.headless=true -cp app/src/main/assets/engine.jar:build/m3g-test \
     javax.microedition.m3g.M3GFrustumCullingSmoke
 mkdir -p build/bitmap-font-mask-test
-javac --release 8 -encoding UTF-8 \
+javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
     app/src/main/java/org/recompile/freej2me/lite/BitmapGlyphMask.java \
-    tools/BitmapGlyphMaskSmoke.java -d build/bitmap-font-mask-test
+    tools/BitmapGlyphMaskSmoke.java \
+    -d build/bitmap-font-mask-test
 java -cp build/bitmap-font-mask-test \
     org.recompile.freej2me.lite.BitmapGlyphMaskSmoke
 java -Djava.awt.headless=true -cp app/src/main/assets/engine.jar:build/m3g-test M3GVertexBufferNullPositionsSmoke
@@ -345,6 +353,13 @@ java -Djava.awt.headless=true -cp app/src/main/assets/engine.jar:build/rms-large
 javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
     -d build/audio-test tools/AudioBridgeSmoke.java
 java -Djava.awt.headless=true -cp app/src/main/assets/engine.jar:build/audio-test AudioBridgeSmoke
+javac --release 8 -encoding UTF-8 -d build/audio-test \
+    app/src/main/java/org/recompile/freej2me/lite/SoundFontFileStore.java \
+    tools/SoundFontFileStoreSmoke.java
+java -cp build/audio-test org.recompile.freej2me.lite.SoundFontFileStoreSmoke
+javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
+    -d build/audio-test tools/AudioFileLocatorSmoke.java
+java -cp app/src/main/assets/engine.jar:build/audio-test AudioFileLocatorSmoke
 mkdir -p build/audio-mute-test
 javac --release 8 -encoding UTF-8 \
     -cp "$ANDROID_HOME/platforms/android-34/android.jar" \
@@ -533,7 +548,38 @@ java -cp app/src/main/assets/engine.jar:build/bridge-test/classes NativeUiBridge
 "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android21-clang" \
     -std=c11 -D_GNU_SOURCE -DM3G_GPU_DEPTH_DIAGNOSTIC="$M3G_GPU_DEPTH_DIAGNOSTIC" \
     -O2 -shared -fPIC -Wall -Wextra -Wno-unused-parameter \
-    -Wl,-z,max-page-size=16384 native/host.c native/m3g_gpu.c -ldl -lEGL -lGLESv2 \
+    -Wl,-z,max-page-size=16384 native/host.c native/m3g_gpu.c \
+    native/midi_sonivox.c native/sonivox_host.c \
+    native/sonivox/host_src/eas_config.c \
+    native/sonivox/lib_src/eas_chorus.c \
+    native/sonivox/lib_src/eas_dlssynth.c \
+    native/sonivox/lib_src/eas_flog.c \
+    native/sonivox/lib_src/eas_math.c \
+    native/sonivox/lib_src/eas_mdls.c \
+    native/sonivox/lib_src/eas_midi.c \
+    native/sonivox/lib_src/eas_mixbuf.c \
+    native/sonivox/lib_src/eas_mixer.c \
+    native/sonivox/lib_src/eas_pan.c \
+    native/sonivox/lib_src/eas_pcm.c \
+    native/sonivox/lib_src/eas_public.c \
+    native/sonivox/lib_src/eas_reverb.c \
+    native/sonivox/lib_src/eas_smf.c \
+    native/sonivox/lib_src/eas_tonecontrol.c \
+    native/sonivox/lib_src/eas_voicemgt.c \
+    native/sonivox/lib_src/eas_xmf.c \
+    native/sonivox/lib_src/eas_sndlibmgt.c \
+    native/sonivox/lib_src/eas_wtengine.c \
+    native/sonivox/lib_src/eas_wtsynth.c \
+    native/sonivox/lib_src/wt_200k_G.c \
+    native/sonivox/lib_src/eas_sf2.c \
+    native/sonivox/lib_src/eas_filter_float.c \
+    native/sonivox/lib_src/eas_imelody.c \
+    native/sonivox/lib_src/eas_ota.c \
+    native/sonivox/lib_src/eas_rtttl.c \
+    native/sonivox/lib_src/eas_imaadpcm.c \
+    native/sonivox/lib_src/eas_ima_tables.c \
+    -Inative/sonivox/host_src -Inative/sonivox/lib_src \
+    -Inative/sonivox/fakes -ldl -lEGL -lGLESv2 -lm \
     -o app/src/main/jniLibs/arm64-v8a/libfreej2me_host.so
 if [ ! -f app/src/main/assets/runtime.tar.xz ] \
     || [ tools/prepare_runtime.py -nt app/src/main/assets/runtime.tar.xz ] \

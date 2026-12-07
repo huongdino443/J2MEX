@@ -31,6 +31,7 @@ final class ShaderFrameView extends GLSurfaceView implements FramePresentation {
     private volatile int sourceHeight;
     private volatile int canvasScalePercent = 100;
     private volatile int canvasPosition;
+    private volatile boolean stretchToFill;
     private volatile boolean pointerInputEnabled = true;
     private volatile int pointerLogicalWidth;
     private volatile int pointerLogicalHeight;
@@ -74,9 +75,11 @@ final class ShaderFrameView extends GLSurfaceView implements FramePresentation {
         renderer.setRefreshRateHz(refreshRateHz);
     }
 
-    @Override public void setCanvasPresentation(int scalePercent, int position) {
+    @Override public void setCanvasPresentation(int scalePercent, int position,
+            boolean stretchToFill) {
         canvasScalePercent = Math.max(50, Math.min(100, scalePercent));
         canvasPosition = Math.max(0, Math.min(2, position));
+        this.stretchToFill = stretchToFill;
         requestRender();
     }
     @Override public void setPointerLogicalSize(int width, int height) {
@@ -88,7 +91,7 @@ final class ShaderFrameView extends GLSurfaceView implements FramePresentation {
     }
     @Override public boolean getCanvasBounds(RectF output) {
         calculateDestination(getWidth(), getHeight(), sourceWidth, sourceHeight,
-                canvasScalePercent, canvasPosition, output);
+                canvasScalePercent, canvasPosition, stretchToFill, output);
         return !output.isEmpty();
     }
 
@@ -153,14 +156,19 @@ final class ShaderFrameView extends GLSurfaceView implements FramePresentation {
     private RectF destinationForTouch() {
         RectF result = new RectF();
         calculateDestination(getWidth(), getHeight(), sourceWidth, sourceHeight,
-                canvasScalePercent, canvasPosition, result);
+                canvasScalePercent, canvasPosition, stretchToFill, result);
         return result;
     }
 
     private static void calculateDestination(int viewportWidth, int viewportHeight,
-            int sourceWidth, int sourceHeight, int scalePercent, int position, RectF output) {
+            int sourceWidth, int sourceHeight, int scalePercent, int position,
+            boolean stretchToFill, RectF output) {
         if (viewportWidth <= 0 || viewportHeight <= 0 || sourceWidth <= 0 || sourceHeight <= 0) {
             output.setEmpty();
+            return;
+        }
+        if (stretchToFill) {
+            output.set(0f, 0f, viewportWidth, viewportHeight);
             return;
         }
         float scale = Math.min(viewportWidth / (float)sourceWidth,
@@ -525,7 +533,8 @@ final class ShaderFrameView extends GLSurfaceView implements FramePresentation {
             if (viewportWidth <= 0 || viewportHeight <= 0) return;
             RectF destination = new RectF();
             calculateDestination(viewportWidth, viewportHeight, sourceWidth, sourceHeight,
-                    owner.canvasScalePercent, owner.canvasPosition, destination);
+                    owner.canvasScalePercent, owner.canvasPosition,
+                    owner.stretchToFill, destination);
             if (destination.isEmpty()) {
                 outputWidth = outputHeight = 0;
                 return;

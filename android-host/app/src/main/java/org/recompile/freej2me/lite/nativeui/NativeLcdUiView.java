@@ -118,7 +118,7 @@ public final class NativeLcdUiView extends LinearLayout {
         content.setBackgroundColor(background);
         if (list != null) {
             list.setBackgroundColor(background);
-            list.setSelector(NativeUiStyle.commandMenuRow(getContext()));
+            list.setSelector(NativeUiStyle.listRowSelector(getContext()));
             if (adapter != null) adapter.notifyDataSetChanged();
         }
         if (form != null) form.setFrostedGlassEnabled(enabled);
@@ -184,7 +184,7 @@ public final class NativeLcdUiView extends LinearLayout {
                 list.setClipToPadding(false);
                 list.setDivider(new ColorDrawable(Color.TRANSPARENT));
                 list.setDividerHeight(dp(4));
-                list.setSelector(NativeUiStyle.commandMenuRow(getContext()));
+                list.setSelector(NativeUiStyle.listRowSelector(getContext()));
                 list.setChoiceMode(screen.choiceType == NativeScreen.IMPLICIT
                         ? AbsListView.CHOICE_MODE_SINGLE : AbsListView.CHOICE_MODE_NONE);
                 adapter = new NativeChoiceAdapter(getContext(), screen.choiceType, screen.items);

@@ -419,7 +419,6 @@ public boolean hasPointerMotionEvents() { return pointerInputEnabled; }
 	public void notifySetCurrent()
 	{
 		repaint();
-		serviceRepaints();
 	}
 
 }

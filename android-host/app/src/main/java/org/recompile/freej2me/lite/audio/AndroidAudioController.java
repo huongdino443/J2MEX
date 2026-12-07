@@ -15,6 +15,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import org.recompile.freej2me.protocol.AudioCachePaths;
+import org.recompile.freej2me.protocol.AudioFileLocator;
 import org.recompile.freej2me.protocol.AudioProtocol;
 
 /** Owns Android decoders and serializes their lifecycle away from the UI thread. */
@@ -48,20 +49,59 @@ public final class AndroidAudioController {
     }
 
     private final File cacheDirectory;
+    private final File sharedStorageDirectory;
     private final EventSink events;
+    private final AudioDiagnosticSink diagnostics;
     private final HandlerThread audioThread;
     private final Handler handler;
     private final HashMap<Integer, Entry> players = new HashMap<>();
     private final MidiToneSynth synthesizer = new MidiToneSynth();
+    private final SonivoxSynth midiSynth;
     private volatile boolean outputEnabled = true;
 
-    public AndroidAudioController(File cacheDirectory, EventSink events) {
-        if (cacheDirectory == null || events == null) throw new IllegalArgumentException("Audio host configuration is missing");
+    public AndroidAudioController(File cacheDirectory, File sharedStorageDirectory,
+            String soundFontPath, EventSink events,
+            AudioDiagnosticSink diagnostics) {
+        if (cacheDirectory == null || sharedStorageDirectory == null || events == null)
+            throw new IllegalArgumentException("Audio host configuration is missing");
         this.cacheDirectory = cacheDirectory.getAbsoluteFile();
+        this.sharedStorageDirectory = sharedStorageDirectory.getAbsoluteFile();
         this.events = events;
+        this.diagnostics = diagnostics;
         audioThread = new HandlerThread("FreeJ2ME-Audio");
         audioThread.start();
         handler = new Handler(audioThread.getLooper());
+        midiSynth = new SonivoxSynth(soundFontPath, new SonivoxSynth.Listener() {
+            @Override public void onCompleted(int playerId, long positionMicros) {
+                handler.post(() -> onSonivoxCompleted(playerId, positionMicros));
+            }
+
+            @Override public void onFailure(int playerId, String message) {
+                handler.post(() -> {
+                    if (playerId < 0) {
+                        recordDiagnostic("Sonivox output failed: " + message);
+                        Log.e(TAG, "Sonivox output failed: " + message);
+                    } else {
+                        Entry entry = players.get(playerId);
+                        if (entry != null) {
+                            entry.playing = false;
+                            entry.startRequested = false;
+                        }
+                        send(AudioBridge.ERROR, playerId, 0L,
+                                "Sonivox MIDI playback failed: " + message);
+                    }
+                });
+            }
+
+            @Override public void onPcmStatus(
+                    int playerId, boolean nonzero, long renderedBlocks, int peak) {
+                handler.post(() -> recordDiagnostic("Sonivox PCM player=" + playerId
+                        + " result=" + (nonzero ? "nonzero" : "all-zero")
+                        + " blocks=" + renderedBlocks + " peak=" + peak));
+            }
+        });
+        recordDiagnostic("MIDI backend selected=Sonivox EAS; soundbank="
+                + (soundFontPath == null ? "Android default" : new File(soundFontPath).getName()));
     }
 
     public void handle(int action, int playerId, String text, String extra,
@@ -82,6 +122,7 @@ public final class AndroidAudioController {
             if (outputEnabled == enabled) return;
             outputEnabled = enabled;
             synthesizer.setOutputEnabled(enabled);
+            midiSynth.setOutputEnabled(enabled);
             for (Entry entry : players.values()) applyVolume(entry);
         });
     }
@@ -120,7 +161,7 @@ public final class AndroidAudioController {
                 playTone((int)value, number, flags);
                 break;
             case AudioBridge.MIDI_CHANNEL_VOLUME:
-                synthesizer.setChannelVolume(id, number, flags);
+                midiSynth.setChannelVolume(id, number, flags);
                 break;
             case AudioBridge.TONE_SEQUENCE:
                 setToneSequence(id, extra);
@@ -140,33 +181,100 @@ public final class AndroidAudioController {
             send(AudioBridge.ERROR, id, 0L, error.toString());
             return;
         }
-        createMediaPlayer(id, file.getPath(), false);
+        boolean midi = isMidiContentType(type) || isMidiFile(file);
+        recordDiagnostic("stream player=" + id
+                + " type=" + (type == null || type.trim().isEmpty() ? "(none)" : type.trim())
+                + " route=" + (midi ? "Sonivox MIDI" : "Android MediaPlayer")
+                + " bytes=" + file.length());
+        if (midi)
+            createMidiFilePlayer(id, file, false);
+        else
+            createMediaPlayer(id, file.getPath(), false, false);
     }
 
     private void createLocator(int id, String locator) {
         if ("device://tone".equalsIgnoreCase(locator)) {
-            Entry entry = new Entry(id, null);
+            Entry entry = new Entry(id, null, false);
             entry.toneDevice = true;
             entry.prepared = true;
             players.put(id, entry);
             send(AudioBridge.PREPARED, id, -1L, "");
             return;
         }
+        if (locator != null && locator.regionMatches(true, 0, "file:", 0, 5)) {
+            try {
+                File file = AudioFileLocator.resolveSharedStorageFile(
+                        locator, sharedStorageDirectory);
+                boolean midi = isMidiFile(file);
+                recordDiagnostic("file locator player=" + id + " file=" + file.getName()
+                        + " route=" + (midi ? "Sonivox MIDI" : "Android MediaPlayer")
+                        + " bytes=" + file.length());
+                if (midi) createMidiFilePlayer(id, file, true);
+                else createMediaPlayer(id, file.getAbsolutePath(), true, true);
+            } catch (IOException error) {
+                send(AudioBridge.ERROR, id, 0L, "Invalid audio locator: " + error);
+            }
+            return;
+        }
         try {
             String scheme = new URI(locator).getScheme();
             if (scheme == null || !(scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https")))
                 throw new IOException("Android audio locators support HTTP and HTTPS");
+            recordDiagnostic("network locator player=" + id + " scheme="
+                    + scheme.toLowerCase(java.util.Locale.ROOT)
+                    + " route=Android MediaPlayer");
         } catch (Exception error) {
             send(AudioBridge.ERROR, id, 0L, "Invalid audio locator: " + error);
             return;
         }
-        createMediaPlayer(id, locator, true);
+        createMediaPlayer(id, locator, true, false);
     }
 
-    private void createMediaPlayer(int id, String source, boolean locator) {
+    private void createMidiFilePlayer(int id, File file, boolean sharedStorageFile) {
         release(id);
+        Entry entry = new Entry(id, null, sharedStorageFile);
+        entry.midiSynth = true;
+        players.put(id, entry);
+        recordDiagnostic("Sonivox MIDI player=" + id + " source=" + file.getName()
+                + " bytes=" + file.length()
+                + " sharedStorage=" + sharedStorageFile);
+        try {
+            long duration = midiSynth.openMidiFile(id, file);
+            midiSynth.setRepeat(id, entry.loopCount);
+            midiSynth.setVolume(id, entry.volume);
+            entry.prepared = true;
+            send(AudioBridge.PREPARED, id, duration, "");
+        } catch (RuntimeException | LinkageError error) {
+            Log.e(TAG, "Cannot prepare MIDI file with Sonivox", error);
+            send(AudioBridge.ERROR, id, 0L, "Cannot prepare MIDI file: " + error);
+            release(id);
+        }
+    }
+
+    private static boolean isMidiContentType(String type) {
+        if (type == null) return false;
+        String normalized = type.trim().toLowerCase(java.util.Locale.ROOT);
+        int separator = normalized.indexOf(';');
+        if (separator >= 0) normalized = normalized.substring(0, separator).trim();
+        return "audio/mid".equals(normalized) || "audio/midi".equals(normalized)
+                || "sp-midi".equals(normalized) || "audio/spmidi".equals(normalized)
+                || "audio/x-midi".equals(normalized);
+    }
+
+    private static boolean isMidiFile(File file) {
+        if (file == null || file.getName() == null) return false;
+        String name = file.getName().toLowerCase(java.util.Locale.ROOT);
+        return name.endsWith(".mid") || name.endsWith(".midi") || name.endsWith(".kar");
+    }
+
+    private void createMediaPlayer(int id, String source, boolean locator,
+            boolean sharedStorageFile) {
+        release(id);
+        recordDiagnostic("Android MediaPlayer player=" + id
+                + " source=" + (locator ? "locator" : "stream")
+                + " sharedStorage=" + sharedStorageFile);
         MediaPlayer media = new MediaPlayer();
-        Entry entry = new Entry(id, media);
+        Entry entry = new Entry(id, media, sharedStorageFile);
         players.put(id, entry);
         try {
             media.setAudioStreamType(AudioManager.STREAM_MUSIC);
@@ -180,6 +288,8 @@ public final class AndroidAudioController {
                     if (milliseconds >= 0) duration = milliseconds * 1000L;
                 } catch (RuntimeException ignored) { }
                 send(AudioBridge.PREPARED, id, duration, "");
+                recordDiagnostic("Android MediaPlayer prepared player=" + id
+                        + " duration-us=" + duration);
                 applyVolume(entry);
                 try { player.setLooping(entry.loopCount == -1); }
                 catch (RuntimeException error) { Log.w(TAG, "Cannot configure media looping", error); }
@@ -221,6 +331,7 @@ public final class AndroidAudioController {
             return;
         }
         if (entry.playing || entry.startRequested) return;
+        if (entry.sharedStorageFile) stopOtherSharedStoragePlayers(id);
         entry.startRequested = true;
         if (entry.prepared) {
             if (entry.completed && entry.media != null) {
@@ -237,12 +348,49 @@ public final class AndroidAudioController {
         }
     }
 
+    private void stopOtherSharedStoragePlayers(int startingId) {
+        for (Entry entry : players.values()) {
+            if (entry.id != startingId && entry.sharedStorageFile
+                    && (entry.playing || entry.startRequested)) {
+                Log.i(TAG, "Stopping previous shared-storage audio player " + entry.id
+                        + " before starting " + startingId);
+                stopForReplacement(entry);
+            }
+        }
+    }
+
+    /** A replaced track is paused, not user-stopped; don't let its event reset the new track's UI. */
+    private void stopForReplacement(Entry entry) {
+        entry.startRequested = false;
+        boolean wasPlaying = entry.playing;
+        if (entry.media != null && entry.prepared) {
+            try {
+                if (wasPlaying) entry.media.pause();
+            } catch (RuntimeException error) {
+                Log.w(TAG, "Media pause failed while replacing a shared-storage track", error);
+            }
+        } else if (entry.midiSynth && wasPlaying) {
+            midiSynth.pause(entry.id);
+        }
+        long stoppedPosition = getPosition(entry);
+        entry.playing = false;
+        entry.completed = false;
+        stopSynthOwner(entry.id);
+        if (wasPlaying) send(AudioBridge.STOPPED, entry.id, stoppedPosition, "superseded");
+    }
+
     private void startPrepared(Entry entry) {
         if (players.get(entry.id) != entry || !entry.startRequested) return;
         try {
             if (entry.media != null) {
                 entry.media.start();
                 entry.playing = true;
+                entry.startRequested = false;
+                send(AudioBridge.STARTED, entry.id, getPosition(entry), "");
+            } else if (entry.midiSynth) {
+                midiSynth.start(entry.id);
+                entry.playing = true;
+                entry.completed = false;
                 entry.startRequested = false;
                 send(AudioBridge.STARTED, entry.id, getPosition(entry), "");
             } else if (entry.toneDevice) {
@@ -268,11 +416,13 @@ public final class AndroidAudioController {
             } catch (RuntimeException error) {
                 Log.w(TAG, "Media pause failed", error);
             }
+        } else if (entry.midiSynth && wasPlaying) {
+            midiSynth.pause(id);
         }
         long stoppedPosition = getPosition(entry);
         entry.playing = false;
         entry.completed = false;
-        synthesizer.stopOwner(id);
+        stopSynthOwner(id);
         if (wasPlaying) send(AudioBridge.STOPPED, id, stoppedPosition, "");
     }
 
@@ -282,6 +432,15 @@ public final class AndroidAudioController {
         long position = Math.max(0L, microseconds);
         if (!entry.prepared) {
             entry.pendingSeek = position;
+            return;
+        }
+        if (entry.midiSynth) {
+            try {
+                long actual = midiSynth.seek(id, position);
+                send(AudioBridge.SEEK_COMPLETE, id, actual, "");
+            } catch (RuntimeException error) {
+                send(AudioBridge.ERROR, id, 0L, "Cannot seek MIDI: " + error);
+            }
             return;
         }
         try {
@@ -300,11 +459,13 @@ public final class AndroidAudioController {
             try { entry.media.setLooping(entry.loopCount == -1); }
             catch (RuntimeException error) { Log.w(TAG, "Cannot set infinite looping", error); }
         }
+        if (entry.midiSynth && entry.prepared) midiSynth.setRepeat(id, entry.loopCount);
     }
 
     private void setVolume(int id, int level, boolean muted) {
         Entry entry = players.get(id);
         synthesizer.setOwnerVolume(id, muted ? 0.0f : Math.max(0, Math.min(100, level)) / 100.0f);
+        midiSynth.setVolume(id, muted ? 0 : Math.max(0, Math.min(100, level)));
         if (entry == null) return;
         entry.volume = Math.max(0, Math.min(100, level));
         entry.muted = muted;
@@ -351,21 +512,28 @@ public final class AndroidAudioController {
         send(AudioBridge.COMPLETED, entry.id, completedPosition, "");
     }
 
+    private void onSonivoxCompleted(int playerId, long positionMicros) {
+        Entry entry = players.get(playerId);
+        if (entry == null || !entry.midiSynth || !entry.playing) return;
+        entry.playing = false;
+        entry.startRequested = false;
+        entry.completed = true;
+        send(AudioBridge.COMPLETED, playerId, positionMicros, "");
+    }
+
     private long getPosition(Entry entry) {
+        if (entry.midiSynth) return midiSynth.position(entry.id);
         if (entry.media == null || !entry.prepared) return 0L;
         try { return Math.max(0, entry.media.getCurrentPosition()) * 1000L; }
         catch (RuntimeException ignored) { return 0L; }
     }
 
     private void midiEvent(int id, int status, int data1, int data2) {
-        int command = status & 0xf0;
-        int channel = status & 15;
-        if (command == 0x90 && data2 > 0) synthesizer.noteOn(id, channel, data1, data2);
-        else if (command == 0x80 || command == 0x90) synthesizer.noteOff(id, channel, data1);
-        else if (command == 0xb0 && (data1 == 120 || data1 == 123))
-            synthesizer.allNotesOff(id, channel);
-        else if (command == 0xb0 && data1 == 7)
-            synthesizer.setChannelVolume(id, channel, data2);
+        midiSynth.midiEvent(id, status, data1, data2);
+    }
+
+    private void recordDiagnostic(String message) {
+        if (diagnostics != null) diagnostics.record(message);
     }
 
     private void playTone(int note, int duration, int volume) {
@@ -397,6 +565,8 @@ public final class AndroidAudioController {
                 }
             }
             entry.sequence = sequence;
+            recordDiagnostic("ToneControl sequence player=" + id
+                    + " bytes=" + sequence.length);
             if (entry.playing) playToneSequence(entry);
         } catch (IOException error) {
             send(AudioBridge.ERROR, id, 0L, error.toString());
@@ -496,7 +666,7 @@ public final class AndroidAudioController {
         if (entry == null) return;
         entry.playing = false;
         entry.startRequested = false;
-        synthesizer.stopOwner(id);
+        releaseSynthOwner(id);
         entry.sequenceToken++;
         if (entry.media != null) {
             entry.media.setOnPreparedListener(null);
@@ -518,17 +688,30 @@ public final class AndroidAudioController {
             Integer[] ids = players.keySet().toArray(new Integer[0]);
             for (Integer id : ids) release(id.intValue());
             synthesizer.close();
+            midiSynth.close();
         });
         audioThread.quitSafely();
+    }
+
+    private void stopSynthOwner(int id) {
+        synthesizer.stopOwner(id);
+        midiSynth.stopOwner(id);
+    }
+
+    private void releaseSynthOwner(int id) {
+        synthesizer.stopOwner(id);
+        midiSynth.releaseOwner(id);
     }
 
     private static final class Entry {
         final int id;
         final MediaPlayer media;
+        final boolean sharedStorageFile;
         boolean prepared;
         boolean playing;
         boolean startRequested;
         boolean toneDevice;
+        boolean midiSynth;
         boolean completed;
         int loopCount = 1;
         int loopsRemaining = 1;
@@ -537,7 +720,11 @@ public final class AndroidAudioController {
         long pendingSeek = -1L;
         byte[] sequence;
         int sequenceToken;
-        Entry(int id, MediaPlayer media) { this.id = id; this.media = media; }
+        Entry(int id, MediaPlayer media, boolean sharedStorageFile) {
+            this.id = id;
+            this.media = media;
+            this.sharedStorageFile = sharedStorageFile;
+        }
     }
 
     private static final class ToneEvent {

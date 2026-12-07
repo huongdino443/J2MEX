@@ -276,6 +276,7 @@ public final class ManagedMemoryEditor {
             new HashMap<Integer, EditedValue>();
     private int nextId = 1;
     private int currentPage;
+    private String currentTypeFilter = "All";
     private int nextHistoryId = 1;
     private int currentHistoryPage;
 
@@ -308,11 +309,13 @@ public final class ManagedMemoryEditor {
             return failure("Giá trị nhập không hợp lệ.");
         }
 
+        currentTypeFilter = normalizeFilter(typeFilter);
         if (refine) {
             LinkedHashMap<Integer, Candidate> kept = new LinkedHashMap<Integer, Candidate>();
             for (Candidate candidate : candidates.values()) {
                 try {
-                    if (candidate.matches(target)) kept.put(candidate.id, candidate);
+                    if (matchesCurrentType(candidate) && candidate.matches(target))
+                        kept.put(candidate.id, candidate);
                 } catch (Throwable unavailable) {
                     // A collected object or replaced array invalidates this session candidate.
                 }
@@ -326,14 +329,19 @@ public final class ManagedMemoryEditor {
             Class<?>[] initializedClasses = ManagedMemoryDiscovery.snapshot(loader);
             if (root == null && initializedClasses.length == 0)
                 return failure("Game chưa khởi chạy xong.");
-            scan(root, initializedClasses, target, normalizeFilter(typeFilter));
+            scan(root, initializedClasses, target, currentTypeFilter);
         }
-        currentPage = clampPage(pageIndex);
+        currentPage = clampPage(pageIndex, filteredCandidateCount());
         return currentResult();
     }
 
     public synchronized Result page(int pageIndex) {
-        currentPage = clampPage(pageIndex);
+        return page(pageIndex, currentTypeFilter);
+    }
+
+    public synchronized Result page(int pageIndex, String typeFilter) {
+        currentTypeFilter = normalizeFilter(typeFilter);
+        currentPage = clampPage(pageIndex, filteredCandidateCount());
         return currentResult();
     }
 
@@ -609,12 +617,12 @@ public final class ManagedMemoryEditor {
     }
 
     private List<Entry> visiblePage() {
-        ArrayList<Entry> result = new ArrayList<Entry>(
-                Math.min(MAX_VISIBLE_RESULTS,
-                        Math.max(0, candidates.size() - currentPage * MAX_VISIBLE_RESULTS)));
-        int skipped = 0;
+        ArrayList<Entry> result = new ArrayList<Entry>(MAX_VISIBLE_RESULTS);
+        int start = currentPage * MAX_VISIBLE_RESULTS;
+        int matched = 0;
         for (Candidate candidate : candidates.values()) {
-            if (skipped++ < currentPage * MAX_VISIBLE_RESULTS) continue;
+            if (!matchesCurrentType(candidate)) continue;
+            if (matched++ < start) continue;
             if (result.size() >= MAX_VISIBLE_RESULTS) break;
             result.add(new Entry(candidate));
         }
@@ -622,10 +630,24 @@ public final class ManagedMemoryEditor {
     }
 
     private Result currentResult() {
-        int pages = pageCount(candidates.size());
-        return new Result(true, candidates.isEmpty()
-                ? "Không tìm thấy giá trị phù hợp." : "", candidates.size(),
+        int total = filteredCandidateCount();
+        currentPage = clampPage(currentPage, total);
+        int pages = pageCount(total);
+        return new Result(true, total == 0
+                ? "Không tìm thấy giá trị phù hợp." : "", total,
                 currentPage, pages, visiblePage());
+    }
+
+    private int filteredCandidateCount() {
+        int count = 0;
+        for (Candidate candidate : candidates.values())
+            if (matchesCurrentType(candidate)) count++;
+        return count;
+    }
+
+    private boolean matchesCurrentType(Candidate candidate) {
+        return "All".equals(currentTypeFilter)
+                || currentTypeFilter.equals(candidate.typeName());
     }
 
     private Result currentHistoryResult() {

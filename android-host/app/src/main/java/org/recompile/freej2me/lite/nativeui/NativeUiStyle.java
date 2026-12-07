@@ -7,7 +7,6 @@ import android.graphics.ColorFilter;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
-import android.graphics.PixelFormat;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -18,7 +17,9 @@ import android.util.TypedValue;
 import android.widget.Button;
 import android.widget.TextView;
 import android.widget.ProgressBar;
+import org.recompile.freej2me.lite.GlassEffectLevels;
 import org.recompile.freej2me.lite.GlassEdgeDrawable;
+import org.recompile.freej2me.lite.R;
 
 /** Shared visual tokens for Android's native LCDUI presentation. */
 final class NativeUiStyle {
@@ -48,8 +49,11 @@ final class NativeUiStyle {
     static final int TEXT_LINE_SPACING_DP = 3;
     static final int COMMAND_MENU_BUTTON_GAP_DP = 24;
     private static final int FOCUS_ACCENT = 0xFF8797EF;
-    // Match the launcher's low-opacity active row tint in frosted mode.
-    private static final int GLASS_ACTIVE_OVERLAY = 0x33808080;
+    // Keep active frosted-glass states consistent with focused rows.
+    private static final int GLASS_ACTIVE_OVERLAY = GlassEffectLevels.FOCUSED_ROW_OVERLAY_COLOR;
+    // Match the focused result row in the memory editor.
+    private static final int MEMORY_RESULT_FOCUS_OVERLAY =
+            GlassEffectLevels.FOCUSED_ROW_OVERLAY_COLOR;
     // Level 2 uses the same blur radius as level 1 with this lighter tint.
     private static final int GLASS_LEVEL_2_OVERLAY = 0x33FFFFFF;
     private static final int GLASS_CONTROL_OUTLINE = 0x80DCE1EB;
@@ -206,10 +210,29 @@ final class NativeUiStyle {
         return states;
     }
 
+    static Drawable listRowSelector(Context context) {
+        StateListDrawable states = new StateListDrawable();
+        states.addState(new int[]{android.R.attr.state_focused},
+                shape(context, listRowFocusFill(), Color.TRANSPARENT, 0));
+        int activeFill = frostedGlassEnabled ? GLASS_ACTIVE_OVERLAY : LIST_SELECTED_SURFACE;
+        int[][] activeStates = {
+                {android.R.attr.state_activated},
+                {android.R.attr.state_selected},
+                {android.R.attr.state_pressed}
+        };
+        for (int[] state : activeStates) {
+            states.addState(state, shape(context, activeFill, Color.TRANSPARENT, 0));
+        }
+        states.addState(new int[0], shape(context, Color.TRANSPARENT, Color.TRANSPARENT, 0));
+        return states;
+    }
+
     static Drawable activeListRow(Context context) {
-        return shape(context,
-                frostedGlassEnabled ? GLASS_ACTIVE_OVERLAY : LIST_SELECTED_SURFACE,
-                Color.TRANSPARENT, 0);
+        return shape(context, listRowFocusFill(), Color.TRANSPARENT, 0);
+    }
+
+    private static int listRowFocusFill() {
+        return frostedGlassEnabled ? MEMORY_RESULT_FOCUS_OVERLAY : LIST_SELECTED_SURFACE;
     }
 
     static void styleProgress(Context context, ProgressBar progress) {
@@ -343,34 +366,29 @@ final class NativeUiStyle {
     }
 
     private static final class DropdownArrowDrawable extends Drawable {
-        private final float halfWidth;
-        private final float halfHeight;
         private final float rightInset;
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final int iconSize;
+        private final android.graphics.drawable.Drawable icon;
         private final int mutedColor;
         private final int focusedColor;
         private boolean focused;
 
         DropdownArrowDrawable(Context context, int mutedColor, int focusedColor) {
-            halfWidth = dp(context, 5);
-            halfHeight = dp(context, 3);
             rightInset = dp(context, 18);
+            iconSize = Math.round(dp(context, 24));
+            icon = context.getDrawable(R.drawable.google_icon_arrow_drop_down).mutate();
             this.mutedColor = mutedColor;
             this.focusedColor = focusedColor;
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(mutedColor);
         }
 
         @Override public void draw(Canvas canvas) {
             float centerX = getBounds().right - rightInset;
             float centerY = getBounds().exactCenterY();
-            Path triangle = new Path();
-            triangle.moveTo(centerX - halfWidth, centerY - halfHeight / 2f);
-            triangle.lineTo(centerX + halfWidth, centerY - halfHeight / 2f);
-            triangle.lineTo(centerX, centerY + halfHeight);
-            triangle.close();
-            paint.setColor(focused ? focusedColor : mutedColor);
-            canvas.drawPath(triangle, paint);
+            int left = Math.round(centerX - iconSize / 2f);
+            int top = Math.round(centerY - iconSize / 2f);
+            icon.setTint(focused ? focusedColor : mutedColor);
+            icon.setBounds(left, top, left + iconSize, top + iconSize);
+            icon.draw(canvas);
         }
 
         @Override public boolean isStateful() { return true; }
@@ -387,12 +405,12 @@ final class NativeUiStyle {
             return true;
         }
 
-        @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); invalidateSelf(); }
+        @Override public void setAlpha(int alpha) { icon.setAlpha(alpha); invalidateSelf(); }
         @Override public void setColorFilter(ColorFilter filter) {
-            paint.setColorFilter(filter);
+            icon.setColorFilter(filter);
             invalidateSelf();
         }
-        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+        @Override public int getOpacity() { return icon.getOpacity(); }
     }
 
     static void styleButton(Context context, Button button, boolean prominent) {

@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import javax.microedition.lcdui.Graphics;
+import org.recompile.mobile.BitmapUpscaling;
 import org.recompile.mobile.PlatformGraphics;
 
 /**
@@ -115,6 +116,9 @@ final class Micro3DSoftwareRenderer {
                                FigureLayout layout, Effect3D effect, long depthGroup) {
         Micro3DModel model = figure.getModel();
         Texture[] textures = figure.getTextures();
+        BufferedImage[] resolvedTextures = new BufferedImage[textures.length];
+        int[] resolvedTextureScales = new int[textures.length];
+        Arrays.fill(resolvedTextureScales, -1);
         ArrayList<TriangleCall> triangles = new ArrayList<TriangleCall>();
         for (Micro3DModel.Triangle triangle : model.triangles) {
             if (triangle.pattern != 0
@@ -122,10 +126,28 @@ final class Micro3DSoftwareRenderer {
                 continue;
             }
             BufferedImage texture = null;
+            int textureScale = 1;
             if (triangle.face >= 0 && triangle.face < textures.length) {
-                texture = textures[triangle.face].getImage();
+                int face = triangle.face;
+                if (resolvedTextureScales[face] < 0) {
+                    Texture sourceTexture = textures[face];
+                    BufferedImage original = sourceTexture.getImage();
+                    BufferedImage enhanced = BitmapUpscaling.enhanceMicro3DModelTexture(
+                            original, sourceTexture.isForModel(), pixelScale);
+                    int resolvedScale = 1;
+                    if (original != null && enhanced != null && enhanced != original
+                            && original.getWidth() > 0
+                            && enhanced.getWidth() % original.getWidth() == 0
+                            && enhanced.getHeight() % original.getHeight() == 0) {
+                        resolvedScale = enhanced.getWidth() / original.getWidth();
+                    }
+                    resolvedTextures[face] = enhanced;
+                    resolvedTextureScales[face] = resolvedScale;
+                }
+                texture = resolvedTextures[face];
+                textureScale = resolvedTextureScales[face];
             }
-            triangles.add(new TriangleCall(triangle, texture));
+            triangles.add(new TriangleCall(triangle, texture, textureScale));
         }
         pending.add(new DrawCall(model, transformed, transformedNormals, triangles,
                 snapshotLayout(layout), snapshotEffect(effect),
@@ -135,7 +157,7 @@ final class Micro3DSoftwareRenderer {
     }
 
     private void renderClippedTriangle(Micro3DModel.Triangle triangle, float[] vertices,
-                                       float[] normals, BufferedImage texture,
+                                       float[] normals, BufferedImage texture, int textureScale,
                                        FigureLayout layout, Effect3D effect,
                                        int centerX, int centerY, int blendMode,
                                        boolean depthWrite) {
@@ -164,7 +186,7 @@ final class Micro3DSoftwareRenderer {
         for (int i = 1; i + 1 < polygon.size(); i++) {
             ScreenVertex second = project(polygon.get(i), layout, centerX, centerY);
             ScreenVertex third = project(polygon.get(i + 1), layout, centerX, centerY);
-            rasterize(first, second, third, triangle, texture, effect,
+            rasterize(first, second, third, triangle, texture, textureScale, effect,
                     blendMode, depthWrite);
         }
     }
@@ -227,7 +249,8 @@ final class Micro3DSoftwareRenderer {
                     int materialBlend = call.effect.isTransparency()
                             ? triangleCall.triangle.material & 6 : 0;
                     renderClippedTriangle(triangleCall.triangle, call.vertices,
-                            call.normals, triangleCall.texture, call.layout, call.effect,
+                            call.normals, triangleCall.texture, triangleCall.textureScale,
+                            call.layout, call.effect,
                             call.centerX, call.centerY, materialBlend, materialBlend == 0);
                 }
                 continue;
@@ -244,7 +267,8 @@ final class Micro3DSoftwareRenderer {
                     }
                     int blendMode = pass == 1 ? materialBlend : 0;
                     renderClippedTriangle(triangleCall.triangle, call.vertices,
-                            call.normals, triangleCall.texture, call.layout, call.effect,
+                            call.normals, triangleCall.texture, triangleCall.textureScale,
+                            call.layout, call.effect,
                             call.centerX, call.centerY, blendMode, pass == 0);
                 }
             }
@@ -440,6 +464,7 @@ final class Micro3DSoftwareRenderer {
 
     private void rasterize(ScreenVertex a, ScreenVertex b, ScreenVertex c,
                            Micro3DModel.Triangle triangle, BufferedImage texture,
+                           int textureScale,
                            Effect3D effect, int blendMode, boolean depthWrite) {
         if (a == null || b == null || c == null) {
             return;
@@ -514,7 +539,9 @@ final class Micro3DSoftwareRenderer {
                     if (triangle.v0 == triangle.v1 && triangle.v1 == triangle.v2) {
                         v = triangle.v0;
                     }
-                    color = applyTextureAlpha(sample(texture, u, v), triangle.material);
+                    color = applyTextureAlpha(
+                            sample(texture, u * textureScale, v * textureScale),
+                            triangle.material);
                     if (color == 0) continue;
                 }
                 float shade = shade(
@@ -831,10 +858,12 @@ final class Micro3DSoftwareRenderer {
     private static final class TriangleCall {
         final Micro3DModel.Triangle triangle;
         final BufferedImage texture;
+        final int textureScale;
 
-        TriangleCall(Micro3DModel.Triangle triangle, BufferedImage texture) {
+        TriangleCall(Micro3DModel.Triangle triangle, BufferedImage texture, int textureScale) {
             this.triangle = triangle;
             this.texture = texture;
+            this.textureScale = textureScale;
         }
     }
 

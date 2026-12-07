@@ -52,7 +52,9 @@ public final class GameSettingsActivity extends LocalizedActivity {
     private static final int COLOR_SURFACE = Color.rgb(25, 36, 52);
     private static final int COLOR_BORDER = Color.rgb(61, 74, 94);
     private static final int COLOR_TEXT = Color.rgb(232, 239, 247);
+    private static final int COLOR_GLASS_SLIDER_TRACK = 0x3DE8EFF7;
     private static final int COLOR_MUTED = 0x80FFFFFF;
+    private static final int COLOR_DISABLED_TEXT = 0x73E8EFF7;
     private static final int COLOR_CONTROL_MUTED = Color.rgb(157, 170, 187);
     private static final int COLOR_ACCENT = Color.rgb(185, 195, 255);
     private static final int VALUE_BUTTON_WIDTH_DP = 150;
@@ -77,6 +79,7 @@ public final class GameSettingsActivity extends LocalizedActivity {
     private EditText heightInput;
     private ScrollView settingsScroll;
     private Switch reserveGamepadSwitch;
+    private Switch canvasStretchSwitch;
     private Switch canvasOutlineSwitch;
     private Switch touchEnabledSwitch;
     private Switch gamepadEnabledSwitch;
@@ -84,11 +87,16 @@ public final class GameSettingsActivity extends LocalizedActivity {
     private TextView filterButton;
     private TextView positionButton;
     private TextView renderResolutionButton;
+    private TextView bitmapUpscalingButton;
     private TextView orientationButton;
     private TextView scaleValue;
+    private TextView scaleLabel;
     private SeekBar scaleSeekBar;
+    private CanvasScaleTrackView scaleTrackView;
+    private CanvasScaleThumbView scaleThumbView;
     private LinearLayout positionRow;
     private LinearLayout scaleRow;
+    private LinearLayout bitmapUpscalingRow;
     private TextView gamepadLayoutButton;
     private TextView editTemplateButton;
     private TextView deleteTemplateButton;
@@ -222,6 +230,12 @@ public final class GameSettingsActivity extends LocalizedActivity {
                 updateCanvasControlAvailability());
         canvasOutlineSwitch = addSwitch(displayCard, "Đường bao",
                 settings.canvasOutlineEnabled);
+        canvasStretchSwitch = addSwitch(displayCard, "Kéo giãn toàn màn hình",
+                settings.canvasStretchToFill);
+        canvasStretchSwitch.setContentDescription(AppLocalization.text(this,
+                "Kéo giãn Canvas phủ kín vùng hiển thị, không giữ tỷ lệ khung hình."));
+        canvasStretchSwitch.setOnCheckedChangeListener((button, checked) ->
+                updateCanvasControlAvailability());
 
         positionRow = addValueRow(displayCard, "Vị trí Canvas");
         positionButton = selectedValueButton(POSITIONS[settings.canvasPosition]);
@@ -230,34 +244,63 @@ public final class GameSettingsActivity extends LocalizedActivity {
         positionRow.setOnClickListener(view -> showPositionPicker());
 
         scaleRow = new LinearLayout(this);
-        scaleRow.setGravity(Gravity.CENTER_VERTICAL);
+        scaleRow.setOrientation(LinearLayout.VERTICAL);
         scaleRow.setClipChildren(false);
         scaleRow.setClipToPadding(false);
         LinearLayout.LayoutParams scaleParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(56));
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(78));
         scaleParams.topMargin = dp(2);
         displayCard.addView(scaleRow, scaleParams);
-        TextView scaleLabel = bodyText("Tỷ lệ Canvas", 14);
-        scaleRow.addView(scaleLabel, new LinearLayout.LayoutParams(dp(88), dp(48)));
+        LinearLayout scaleHeading = new LinearLayout(this);
+        scaleHeading.setGravity(Gravity.CENTER_VERTICAL);
+        scaleRow.addView(scaleHeading, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(30)));
+        scaleLabel = bodyText("Tỷ lệ Canvas", 15);
+        scaleHeading.addView(scaleLabel, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        scaleValue = bodyText(settings.canvasScale + "%", 15);
+        scaleValue.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        scaleValue.setPadding(0, 0, dp(4), 0);
+        setSelectedValueText(scaleValue, settings.canvasScale + "%");
+        scaleValue.setTextColor(COLOR_ACCENT);
+        scaleHeading.addView(scaleValue, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT));
+        FrameLayout scaleSliderFrame = new FrameLayout(this);
+        LinearLayout.LayoutParams seekParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(48));
+        seekParams.topMargin = dp(-1);
+        scaleRow.addView(scaleSliderFrame, seekParams);
+        scaleTrackView = new CanvasScaleTrackView(this, dp(8),
+                COLOR_ACCENT, frostedGlassActive ? COLOR_GLASS_SLIDER_TRACK : COLOR_BORDER);
+        scaleTrackView.setPadding(0, 0, 0, 0);
+        scaleTrackView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        scaleSliderFrame.addView(scaleTrackView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        scaleThumbView = new CanvasScaleThumbView(this, dp(8), dp(2),
+                0xFFFFFFFF, COLOR_ACCENT);
+        scaleThumbView.setPadding(dp(4), 0, dp(4), 0);
+        scaleThumbView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        scaleSliderFrame.addView(scaleThumbView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         scaleSeekBar = new SeekBar(this);
-        scaleSeekBar.setPadding(0, 0, 0, 0);
-        scaleSeekBar.setTranslationY(dp(1));
+        scaleSeekBar.setBackgroundColor(Color.TRANSPARENT);
+        scaleSeekBar.setPaddingRelative(dp(4), 0, dp(4), 0);
         scaleSeekBar.setMax(50);
         scaleSeekBar.setProgress(settings.canvasScale - 50);
-        scaleSeekBar.setThumbTintList(ColorStateList.valueOf(COLOR_ACCENT));
-        scaleSeekBar.setProgressTintList(ColorStateList.valueOf(COLOR_ACCENT));
-        scaleSeekBar.setProgressBackgroundTintList(ColorStateList.valueOf(COLOR_BORDER));
-        LinearLayout.LayoutParams seekParams = new LinearLayout.LayoutParams(
-                0, dp(48), 1f);
-        seekParams.setMargins(dp(2), 0, dp(4), 0);
-        scaleRow.addView(scaleSeekBar, seekParams);
-        scaleValue = bodyText(settings.canvasScale + "%", 14);
-        scaleValue.setGravity(Gravity.CENTER);
-        setSelectedValueText(scaleValue, settings.canvasScale + "%");
-        scaleRow.addView(scaleValue, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        float scaleFraction = scaleSeekBar.getProgress() / 50f;
+        scaleTrackView.setProgressFraction(scaleFraction);
+        scaleThumbView.setProgressFraction(scaleFraction);
+        scaleSeekBar.setThumb(getDrawable(R.drawable.canvas_scale_thumb));
+        scaleSeekBar.setThumbTintList(ColorStateList.valueOf(Color.TRANSPARENT));
+        scaleSeekBar.setProgressDrawable(new ColorDrawable(Color.TRANSPARENT));
+        scaleSliderFrame.addView(scaleSeekBar, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         scaleSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                 setSelectedValueText(scaleValue, (progress + 50) + "%");
+                float fraction = progress / (float) seekBar.getMax();
+                scaleTrackView.setProgressFraction(fraction);
+                scaleThumbView.setProgressFraction(fraction);
             }
             @Override public void onStartTrackingTouch(SeekBar seekBar) { }
             @Override public void onStopTrackingTouch(SeekBar seekBar) { }
@@ -273,13 +316,21 @@ public final class GameSettingsActivity extends LocalizedActivity {
         renderResolutionButton.setOnClickListener(view -> showRenderResolutionPicker());
         renderResolutionRow.setOnClickListener(view -> showRenderResolutionPicker());
 
+        bitmapUpscalingRow = addValueRow(renderCard, "Đồ hoạ 2D nâng cao");
+        bitmapUpscalingButton = selectedValueButton(
+                AppLocalization.text(this, bitmapUpscalingLabel(settings.bitmapUpscalingMode)));
+        bitmapUpscalingRow.addView(bitmapUpscalingButton, selectedValueLayoutParams());
+        bitmapUpscalingButton.setOnClickListener(view -> showBitmapUpscalingPicker());
+        bitmapUpscalingRow.setOnClickListener(view -> showBitmapUpscalingPicker());
+        updateBitmapUpscalingAvailability();
+
         LinearLayout filterRow = addValueRow(renderCard, "Bộ lọc");
         filterButton = selectedValueButton(
                 AppLocalization.text(this, filterModeLabel(settings.filterMode)));
         filterRow.addView(filterButton, selectedValueLayoutParams());
         filterButton.setOnClickListener(view -> showFilterPicker());
         filterRow.setOnClickListener(view -> showFilterPicker());
-        bitmapFontSwitch = addSwitch(renderCard, "Font bitmap tiếng Việt",
+        bitmapFontSwitch = addSwitch(renderCard, "Font chữ bitmap",
                 settings.bitmapFontEnabled);
 
         LinearLayout gamepadCard = settingsCard(content);
@@ -362,10 +413,16 @@ public final class GameSettingsActivity extends LocalizedActivity {
                 Math.min(GameSettings.RENDER_RESOLUTION_4X,
                         state.getInt("game_settings.render_resolution_mode",
                                 settings.renderResolutionMode)));
+        settings.bitmapUpscalingMode = Math.max(GameSettings.BITMAP_UPSCALING_NEAREST,
+                Math.min(GameSettings.BITMAP_UPSCALING_XBR_LV3,
+                        state.getInt("game_settings.bitmap_upscaling_mode",
+                                settings.bitmapUpscalingMode)));
         settings.reserveGamepadArea = state.getBoolean(
                 "game_settings.reserve_gamepad", settings.reserveGamepadArea);
         settings.canvasOutlineEnabled = state.getBoolean(
                 "game_settings.canvas_outline", settings.canvasOutlineEnabled);
+        settings.canvasStretchToFill = state.getBoolean(
+                "game_settings.canvas_stretch_to_fill", settings.canvasStretchToFill);
         settings.touchEnabled = state.getBoolean(
                 "game_settings.touch_enabled", settings.touchEnabled);
         settings.gamepadEnabled = state.getBoolean(
@@ -395,10 +452,15 @@ public final class GameSettingsActivity extends LocalizedActivity {
                 ? settings.canvasScale : scaleSeekBar.getProgress() + 50);
         outState.putInt("game_settings.render_resolution_mode",
                 settings.renderResolutionMode);
+        outState.putInt("game_settings.bitmap_upscaling_mode",
+                settings.bitmapUpscalingMode);
         outState.putBoolean("game_settings.reserve_gamepad", reserveGamepadSwitch == null
                 ? settings.reserveGamepadArea : reserveGamepadSwitch.isChecked());
         outState.putBoolean("game_settings.canvas_outline", canvasOutlineSwitch == null
                 ? settings.canvasOutlineEnabled : canvasOutlineSwitch.isChecked());
+        outState.putBoolean("game_settings.canvas_stretch_to_fill",
+                canvasStretchSwitch == null
+                        ? settings.canvasStretchToFill : canvasStretchSwitch.isChecked());
         outState.putBoolean("game_settings.touch_enabled", touchEnabledSwitch == null
                 ? settings.touchEnabled : touchEnabledSwitch.isChecked());
         outState.putBoolean("game_settings.gamepad_enabled", gamepadEnabledSwitch == null
@@ -892,9 +954,11 @@ public final class GameSettingsActivity extends LocalizedActivity {
         deleteTemplateButton.setEnabled(editable);
         if (frostedGlassActive && settingsBackdropTarget != null) {
             editTemplateButton.setAlpha(1f);
-            editTemplateButton.setTextColor(editable ? COLOR_TEXT : COLOR_MUTED);
+            editTemplateButton.setTextColor(
+                    editable ? COLOR_TEXT : COLOR_DISABLED_TEXT);
             deleteTemplateButton.setAlpha(1f);
-            deleteTemplateButton.setTextColor(editable ? COLOR_TEXT : COLOR_MUTED);
+            deleteTemplateButton.setTextColor(
+                    editable ? COLOR_TEXT : COLOR_DISABLED_TEXT);
             setGlassSurfaceLevel(editTemplateButton,
                     editable ? GlassEffectLevels.LEVEL_2 : GlassEffectLevels.LEVEL_1);
             setGlassSurfaceLevel(deleteTemplateButton,
@@ -951,8 +1015,18 @@ public final class GameSettingsActivity extends LocalizedActivity {
         });
     }
 
+    private void showBitmapUpscalingPicker() {
+        if (bitmapUpscalingRow == null || !bitmapUpscalingRow.isEnabled()) return;
+        String[] modes = {"Mặc định", "Song tuyến tính", "MMPX", "xBR Lv3"};
+        showChoicePopup("Đồ hoạ 2D nâng cao", modes, settings.bitmapUpscalingMode, index -> {
+            settings.bitmapUpscalingMode = index;
+            setSelectedValueText(bitmapUpscalingButton,
+                    AppLocalization.text(this, modes[index]));
+        });
+    }
+
     private void showRenderResolutionPicker() {
-        String[] modes = {"Mặc định", "2×", "3×", "4×", "Tự động"};
+        String[] modes = {"Không", "2×", "3×", "4×", "Tự động"};
         showChoicePopup("Độ phân giải tăng cường", modes,
                 renderResolutionChoiceIndex(settings.renderResolutionMode), index -> {
             int[] values = {
@@ -965,7 +1039,25 @@ public final class GameSettingsActivity extends LocalizedActivity {
             settings.renderResolutionMode = values[index];
             setSelectedValueText(renderResolutionButton,
                     AppLocalization.text(this, modes[index]));
+            updateBitmapUpscalingAvailability();
         });
+    }
+
+    private void updateBitmapUpscalingAvailability() {
+        if (bitmapUpscalingRow == null || bitmapUpscalingButton == null) return;
+        boolean enabled = settings.renderResolutionMode != GameSettings.RENDER_RESOLUTION_DEFAULT;
+        bitmapUpscalingRow.setEnabled(enabled);
+        bitmapUpscalingButton.setEnabled(enabled);
+        bitmapUpscalingRow.setAlpha(enabled ? 1f : 0.45f);
+    }
+
+    private String bitmapUpscalingLabel(int mode) {
+        switch (mode) {
+            case GameSettings.BITMAP_UPSCALING_BILINEAR: return "Song tuyến tính";
+            case GameSettings.BITMAP_UPSCALING_MMPX: return "MMPX";
+            case GameSettings.BITMAP_UPSCALING_XBR_LV3: return "xBR Lv3";
+            default: return "Mặc định";
+        }
     }
 
     private int renderResolutionChoiceIndex(int mode) {
@@ -984,7 +1076,7 @@ public final class GameSettingsActivity extends LocalizedActivity {
             case GameSettings.RENDER_RESOLUTION_3X: return "3×";
             case GameSettings.RENDER_RESOLUTION_4X: return "4×";
             case GameSettings.RENDER_RESOLUTION_AUTO: return "Tự động";
-            default: return "Mặc định";
+            default: return "Không";
         }
     }
 
@@ -1196,13 +1288,31 @@ public final class GameSettingsActivity extends LocalizedActivity {
 
     private void updateCanvasControlAvailability() {
         if (reserveGamepadSwitch == null || positionRow == null || scaleRow == null) return;
-        boolean enabled = !reserveGamepadSwitch.isChecked();
-        positionRow.setEnabled(enabled);
-        positionButton.setEnabled(enabled);
-        scaleRow.setEnabled(enabled);
-        scaleSeekBar.setEnabled(enabled);
-        positionRow.setAlpha(enabled ? 1f : 0.45f);
-        scaleRow.setAlpha(enabled ? 1f : 0.45f);
+        boolean reserveArea = reserveGamepadSwitch.isChecked();
+        boolean stretchEnabled = !reserveArea;
+        boolean manualPlacementEnabled = stretchEnabled
+                && (canvasStretchSwitch == null || !canvasStretchSwitch.isChecked());
+        if (canvasStretchSwitch != null) {
+            canvasStretchSwitch.setEnabled(stretchEnabled);
+            canvasStretchSwitch.setAlpha(stretchEnabled ? 1f : 0.45f);
+            ViewGroup switchRow = (ViewGroup) canvasStretchSwitch.getParent();
+            if (switchRow.getChildCount() > 0) {
+                View label = switchRow.getChildAt(0);
+                if (label instanceof TextView) {
+                    ((TextView) label).setTextColor(COLOR_TEXT);
+                    label.setAlpha(stretchEnabled ? 1f : 0.45f);
+                }
+            }
+        }
+        positionRow.setEnabled(manualPlacementEnabled);
+        positionButton.setEnabled(manualPlacementEnabled);
+        scaleRow.setEnabled(manualPlacementEnabled);
+        scaleSeekBar.setEnabled(manualPlacementEnabled);
+        positionRow.setAlpha(manualPlacementEnabled ? 1f : 0.45f);
+        scaleLabel.setTextColor(manualPlacementEnabled ? COLOR_TEXT : COLOR_DISABLED_TEXT);
+        scaleValue.setTextColor(manualPlacementEnabled ? COLOR_ACCENT : COLOR_DISABLED_TEXT);
+        scaleTrackView.setAlpha(manualPlacementEnabled ? 1f : 0.45f);
+        scaleThumbView.setAlpha(manualPlacementEnabled ? 1f : 0.45f);
     }
 
     private void saveAndReturn() {
@@ -1230,6 +1340,7 @@ public final class GameSettingsActivity extends LocalizedActivity {
         settings.canvasHeight = height;
         settings.canvasScale = scaleSeekBar.getProgress() + 50;
         settings.reserveGamepadArea = reserveGamepadSwitch.isChecked();
+        settings.canvasStretchToFill = canvasStretchSwitch.isChecked();
         settings.canvasOutlineEnabled = canvasOutlineSwitch.isChecked();
         settings.touchEnabled = touchEnabledSwitch.isChecked();
         settings.gamepadEnabled = gamepadEnabledSwitch.isChecked();
