@@ -60,6 +60,7 @@ public final class CanvasVisibilitySmoke {
         for (int selected = 0; selected < clones.length; selected++) {
             CloneCanvas active = clones[selected];
             display.setCurrent(active);
+            active.serviceRepaints();
             int before = frames.get();
             int paintsBefore = active.paints;
             active.repaint();
@@ -116,6 +117,7 @@ public final class CanvasVisibilitySmoke {
 
         // All five game loops remain alive, but only the selected one may publish.
         display.setCurrent(clones[4]);
+        clones[4].serviceRepaints();
         int before = frames.get();
         Thread[] loops = new Thread[5];
         int[] hiddenPaintsBefore = new int[clones.length];
@@ -169,6 +171,7 @@ public final class CanvasVisibilitySmoke {
         game.flushGraphics(0, 0, 8, 8);
         require(frames.get() == before, "hidden GameCanvas flushes do not publish");
         display.setCurrent(game);
+        game.serviceRepaints();
         before = frames.get();
         Canvas.setFrameRateLimit(60);
         game.flushGraphics();

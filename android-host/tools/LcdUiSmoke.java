@@ -158,6 +158,7 @@ public final class LcdUiSmoke {
 
         TestCanvas canvas = new TestCanvas();
         display.setCurrent(canvas);
+        canvas.serviceRepaints();
         check(canvas.paints > 0 && platform.getLCD().getRGB(10, 10) == 0xFF125634, "Canvas renderer unchanged");
         AtomicInteger softkeys = new AtomicInteger();
         Command run = new Command("Run", Command.OK, 0);
