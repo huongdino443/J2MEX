@@ -6,6 +6,7 @@
 
 - Replace the hand-wired MIDI playback path with native Sonivox synthesis.
 - Add shared sound-bank selection and improve audio file discovery and player handling.
+- Preserve seek positions when asynchronous audio-start acknowledgements arrive late.
 
 #### Graphics and display
 

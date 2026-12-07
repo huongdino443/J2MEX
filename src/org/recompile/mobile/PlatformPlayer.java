@@ -410,6 +410,7 @@ private volatile boolean stopRequested;
 private String preparationError;
 private volatile long mediaPosition;
 private volatile long positionTimestamp;
+private volatile long pendingSeekPosition = -1L;
 private int loopCount = 1;
 private volatile int volumeLevel = 100;
 private volatile boolean muted;
@@ -567,6 +568,7 @@ running = false;
 startRequested = false;
 mediaPosition = 0L;
 positionTimestamp = 0L;
+pendingSeekPosition = -1L;
 deallocated = true;
 synchronized(preparationLock)
 {
@@ -583,6 +585,7 @@ public void close()
 if(closed) return;
 closed = true;
 deallocated = true;
+pendingSeekPosition = -1L;
 if(activeRemoteVolumePlayer == PlatformPlayer.this) activeRemoteVolumePlayer = null;
 running = false;
 signalPreparationWaiters();
@@ -610,10 +613,15 @@ if(!deallocated && !closed) AudioBridge.loop(id, count);
 
 public long setMediaTime(long now)
 {
-mediaPosition = Math.max(0L, now);
+long requestedPosition = Math.max(0L, now);
+synchronized(PlatformPlayer.this)
+{
+mediaPosition = requestedPosition;
 positionTimestamp = running ? System.nanoTime() : 0L;
-if(!deallocated && !closed) AudioBridge.seek(id, mediaPosition);
-return mediaPosition;
+pendingSeekPosition = !deallocated && !closed ? requestedPosition : -1L;
+}
+if(!deallocated && !closed) AudioBridge.seek(id, requestedPosition);
+return requestedPosition;
 }
 
 public long getMediaTime()
@@ -645,7 +653,8 @@ else if(event == AudioBridge.STARTED)
 		notifyStarted = !startRequested;
 		startRequested = false;
 		stopRequested = false;
-		mediaPosition = Math.max(0L, value);
+		long requestedSeek = pendingSeekPosition;
+		mediaPosition = requestedSeek >= 0L ? requestedSeek : Math.max(0L, value);
 		positionTimestamp = System.nanoTime();
 		running = true;
 		state = Player.STARTED;
@@ -661,6 +670,7 @@ else if(event == AudioBridge.STOPPED || event == AudioBridge.SEEK_COMPLETE)
 		if(closed || deallocated) return;
 		if(event == AudioBridge.STOPPED)
 		{
+			pendingSeekPosition = -1L;
 			if(stopRequested)
 			{
 				stopRequested = false;
@@ -691,6 +701,7 @@ else if(event == AudioBridge.STOPPED || event == AudioBridge.SEEK_COMPLETE)
 		{
 			mediaPosition = Math.max(0L, value);
 			positionTimestamp = running ? System.nanoTime() : 0L;
+			pendingSeekPosition = -1L;
 		}
 	}
 			if(event == AudioBridge.STOPPED)
@@ -712,6 +723,7 @@ else if(event == AudioBridge.COMPLETED)
 		if(closed || deallocated || state != Player.STARTED) return;
 		mediaPosition = Math.max(0L, value);
 		positionTimestamp = 0L;
+		pendingSeekPosition = -1L;
 		running = false;
 		startRequested = false;
 		stopRequested = false;
@@ -733,6 +745,7 @@ else if(event == AudioBridge.ERROR)
 		running = false;
 		startRequested = false;
 		stopRequested = false;
+		pendingSeekPosition = -1L;
 		if(activeRemoteVolumePlayer == PlatformPlayer.this) activeRemoteVolumePlayer = null;
 		positionTimestamp = 0L;
 		state = Player.PREFETCHED;
