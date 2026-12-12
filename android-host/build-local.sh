@@ -192,7 +192,7 @@ javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
     tools/FigureLayoutSmoke.java \
     tools/M3GVertexBufferNullPositionsSmoke.java tools/M3GLightingSmoke.java \
      tools/M3GGpuPayloadSmoke.java tools/M3GMutableTextureSmoke.java \
-      tools/M3GFrustumCullingSmoke.java
+    tools/M3GFrustumCullingSmoke.java tools/M3GScopeSmoke.java
 java -Djava.awt.headless=true -cp app/src/main/assets/engine.jar:build/m3g-test \
     com.mascotcapsule.micro3d.v3.FigureLayoutSmoke
 mkdir -p build/micro3d-test
@@ -241,6 +241,8 @@ javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
     -d build/m3g-test tools/RgbBlitSmoke.java
 java -Djava.awt.headless=true -cp app/src/main/assets/engine.jar:build/m3g-test RgbBlitSmoke
 java -Djava.awt.headless=true -cp app/src/main/assets/engine.jar:build/m3g-test M3GCompositingSmoke
+java -Djava.awt.headless=true -cp app/src/main/assets/engine.jar:build/m3g-test \
+    javax.microedition.m3g.M3GScopeSmoke
 java -Djava.awt.headless=true -cp app/src/main/assets/engine.jar:build/m3g-test M3GLightingSmoke
 if [ -n "${SKINNED3D_TEST_JAR:-}" ]; then
     java -Djava.awt.headless=true -cp app/src/main/assets/engine.jar:build/m3g-test \

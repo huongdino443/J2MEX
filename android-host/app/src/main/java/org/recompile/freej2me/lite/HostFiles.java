@@ -10,7 +10,7 @@ final class HostFiles {
     static final int EXPORT_LOG = 72;
     private static final String INSTALL_VERSION = "v6-runtime-trim-1";
     private static final String HOST_ASSETS_VERSION =
-            "v149-m3g-sprite-gpu";
+            "v150-m3g-scope-visibility";
     static File log(Activity activity) {
         RuntimeSessionStore.Session active = RuntimeSessionStore.foreground(activity);
         File root = active == null ? activity.getFilesDir()

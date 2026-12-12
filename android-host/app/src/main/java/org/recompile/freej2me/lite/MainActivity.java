@@ -574,7 +574,9 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
         glassBackdropDimmer.setVisibility(View.GONE);
         glassBackdropDimmer.setImportantForAccessibility(
                 View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        glassBackdropTarget.addView(glassBackdropDimmer, new FrameLayout.LayoutParams(
+        // Keep the wallpaper's visible dim, but exclude it from glassBackdropTarget
+        // so cards and controls blur the undimmed wallpaper.
+        popupBlurTarget.addView(glassBackdropDimmer, 1, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(popupBlurTarget);
         updateLauncherWallpaperLayer(false);
@@ -4035,8 +4037,8 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
         scrollParams.topMargin = dp(this, 8);
         panel.addView(scroll, scrollParams);
 
-        TextView close = createInfoPopupCloseButton();
-        addInfoPopupFooter(panel, close);
+        TextView close = createSelectionPopupCloseButton();
+        addSelectionPopupFooter(panel, close);
         fitSelectionPopupList(panel, scroll, scrollParams);
 
         final PopupWindow[] popupRef = new PopupWindow[1];
@@ -4134,9 +4136,9 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
         String title = AppLocalization.isEnglish(this) ? "About" : "Giới thiệu";
         LinearLayout panel = collectionModalPanel(title);
         panel.setPadding(dp(this, AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP),
-                dp(this, AppPopupDimensions.INFO_PANEL_TOP_PADDING_DP),
+                dp(this, AppPopupDimensions.CONTENT_POPUP_TOP_PADDING_DP),
                 dp(this, AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP),
-                dp(this, AppPopupDimensions.INFO_PANEL_BOTTOM_PADDING_DP));
+                dp(this, AppPopupDimensions.CONTENT_POPUP_BOTTOM_PADDING_DP));
 
         ScrollView body = new EdgeFadeScrollView(this);
         body.setFillViewport(false);
@@ -4694,49 +4696,40 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
         boolean english = AppLocalization.isEnglish(this);
         try {
             showInfoPopup(english ? "About" : "Giới thiệu",
-                    ProjectInformation.introduction(this), true);
+                    AboutPopupContent.create(this, COLOR_TEXT, COLOR_ACCENT), true);
         } catch (IOException error) {
             showError(error);
         }
     }
 
-    private void showInfoPopup(String title, String message, boolean scrollable) {
+    private void showInfoPopup(String title, View content, boolean scrollable) {
         LinearLayout panel = collectionModalPanel(title);
         panel.setPadding(dp(this, AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP),
-                dp(this, AppPopupDimensions.INFO_PANEL_TOP_PADDING_DP),
+                dp(this, AppPopupDimensions.CONTENT_POPUP_TOP_PADDING_DP),
                 dp(this, AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP),
-                dp(this, AppPopupDimensions.INFO_PANEL_BOTTOM_PADDING_DP));
-        TextView body = new TextView(this);
-        body.setText(AppLocalization.text(this, message));
-        body.setTextColor(COLOR_TEXT);
-        body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        body.setTextIsSelectable(true);
-        if (message.contains("https://github.com/huongdino443/J2MEX")) {
-            Linkify.addLinks(body, Linkify.WEB_URLS);
-            body.setLinkTextColor(COLOR_ACCENT);
-            body.setMovementMethod(LinkMovementMethod.getInstance());
-        }
-        body.setLineSpacing(dp(this, 2), 1f);
+                dp(this, AppPopupDimensions.CONTENT_POPUP_BOTTOM_PADDING_DP));
         if (scrollable) {
             ScrollView scroll = new EdgeFadeScrollView(this);
             scroll.setFillViewport(false);
             scroll.setVerticalScrollBarEnabled(false);
-            scroll.addView(body, new ScrollView.LayoutParams(
+            scroll.addView(content, new ScrollView.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            int scrollHeight = Math.min(
-                    dp(this, AppPopupDimensions.MAX_SCROLL_CONTENT_HEIGHT_DP),
-                    getResources().getDisplayMetrics().heightPixels / 2);
+            int screenHeight = getResources().getDisplayMetrics().heightPixels;
+            int desiredOuterHeight = Math.round(screenHeight * 0.82f);
+            int scrollHeight = Math.max(dp(this, 180), Math.min(dp(this, 900),
+                    desiredOuterHeight - dp(this, 124)));
             LinearLayout.LayoutParams scrollParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, scrollHeight);
-            scrollParams.topMargin = dp(this, 12);
+            scrollParams.topMargin = dp(this, AppPopupDimensions.CONTENT_POPUP_BODY_TOP_GAP_DP);
             panel.addView(scroll, scrollParams);
             if (currentScreen == TAB_MORE) {
                 ScrollCueOverlay.install(this, scroll, 10,
                         isFrostedGlassActive() ? popupBlurTarget : null);
             }
         } else {
-            body.setPadding(0, dp(this, 12), 0, 0);
-            panel.addView(body, new LinearLayout.LayoutParams(
+            content.setPadding(0, dp(this, AppPopupDimensions.CONTENT_POPUP_BODY_TOP_GAP_DP),
+                    0, 0);
+            panel.addView(content, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
         TextView close = createInfoPopupCloseButton();
@@ -4751,6 +4744,17 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
         TextView close = styledActionButton(label, true);
         close.setPadding(dp(this, AppPopupDimensions.ACTION_HORIZONTAL_PADDING_DP),
                 0, dp(this, AppPopupDimensions.ACTION_HORIZONTAL_PADDING_DP), 0);
+        close.setMinHeight(dp(this, AppPopupDimensions.CONTENT_POPUP_FOOTER_HEIGHT_DP));
+        close.setTranslationX(dp(this, AppPopupDimensions.INFO_CLOSE_OPTICAL_OFFSET_DP));
+        return close;
+    }
+
+    private TextView createSelectionPopupCloseButton() {
+        String label = "Tiếng Việt".equals(AppPreferences.automaticLanguage(this))
+                ? "Đóng" : "Close";
+        TextView close = styledActionButton(label, true);
+        close.setPadding(dp(this, AppPopupDimensions.ACTION_HORIZONTAL_PADDING_DP),
+                0, dp(this, AppPopupDimensions.ACTION_HORIZONTAL_PADDING_DP), 0);
         close.setMinHeight(dp(this, AppPopupDimensions.COMPACT_CLOSE_MIN_HEIGHT_DP));
         close.setTranslationX(dp(this, AppPopupDimensions.INFO_CLOSE_OPTICAL_OFFSET_DP));
         return close;
@@ -4760,9 +4764,21 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
         LinearLayout actions = new LinearLayout(this);
         actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams closeParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        closeParams.topMargin = 0;
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(this, AppPopupDimensions.CONTENT_POPUP_FOOTER_HEIGHT_DP));
         actions.addView(close, closeParams);
+        LinearLayout.LayoutParams actionsParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(this, AppPopupDimensions.CONTENT_POPUP_FOOTER_HEIGHT_DP));
+        actionsParams.topMargin = dp(this, AppPopupDimensions.CONTENT_POPUP_FOOTER_GAP_DP);
+        panel.addView(actions, actionsParams);
+    }
+
+    private void addSelectionPopupFooter(LinearLayout panel, TextView close) {
+        LinearLayout actions = new LinearLayout(this);
+        actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        actions.addView(close, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         panel.addView(actions, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     }

@@ -184,12 +184,13 @@ traceCityBloxxNode(node,parent,false);
 
 	public void render(VertexBuffer vertices, IndexBuffer triangles, Appearance appearance, Transform transform)
 	{
-		render(vertices,triangles,appearance,transform,0);
+		render(vertices,triangles,appearance,transform,-1);
 	}
 
 	public void render(VertexBuffer vertices, IndexBuffer triangles, Appearance appearance, Transform transform, int scope)
 	{
 		if (target==null) throw new IllegalStateException("No M3G target is bound");
+		if (!scopeMatchesCamera(scope)) return;
 		renderer.setNodeAlphaFactor(1f);
 long profileStarted=GPU_PROFILE_ENABLED?System.nanoTime():0;
 		boolean culled=frustumCulling.shouldCull(vertices,transform,camera,cameraTransform,vieww,viewh);
@@ -219,6 +220,12 @@ camera,cameraTransform,viewx,viewy,vieww,viewh,cachedContextLights));
 			return;
 		}
 		renderer.render(vertices,triangles,appearance,transform);
+	}
+
+	private boolean scopeMatchesCamera(int scope)
+	{
+		int cameraScope=camera==null?-1:camera.getScope();
+		return (scope&cameraScope)!=0;
 	}
 
 	private void renderDeferredDirectDraws()
@@ -433,6 +440,9 @@ viewx=x; viewy=y; vieww=width; viewh=height;
 			List<DeferredDraw> translucent,List<DeferredDraw> additive)
 	{
 		if (!node.isRenderingEnabled()) return;
+		// M3G scopes are visibility masks as well as light masks. Groups do not
+		// propagate their scope to children, so test each drawable node itself.
+		if (!(node instanceof Group) && !scopeMatchesCamera(node.getScope())) return;
 		float nodeAlpha=parentAlpha*node.getAlphaFactor();
 		if (!Float.isFinite(nodeAlpha)) nodeAlpha=1f;
 		nodeAlpha=Math.max(0f,Math.min(1f,nodeAlpha));

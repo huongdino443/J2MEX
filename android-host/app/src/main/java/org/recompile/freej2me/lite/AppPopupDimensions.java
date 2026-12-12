@@ -24,7 +24,12 @@ final class AppPopupDimensions {
     static final int INFO_PANEL_TOP_PADDING_DP = 18;
     static final int INFO_PANEL_BOTTOM_PADDING_DP = SPACE_4_DP;
     static final int UPDATE_PANEL_TOP_PADDING_DP = 18;
-    static final int UPDATE_PANEL_BOTTOM_PADDING_DP = 8;
+    static final int UPDATE_PANEL_BOTTOM_PADDING_DP = 12;
+    static final int CONTENT_POPUP_TOP_PADDING_DP = 18;
+    static final int CONTENT_POPUP_BOTTOM_PADDING_DP = SPACE_4_DP;
+    static final int CONTENT_POPUP_BODY_TOP_GAP_DP = SPACE_3_DP;
+    static final int CONTENT_POPUP_FOOTER_GAP_DP = 0;
+    static final int UPDATE_RESULT_FOOTER_GAP_DP = SPACE_3_DP;
     static final int PANEL_CORNER_RADIUS_DP = SPACE_6_DP;
     static final int UPDATE_PANEL_CORNER_RADIUS_DP = 20;
     static final int PANEL_ELEVATION_DP = 8;
@@ -38,16 +43,17 @@ final class AppPopupDimensions {
 
     static final int STANDARD_ACTION_MIN_HEIGHT_DP = 48;
     static final int COMPACT_CLOSE_MIN_HEIGHT_DP = 36;
-    static final int UPDATE_ACTION_MIN_HEIGHT_DP = 44;
-    static final int UPDATE_ACTION_TEXT_SIZE_SP = 13;
-    static final int UPDATE_ACTION_PADDING_DP = 4;
-    static final int UPDATE_FOOTER_GAP_DP = 6;
+    static final int CONTENT_POPUP_FOOTER_HEIGHT_DP = COMPACT_CLOSE_MIN_HEIGHT_DP;
     static final int CHOICE_ROW_HEIGHT_DP = 52;
     static final int LIST_ITEM_MIN_HEIGHT_DP = 56;
     static final int ACTION_HORIZONTAL_PADDING_DP = SPACE_4_DP;
     static final int INFO_CLOSE_OPTICAL_OFFSET_DP = SPACE_1_DP;
     static final int SECTION_GAP_DP = SPACE_3_DP;
     static final int FOOTER_GAP_DP = SPACE_2_DP;
+    static final int POPUP_TITLE_TEXT_SIZE_SP = 18;
+    static final int POPUP_DESCRIPTION_TEXT_SIZE_SP = 15;
+    static final int POPUP_DESCRIPTION_LINE_SPACING_DP = 2;
+    static final int POPUP_TITLE_DESCRIPTION_GAP_DP = SECTION_GAP_DP;
 
     static final int PORTRAIT_DIALOG_SIDE_MARGIN_DP = 36;
     static final int LANDSCAPE_DIALOG_SIDE_MARGIN_DP = 20;

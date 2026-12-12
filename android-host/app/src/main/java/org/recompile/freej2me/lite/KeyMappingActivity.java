@@ -221,7 +221,8 @@ public final class KeyMappingActivity extends LocalizedActivity {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         params.topMargin = dp(12);
-        params.bottomMargin = dp(4);
+        params.bottomMargin = dp(8);
+        heading.setPaddingRelative(dp(4), 0, 0, 0);
         parent.addView(heading, params);
     }
 

@@ -24,11 +24,16 @@ final class GamepadTemplateLibrary {
     private static final int[] BUILTIN_INDICES = {0, 1, 3};
     private static final String[] EDITOR_LABELS = {
             "L", "R", "↑", "←", "→", "↓", "F",
+            "↖", "↗", "↙", "↘",
             "1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#",
             "Joystick"
     };
     private static final int[] EDITOR_CODES = {
             -6, -7, -1, -3, -4, -2, -5,
+            GamepadTemplate.DIAGONAL_UP_LEFT_CODE,
+            GamepadTemplate.DIAGONAL_UP_RIGHT_CODE,
+            GamepadTemplate.DIAGONAL_DOWN_LEFT_CODE,
+            GamepadTemplate.DIAGONAL_DOWN_RIGHT_CODE,
             49, 50, 51, 52, 53, 54, 55, 56, 57, 42, 48, 35,
             GamepadTemplate.JOYSTICK_CODE
     };
@@ -262,17 +267,18 @@ final class GamepadTemplateLibrary {
         int startLeft = layout.columns < 8 || landscape ? 0 : 1;
         int startRight = layout.columns < 8 || landscape
                 ? layout.columns - 3 : layout.columns - 4;
-        int[] padX = {0, 2, 1, 0, 2, 1, 1};
-        int[] padY = {0, 0, 1, 2, 2, 3, 2};
         int baseY = Math.max(0, layout.rows - 4);
         for (int index = 0; index < layout.keys.size(); index++) {
             GamepadTemplate.Key key = layout.keys.get(index);
             if (key.code == GamepadTemplate.JOYSTICK_CODE) continue;
-            int targetX = index < 7 ? padX[index] + startLeft
-                    : ((index - 7) % 3) + startRight;
-            int targetY = (index < 7 ? padY[index] : (index - 7) / 3) + baseY;
-            int minX = index < 7 ? startLeft : startRight;
-            int maxX = index < 7
+            int[] dpadOffset = sample1DpadOffset(key.code);
+            boolean dpadKey = dpadOffset != null;
+            int numberIndex = Math.max(0, index - 11);
+            int targetX = dpadKey ? dpadOffset[0] + startLeft
+                    : numberIndex % 3 + startRight;
+            int targetY = (dpadKey ? dpadOffset[1] : numberIndex / 3) + baseY;
+            int minX = dpadKey ? startLeft : startRight;
+            int maxX = dpadKey
                     ? Math.min(layout.columns - key.width(), startLeft + 3 - key.width())
                     : Math.min(layout.columns - key.width(), startRight + 3 - key.width());
             int maxY = Math.max(0, layout.rows - key.height());
@@ -298,6 +304,23 @@ final class GamepadTemplateLibrary {
                 for (int x = chosenX; x < chosenX + key.width(); x++)
                     if (y >= 0 && y < occupied.length && x >= 0 && x < occupied[y].length)
                         occupied[y][x] = true;
+        }
+    }
+
+    private static int[] sample1DpadOffset(int code) {
+        switch (code) {
+            case -6: return new int[]{0, 0};
+            case -7: return new int[]{2, 0};
+            case -1: return new int[]{1, 1};
+            case -3: return new int[]{0, 2};
+            case -5: return new int[]{1, 2};
+            case -4: return new int[]{2, 2};
+            case -2: return new int[]{1, 3};
+            case GamepadTemplate.DIAGONAL_UP_LEFT_CODE: return new int[]{0, 1};
+            case GamepadTemplate.DIAGONAL_UP_RIGHT_CODE: return new int[]{2, 1};
+            case GamepadTemplate.DIAGONAL_DOWN_LEFT_CODE: return new int[]{0, 3};
+            case GamepadTemplate.DIAGONAL_DOWN_RIGHT_CODE: return new int[]{2, 3};
+            default: return null;
         }
     }
 
@@ -449,10 +472,18 @@ final class GamepadTemplateLibrary {
             if (!found) {
                 GamepadTemplate.Key key = new GamepadTemplate.Key(
                         EDITOR_LABELS[index], code, 0, 0, 0);
-                key.visible = code != GamepadTemplate.JOYSTICK_CODE;
+                key.visible = code != GamepadTemplate.JOYSTICK_CODE
+                        && !isDiagonalCode(code);
                 layout.keys.add(key);
             }
         }
+    }
+
+    private static boolean isDiagonalCode(int code) {
+        return code == GamepadTemplate.DIAGONAL_UP_LEFT_CODE
+                || code == GamepadTemplate.DIAGONAL_UP_RIGHT_CODE
+                || code == GamepadTemplate.DIAGONAL_DOWN_LEFT_CODE
+                || code == GamepadTemplate.DIAGONAL_DOWN_RIGHT_CODE;
     }
 
     private static String nextName(JSONArray items) {

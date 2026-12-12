@@ -209,6 +209,7 @@ public final class SessionOverviewActivity extends LocalizedActivity {
 
         portraitHeader = new LinearLayout(this);
         portraitHeader.setGravity(Gravity.CENTER_VERTICAL);
+        portraitHeader.setPadding(dp(this, 4), 0, 0, 0);
         portraitHeader.setVisibility(View.GONE);
         portraitHeader.setElevation(dp(this, 18));
         portraitHeaderIcon = new GameIconView(this);
@@ -225,6 +226,7 @@ public final class SessionOverviewActivity extends LocalizedActivity {
         portraitTitleParams.setMargins(dp(this, 10), 0, dp(this, 6), 0);
         portraitHeader.addView(portraitHeaderTitle, portraitTitleParams);
         portraitHeaderClose = createPlainCloseButton(this);
+        portraitHeaderClose.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         portraitHeaderClose.setOnClickListener(view -> {
             RuntimeSessionStore.Session selected = findSession(selectedSessionId);
             if (selected != null) confirmClose(selected);

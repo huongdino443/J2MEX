@@ -76,6 +76,7 @@ public class RuntimeActivity extends LocalizedActivity {
     private static final int UI_FOCUS_ACCENT = 0xFF8797EF;
     private static final int EDGE_PANEL_COLOR = AppPopupStyle.SURFACE;
     private static final int EDGE_PANEL_STROKE_COLOR = AppPopupStyle.OUTLINE;
+    private static final float RUNTIME_POPUP_DIM_AMOUNT = 0.50f;
     private static final int MEMORY_MODE_TABS_RADIUS_DP = 8;
     private static final int MEMORY_MODE_TABS_GLASS_RADIUS_DP = 12;
     private static final int MEMORY_MODE_TABS_INSET_DP = 3;
@@ -902,8 +903,15 @@ public class RuntimeActivity extends LocalizedActivity {
         private View panel;
         private PopupWindow popup;
         private View dimLayer;
+        private View additionalDimLayer;
+        private ViewGroup additionalDimHost;
+        private int additionalDimCornerRadiusDp;
         private BlurTarget blurTarget;
         private boolean glassAlreadyComposed;
+        private int glassOverlayColor = GlassEffectLevels.overlayColor(
+                GlassEffectLevels.LEVEL_1);
+        private int glassBorderColor = EDGE_PANEL_STROKE_COLOR;
+        private int windowElevationDp = 8;
         private float dimAmount = 0.58f;
         private boolean cancelable = true;
         private boolean dismissedByAction;
@@ -925,6 +933,23 @@ public class RuntimeActivity extends LocalizedActivity {
             blurTarget = target;
         }
 
+        void setAdditionalDimHost(ViewGroup host, int cornerRadiusDp) {
+            additionalDimHost = host;
+            additionalDimCornerRadiusDp = Math.max(0, cornerRadiusDp);
+        }
+
+        void setGlassOverlayColor(int color) {
+            glassOverlayColor = color;
+        }
+
+        void setGlassBorderColor(int color) {
+            glassBorderColor = color;
+        }
+
+        void setWindowElevationDp(int elevationDp) {
+            windowElevationDp = Math.max(0, elevationDp);
+        }
+
         void setCancelable(boolean enabled) {
             cancelable = enabled;
             if (popup != null) popup.setOutsideTouchable(enabled);
@@ -932,10 +957,8 @@ public class RuntimeActivity extends LocalizedActivity {
 
         void setDimAmount(float amount) {
             dimAmount = Math.max(0f, Math.min(1f, amount));
-            if (dimLayer != null) {
-                dimLayer.setBackgroundColor(Color.argb(
-                        Math.round(dimAmount * 255), 0, 0, 0));
-            }
+            updateDimLayer(dimLayer, false);
+            updateDimLayer(additionalDimLayer, true);
         }
 
         void setPanelAlpha(float alpha) {
@@ -959,9 +982,12 @@ public class RuntimeActivity extends LocalizedActivity {
             if (panel == null) throw new IllegalStateException("Popup content was not set");
             View popupContent = panel;
             BlurTarget glassSource = blurTarget != null ? blurTarget : gameplayBlurTarget;
+            if (frostedGlassActive && glassSource == gameplayBlurTarget
+                    && edgeMenu != null) edgeMenu.transferDimToRuntimePopup();
             if (frostedGlassActive && glassSource != null && !glassAlreadyComposed) {
                 RuntimeGlassSurface glass = createRuntimeGlassSurface(24,
-                        GlassEffectLevels.LEVEL_1, glassSource, EDGE_PANEL_STROKE_COLOR);
+                        GlassEffectLevels.POPUP, glassSource, glassBorderColor,
+                        glassOverlayColor);
                 glass.setExternallyRefreshed(true);
                 glass.setContent(panel);
                 popupContent = glass;
@@ -972,25 +998,33 @@ public class RuntimeActivity extends LocalizedActivity {
                     ViewGroup.LayoutParams.WRAP_CONTENT, true);
             popup.setWindowLayoutType(WindowManager.LayoutParams.TYPE_APPLICATION_SUB_PANEL);
             popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            popup.setElevation(dp(8));
+            popup.setElevation(dp(windowElevationDp));
             popup.setOutsideTouchable(cancelable);
             popup.setInputMethodMode(PopupWindow.INPUT_METHOD_NEEDED);
             popup.setSoftInputMode(softInputMode);
 
-            dimLayer = new View(RuntimeActivity.this);
-            dimLayer.setBackgroundColor(Color.argb(
-                    Math.round(dimAmount * 255), 0, 0, 0));
-            dimLayer.setClickable(true);
-            root.addView(dimLayer, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT));
-            if (cancelable) dimLayer.setOnClickListener(view -> cancel());
+            boolean dimInsideParent = additionalDimHost != null
+                    && additionalDimHost != root;
+            if (!dimInsideParent) {
+                dimLayer = createDimLayer(false);
+                root.addView(dimLayer, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+            }
+            if (dimInsideParent) {
+                additionalDimLayer = createDimLayer(true);
+                additionalDimHost.addView(additionalDimLayer, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+            }
 
             popup.setOnDismissListener(() -> {
                 if (!dismissedByAction && cancelListener != null)
                     cancelListener.onCancel(null);
-                if (dimLayer.getParent() instanceof ViewGroup)
-                    ((ViewGroup) dimLayer.getParent()).removeView(dimLayer);
+                removeDimLayer(dimLayer);
+                removeDimLayer(additionalDimLayer);
+                dimLayer = null;
+                additionalDimLayer = null;
                 if (dismissListener != null) dismissListener.onDismiss(null);
                 getWindow().getDecorView().post(RuntimeActivity.this::applyStatusBarPreference);
             });
@@ -1019,6 +1053,31 @@ public class RuntimeActivity extends LocalizedActivity {
                 height = Math.max(dp(1), panel.getMeasuredHeight());
             }
             popup.update(0, 0, width, height);
+        }
+
+        private View createDimLayer(boolean additional) {
+            View layer = new View(RuntimeActivity.this);
+            updateDimLayer(layer, additional);
+            layer.setClickable(true);
+            if (cancelable) layer.setOnClickListener(view -> cancel());
+            return layer;
+        }
+
+        private void updateDimLayer(View layer, boolean additional) {
+            if (layer != null) {
+                int color = Color.argb(Math.round(dimAmount * 255), 0, 0, 0);
+                if (additional && additionalDimCornerRadiusDp > 0) {
+                    layer.setBackground(roundDrawable(color,
+                            dp(additionalDimCornerRadiusDp), Color.TRANSPARENT));
+                } else {
+                    layer.setBackgroundColor(color);
+                }
+            }
+        }
+
+        private void removeDimLayer(View layer) {
+            if (layer != null && layer.getParent() instanceof ViewGroup)
+                ((ViewGroup) layer.getParent()).removeView(layer);
         }
 
         private void cancel() {
@@ -1059,6 +1118,35 @@ public class RuntimeActivity extends LocalizedActivity {
             BlurTarget blurTarget, int borderColor) {
         return createRuntimeGlassSurface(cornerRadiusDp, blurLevel, blurTarget,
                 borderColor, GlassEffectLevels.overlayColor(blurLevel));
+    }
+
+    private RuntimeGlassSurface createEdgeMenuGlassSurface(int cornerRadiusDp,
+            int blurLevel) {
+        return createEdgeMenuGlassSurface(cornerRadiusDp, blurLevel,
+                gameplayBlurTarget, EDGE_PANEL_STROKE_COLOR);
+    }
+
+    private RuntimeGlassSurface createEdgeMenuGlassSurface(int cornerRadiusDp,
+            int blurLevel, int borderColor) {
+        return createEdgeMenuGlassSurface(cornerRadiusDp, blurLevel,
+                gameplayBlurTarget, borderColor);
+    }
+
+    private RuntimeGlassSurface createEdgeMenuGlassSurface(int cornerRadiusDp,
+            int blurLevel, BlurTarget blurTarget, int borderColor) {
+        return createRuntimeGlassSurface(cornerRadiusDp, blurLevel, blurTarget, borderColor);
+    }
+
+    private RuntimePopup createEdgeMenuPopup() {
+        RuntimePopup popup = new RuntimePopup();
+        if (frostedGlassActive) {
+            popup.setGlassOverlayColor(
+                    GlassEffectLevels.overlayColor(GlassEffectLevels.POPUP));
+            popup.setGlassBorderColor(Color.TRANSPARENT);
+            popup.setWindowElevationDp(6);
+            popup.setDimAmount(RUNTIME_POPUP_DIM_AMOUNT);
+        }
+        return popup;
     }
 
     private RuntimeGlassSurface createRuntimeGlassSurface(int cornerRadiusDp, int blurLevel,
@@ -1619,7 +1707,7 @@ public class RuntimeActivity extends LocalizedActivity {
         if (frostedGlassActive) {
             StateListDrawable outline = new StateListDrawable();
             outline.addState(new int[]{android.R.attr.state_focused},
-                    roundDrawable(Color.TRANSPARENT, dp(12), UI_FOCUS_ACCENT));
+                    roundDrawable(Color.TRANSPARENT, dp(12), UI_ACCENT));
             outline.addState(new int[]{android.R.attr.state_pressed},
                     new GlassEdgeDrawable(dp(12), dp(1)));
             outline.addState(new int[0],
@@ -1742,7 +1830,7 @@ public class RuntimeActivity extends LocalizedActivity {
             openMemoryEditor();
             return;
         }
-        RuntimePopup dialog = new RuntimePopup();
+        RuntimePopup dialog = createEdgeMenuPopup();
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP),
@@ -1755,7 +1843,7 @@ public class RuntimeActivity extends LocalizedActivity {
         TextView title = new TextView(this);
         title.setText(AppLocalization.text(this, "Trình sửa bộ nhớ"));
         title.setTextColor(UI_TEXT);
-        title.setTextSize(21);
+        styleRuntimePopupTitle(title);
         card.addView(title);
 
         TextView description = new TextView(this);
@@ -1763,13 +1851,7 @@ public class RuntimeActivity extends LocalizedActivity {
                 "Chỉ dành cho game offline. Khi xác nhận, kết nối Internet bên ngoài của game "
                         + "bị chặn đến khi khởi động lại; Wi-Fi/dữ liệu di động và các ứng dụng "
                         + "khác vẫn hoạt động, kết nối local/LAN vẫn được phép. Có xác nhận không?"));
-        description.setTextColor(UI_MUTED);
-        description.setTextSize(14);
-        description.setLineSpacing(dp(2), 1f);
-        LinearLayout.LayoutParams descriptionParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        descriptionParams.topMargin = dp(7);
-        card.addView(description, descriptionParams);
+        addRuntimePopupDescription(card, description);
 
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
@@ -1823,7 +1905,7 @@ public class RuntimeActivity extends LocalizedActivity {
         private final String[] filterTypes = {
                 "All", "Int8", "Int16", "UInt16", "Int32", "Int64", "Float32", "Float64"
         };
-        private final RuntimePopup dialog = new RuntimePopup();
+        private final RuntimePopup dialog = createEdgeMenuPopup();
         private final Handler temporaryHideHandler = new Handler(Looper.getMainLooper());
         private final Runnable temporaryHideTask = () -> onTemporaryHideTimeout();
         private final EditText query = new EditText(RuntimeActivity.this);
@@ -1850,8 +1932,9 @@ public class RuntimeActivity extends LocalizedActivity {
         private PopupWindow filterPopup;
         private LinearLayout card;
         private LinearLayout titleRow;
+        private FrameLayout modeTabsTrack;
         private LinearLayout modeTabs;
-        private RuntimeGlassSurface querySurface;
+        private View selectedTabIndicator;
         private LinearLayout searchRow;
         private FrameLayout queryContainer;
         private LinearLayout resultToolbar;
@@ -1874,6 +1957,7 @@ public class RuntimeActivity extends LocalizedActivity {
         private boolean searchRequestPending;
         private boolean hidePressInProgress;
         private boolean temporarilyHidden;
+        private boolean hiddenForBatchEdit;
         private boolean keyboardVisibleBeforeHide;
         private String selectedFilter = "All";
         private int currentPage;
@@ -1920,7 +2004,7 @@ public class RuntimeActivity extends LocalizedActivity {
             TextView title = new TextView(RuntimeActivity.this);
             title.setText(AppLocalization.text(RuntimeActivity.this, "Trình sửa bộ nhớ"));
             title.setTextColor(UI_TEXT);
-            title.setTextSize(landscape ? 19 : 21);
+            styleRuntimePopupTitle(title);
             titleRow.addView(title, new LinearLayout.LayoutParams(0,
                     ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             createTemporaryHideAction();
@@ -1976,10 +2060,11 @@ public class RuntimeActivity extends LocalizedActivity {
             LinearLayout.LayoutParams queryParams = new LinearLayout.LayoutParams(
                     0, queryHeight, 1f);
             if (frostedGlassActive) {
-                querySurface = createRuntimeGlassSurface(12, GlassEffectLevels.LEVEL_2,
-                        Color.TRANSPARENT);
-                querySurface.setContent(queryContainer);
-                searchRow.addView(querySurface, queryParams);
+                query.setBackgroundColor(Color.TRANSPARENT);
+                queryContainer.setBackground(memorySearchInputBackground(query.hasFocus()));
+                query.setOnFocusChangeListener((view, focused) ->
+                        queryContainer.setBackground(memorySearchInputBackground(focused)));
+                searchRow.addView(queryContainer, queryParams);
             } else {
                 searchRow.addView(queryContainer, queryParams);
             }
@@ -1998,7 +2083,7 @@ public class RuntimeActivity extends LocalizedActivity {
             searchActionParams.leftMargin = dp(8);
             searchRow.addView(searchAction, searchActionParams);
             setRuntimeFocusOutline(searchAction, 24, UI_ACCENT, UI_ACCENT);
-            searchAction.setOnClickListener(view -> runSearch());
+            searchAction.setOnClickListener(view -> animateSearchAction());
 
             status.setText("");
             status.setTextColor(UI_TEXT);
@@ -2044,8 +2129,9 @@ public class RuntimeActivity extends LocalizedActivity {
                 popupRoot = new FrameLayout(RuntimeActivity.this);
                 popupRoot.setClipChildren(false);
                 popupContentBlurTarget = new BlurTarget(RuntimeActivity.this);
-                dialogGlassSurface = createRuntimeGlassSurface(24,
-                        GlassEffectLevels.LEVEL_1);
+                dialogGlassSurface = createEdgeMenuGlassSurface(24,
+                        GlassEffectLevels.POPUP, gameplayBlurTarget,
+                        Color.TRANSPARENT);
                 dialogGlassSurface.setContent(card);
                 popupContentBlurTarget.addView(dialogGlassSurface,
                         new FrameLayout.LayoutParams(-1, -1));
@@ -2056,7 +2142,8 @@ public class RuntimeActivity extends LocalizedActivity {
                 dialog.setContentView(card);
             }
             dialog.setCancelable(true);
-            dialog.setDimAmount(0.60f);
+            dialog.setDimAmount(frostedGlassActive
+                    ? RUNTIME_POPUP_DIM_AMOUNT : 0.60f);
             DialogInterface.OnDismissListener dismissListener = ignored -> {
                 historyRefreshHandler.removeCallbacks(historyRefreshTask);
                 temporaryHideHandler.removeCallbacks(temporaryHideTask);
@@ -2144,7 +2231,8 @@ public class RuntimeActivity extends LocalizedActivity {
 
             temporarilyHidden = false;
             dialog.setPanelAlpha(1f);
-            dialog.setDimAmount(0.60f);
+            dialog.setDimAmount(frostedGlassActive
+                    ? RUNTIME_POPUP_DIM_AMOUNT : 0.60f);
             if (dialogGlassSurface != null) {
                 dialogGlassSurface.setOccludesGamepad(true);
                 dialogGlassSurface.setBlurAutoUpdate(activityResumed
@@ -2165,6 +2253,32 @@ public class RuntimeActivity extends LocalizedActivity {
                 }, 100L);
             }
             keyboardVisibleBeforeHide = false;
+        }
+
+        private void setHiddenForBatchEdit(boolean hidden) {
+            if (hiddenForBatchEdit == hidden) return;
+            hiddenForBatchEdit = hidden;
+            if (!hidden) {
+                if (!dialog.isShowing() || closing || temporarilyHidden) return;
+                dialog.setPanelAlpha(1f);
+                dialog.setDimAmount(frostedGlassActive
+                        ? RUNTIME_POPUP_DIM_AMOUNT : 0.60f);
+                if (dialogGlassSurface != null) {
+                    dialogGlassSurface.setOccludesGamepad(true);
+                    dialogGlassSurface.setBlurAutoUpdate(activityResumed
+                            && shouldUpdateRuntimeGlassSurface(dialogGlassSurface));
+                }
+                refreshRuntimeGlassVisibility();
+                return;
+            }
+            if (!dialog.isShowing()) return;
+            dialog.setDimAmount(0f);
+            dialog.setPanelAlpha(0f);
+            if (dialogGlassSurface != null) {
+                dialogGlassSurface.setBlurAutoUpdate(false);
+                dialogGlassSurface.setOccludesGamepad(false);
+            }
+            refreshRuntimeGlassVisibility();
         }
 
         private boolean isImeVisible() {
@@ -2204,7 +2318,7 @@ public class RuntimeActivity extends LocalizedActivity {
             LinearLayout.LayoutParams tabsParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
             tabsParams.topMargin = dp(landscape ? 5 : 8);
-            card.addView(modeTabs, tabsParams);
+            card.addView(modeTabsTrack, tabsParams);
 
             searchRow.setVisibility(historyMode ? View.GONE : View.VISIBLE);
             updateSearchAction();
@@ -2317,6 +2431,12 @@ public class RuntimeActivity extends LocalizedActivity {
         }
 
         private void createModeTabs() {
+            modeTabsTrack = new FrameLayout(RuntimeActivity.this);
+            modeTabsTrack.setClipChildren(true);
+            modeTabsTrack.setClipToPadding(true);
+            modeTabsTrack.addOnLayoutChangeListener((view, left, top, right, bottom,
+                    oldLeft, oldTop, oldRight, oldBottom) -> positionTabIndicator());
+
             modeTabs = new LinearLayout(RuntimeActivity.this);
             modeTabs.setOrientation(LinearLayout.HORIZONTAL);
             modeTabs.setGravity(Gravity.CENTER_VERTICAL);
@@ -2327,18 +2447,25 @@ public class RuntimeActivity extends LocalizedActivity {
                 android.graphics.drawable.GradientDrawable fill = roundDrawable(
                         MEMORY_GLASS_STATIC_FILL,
                         dp(MEMORY_MODE_TABS_GLASS_RADIUS_DP), Color.TRANSPARENT);
-                modeTabs.setBackground(new android.graphics.drawable.LayerDrawable(
+                modeTabsTrack.setBackground(new android.graphics.drawable.LayerDrawable(
                         new android.graphics.drawable.Drawable[] {
                                 fill,
                                 new GlassEdgeDrawable(
                                         dp(MEMORY_MODE_TABS_GLASS_RADIUS_DP), dp(1))
                         }));
-                modeTabs.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
-                modeTabs.setClipToOutline(true);
+                modeTabsTrack.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+                modeTabsTrack.setClipToOutline(true);
             } else {
-                modeTabs.setBackground(roundDrawable(0xFF111C2A,
+                modeTabsTrack.setBackground(roundDrawable(0xFF111C2A,
                         dp(MEMORY_MODE_TABS_RADIUS_DP), 0x554B5E7A));
             }
+            selectedTabIndicator = new View(RuntimeActivity.this);
+            selectedTabIndicator.setClickable(false);
+            selectedTabIndicator.setFocusable(false);
+            modeTabsTrack.addView(selectedTabIndicator,
+                    new FrameLayout.LayoutParams(0, 0, Gravity.TOP | Gravity.LEFT));
+            modeTabsTrack.addView(modeTabs, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             searchTab = memoryModeTab("Tìm kiếm");
             historyTab = memoryModeTab("");
             modeTabs.addView(searchTab, new LinearLayout.LayoutParams(0,
@@ -2348,6 +2475,20 @@ public class RuntimeActivity extends LocalizedActivity {
             searchTab.setOnClickListener(view -> selectHistoryMode(false));
             historyTab.setOnClickListener(view -> selectHistoryMode(true));
             updateModeTabs();
+        }
+
+        private android.graphics.drawable.Drawable memorySearchInputBackground(
+                boolean focused) {
+            int radius = dp(MEMORY_MODE_TABS_GLASS_RADIUS_DP);
+            if (focused) return roundDrawable(MEMORY_GLASS_STATIC_FILL,
+                    radius, UI_ACCENT);
+            android.graphics.drawable.GradientDrawable fill = roundDrawable(
+                    MEMORY_GLASS_STATIC_FILL, radius, Color.TRANSPARENT);
+            return new android.graphics.drawable.LayerDrawable(
+                    new android.graphics.drawable.Drawable[] {
+                            fill,
+                            new GlassEdgeDrawable(radius, dp(1))
+                    });
         }
 
         private TextView memoryModeTab(String label) {
@@ -2380,14 +2521,35 @@ public class RuntimeActivity extends LocalizedActivity {
                     (frostedGlassActive ? MEMORY_MODE_TABS_GLASS_RADIUS_DP
                             : MEMORY_MODE_TABS_RADIUS_DP) - MEMORY_MODE_TABS_INSET_DP);
             int selectedFill = frostedGlassActive ? UI_ACCENT : 0xFF2A3B53;
-            searchTab.setBackground(roundDrawable(historyMode
-                    ? Color.TRANSPARENT : selectedFill,
-                    dp(selectedCornerRadiusDp), frostedGlassActive && searchTab.hasFocus()
+            TextView selectedTab = historyMode ? historyTab : searchTab;
+            selectedTabIndicator.setBackground(roundDrawable(selectedFill,
+                    dp(selectedCornerRadiusDp), frostedGlassActive && selectedTab.hasFocus()
                             ? UI_FOCUS_ACCENT : Color.TRANSPARENT));
-            historyTab.setBackground(roundDrawable(historyMode
-                    ? selectedFill : Color.TRANSPARENT,
-                    dp(selectedCornerRadiusDp), frostedGlassActive && historyTab.hasFocus()
-                            ? UI_FOCUS_ACCENT : Color.TRANSPARENT));
+            positionTabIndicator();
+        }
+
+        private void positionTabIndicator() {
+            if (modeTabsTrack == null || selectedTabIndicator == null) return;
+            int trackWidth = modeTabsTrack.getWidth();
+            int trackHeight = modeTabsTrack.getHeight();
+            if (trackWidth <= 0 || trackHeight <= 0) return;
+            int inset = dp(MEMORY_MODE_TABS_INSET_DP);
+            int width = Math.max(dp(1), (trackWidth - inset * 2) / 2);
+            int height = Math.max(dp(1), trackHeight - inset * 2);
+            ViewGroup.LayoutParams current = selectedTabIndicator.getLayoutParams();
+            boolean sizeChanged = !(current instanceof FrameLayout.LayoutParams)
+                    || current.width != width || current.height != height
+                    || ((FrameLayout.LayoutParams) current).leftMargin != inset
+                    || ((FrameLayout.LayoutParams) current).topMargin != inset;
+            if (sizeChanged) {
+                FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(width, height,
+                        Gravity.TOP | Gravity.LEFT);
+                params.leftMargin = inset;
+                params.topMargin = inset;
+                selectedTabIndicator.setLayoutParams(params);
+            }
+            float targetX = historyMode ? width : 0f;
+            selectedTabIndicator.setTranslationX(targetX);
         }
 
         private void selectHistoryMode(boolean showHistory) {
@@ -2403,6 +2565,7 @@ public class RuntimeActivity extends LocalizedActivity {
             updateModeTabs();
             composeLayout(isLandscapeViewport());
             resultsScroll.scrollTo(0, 0);
+            animateModeSwitch(showHistory);
             updatePager(0, 1);
             if (historyMode) {
                 currentPage = 0;
@@ -2423,6 +2586,17 @@ public class RuntimeActivity extends LocalizedActivity {
                 } else {
                     runSearch();
                 }
+            }
+        }
+
+        private void animateModeSwitch(boolean showHistory) {
+            if (resultsScroll != null) {
+                resultsScroll.animate().cancel();
+                resultsScroll.setAlpha(0.78f);
+                resultsScroll.setTranslationX(dp(showHistory ? 12 : -12));
+                resultsScroll.animate().alpha(1f).translationX(0f).setDuration(200L)
+                        .setInterpolator(new android.view.animation.DecelerateInterpolator())
+                        .start();
             }
         }
 
@@ -2589,6 +2763,20 @@ public class RuntimeActivity extends LocalizedActivity {
                 resetSearchAction.setEnabled(!searchRequestPending);
         }
 
+        private void animateSearchAction() {
+            TextView button = searchAction;
+            if (button != null) {
+                button.animate().cancel();
+                button.setScaleX(1f);
+                button.setScaleY(1f);
+                button.animate().scaleX(0.95f).scaleY(0.95f).setDuration(75L)
+                        .withEndAction(() -> button.animate().scaleX(1f).scaleY(1f)
+                                .setDuration(130L).start())
+                        .start();
+            }
+            runSearch();
+        }
+
         private void resetSearch() {
             if (searchRequestPending) return;
             hasSearchBaseline = false;
@@ -2658,7 +2846,6 @@ public class RuntimeActivity extends LocalizedActivity {
                 options.addView(option, new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             }
-
             android.graphics.Rect visibleFrame = new android.graphics.Rect();
             getWindow().getDecorView().getWindowVisibleDisplayFrame(visibleFrame);
             int[] anchorPosition = new int[2];
@@ -2700,8 +2887,11 @@ public class RuntimeActivity extends LocalizedActivity {
                 if (filterGlassOverlay == null) {
                     filterGlassOverlay = createRuntimeGlassSurface(16,
                             GlassEffectLevels.LEVEL_2, popupContentBlurTarget,
-                            EDGE_PANEL_STROKE_COLOR);
+                            Color.TRANSPARENT);
                     filterGlassOverlay.setContent(optionScroller);
+                    View filterEdge = new View(RuntimeActivity.this);
+                    filterEdge.setBackground(new GlassEdgeDrawable(dp(16), dp(1)));
+                    filterGlassOverlay.setBorderOverlay(filterEdge);
                     filterGlassOverlay.setVisibility(View.GONE);
                     popupRoot.addView(filterGlassOverlay,
                             new FrameLayout.LayoutParams(0, 0));
@@ -2727,7 +2917,11 @@ public class RuntimeActivity extends LocalizedActivity {
                 filterDismissLayer.setVisibility(View.VISIBLE);
                 filterGlassOverlay.setBlurAutoUpdate(activityResumed);
                 filterGlassOverlay.bringToFront();
+                filterGlassOverlay.animate().cancel();
+                filterGlassOverlay.setAlpha(0f);
+                filterGlassOverlay.setTranslationY(showAbove ? dp(8) : -dp(8));
                 filterGlassOverlay.setVisibility(View.VISIBLE);
+                animateFilterPopupIn(filterGlassOverlay);
                 refreshRuntimeGlassVisibility();
                 dropdownArrow.animate().cancel();
                 dropdownArrow.animate().rotation(180f).setDuration(150).start();
@@ -2763,9 +2957,19 @@ public class RuntimeActivity extends LocalizedActivity {
             }
             int verticalOffset = showAbove
                     ? -filterAction.getHeight() - popupHeight : dp(5);
+            popupContent.setAlpha(0f);
+            popupContent.setTranslationY(showAbove ? dp(8) : -dp(8));
             popup.showAsDropDown(filterAction, 0, verticalOffset);
+            animateFilterPopupIn(popupContent);
             dropdownArrow.animate().cancel();
             dropdownArrow.animate().rotation(180f).setDuration(150).start();
+        }
+
+        private void animateFilterPopupIn(View surface) {
+            surface.animate().cancel();
+            surface.animate().alpha(1f).translationY(0f).setDuration(180L)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator())
+                    .start();
         }
 
         private void dismissMemoryTypeFilter() {
@@ -3026,28 +3230,25 @@ public class RuntimeActivity extends LocalizedActivity {
             query.clearFocus();
             LinearLayout card = new LinearLayout(RuntimeActivity.this);
             card.setOrientation(LinearLayout.VERTICAL);
-            int editPadding = dp(landscape ? 16 : 20);
-            card.setPadding(editPadding, dp(landscape ? 12 : 18), editPadding,
-                    dp(landscape ? 10 : 14));
+            card.setPadding(
+                    dp(AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP),
+                    dp(AppPopupDimensions.PANEL_TOP_PADDING_DP),
+                    dp(AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP),
+                    dp(AppPopupDimensions.PANEL_BOTTOM_PADDING_DP));
             card.setBackground(roundDrawable(EDGE_PANEL_COLOR, dp(24),
                     EDGE_PANEL_STROKE_COLOR));
 
             TextView title = new TextView(RuntimeActivity.this);
             title.setText(AppLocalization.text(RuntimeActivity.this, "Sửa hàng loạt"));
             title.setTextColor(UI_TEXT);
-            title.setTextSize(landscape ? 19 : 21);
+            styleRuntimePopupTitle(title);
             card.addView(title);
 
             TextView metadata = new TextView(RuntimeActivity.this);
             int selectedCount = selectedCandidateIds.size();
             metadata.setText(selectedCount + " "
                     + AppLocalization.text(RuntimeActivity.this, "giá trị được chọn"));
-            metadata.setTextColor(UI_MUTED);
-            metadata.setTextSize(12);
-            LinearLayout.LayoutParams metadataParams = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            metadataParams.topMargin = dp(landscape ? 3 : 5);
-            card.addView(metadata, metadataParams);
+            addRuntimePopupDescription(card, metadata);
 
             EditText value = new EditText(RuntimeActivity.this);
             value.setSingleLine(true);
@@ -3064,10 +3265,10 @@ public class RuntimeActivity extends LocalizedActivity {
                     frostedGlassActive
                             ? dp(AppPopupDimensions.STANDARD_ACTION_MIN_HEIGHT_DP)
                             : ViewGroup.LayoutParams.WRAP_CONTENT);
-            valueParams.topMargin = dp(landscape ? 9 : 14);
+            valueParams.topMargin = dp(AppPopupDimensions.SPACE_4_DP);
             if (frostedGlassActive && popupContentBlurTarget != null) {
                 RuntimeGlassSurface valueGlass = createRuntimeGlassSurface(12,
-                        GlassEffectLevels.LEVEL_2, popupContentBlurTarget, Color.TRANSPARENT);
+                        GlassEffectLevels.LEVEL_2, gameplayBlurTarget, Color.TRANSPARENT);
                 FrameLayout valueInputContainer = new FrameLayout(RuntimeActivity.this);
                 valueGlass.setContent(valueInputContainer);
                 valueInputContainer.addView(value, new FrameLayout.LayoutParams(-1, -1));
@@ -3090,7 +3291,7 @@ public class RuntimeActivity extends LocalizedActivity {
             actions.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams actionsParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            actionsParams.topMargin = dp(landscape ? 8 : 14);
+            actionsParams.topMargin = dp(AppPopupDimensions.FOOTER_GAP_DP);
             card.addView(actions, actionsParams);
             TextView cancel = dialogAction(AppLocalization.text(RuntimeActivity.this, "Hủy"));
             TextView save = primaryDialogAction(
@@ -3132,18 +3333,23 @@ public class RuntimeActivity extends LocalizedActivity {
                         });
             });
 
-            RuntimePopup popup = new RuntimePopup();
+            RuntimePopup popup = createEdgeMenuPopup();
             batchEditPopup = popup;
-            popup.setBlurTarget(popupContentBlurTarget);
+            popup.setBlurTarget(gameplayBlurTarget);
+            // The runtime framebuffer is brighter than the launcher's popup backdrop.
+            // Add a small neutral tint so the same glass level reads consistently.
+            popup.setGlassOverlayColor(0x3D181818);
             popup.setContentView(card);
             popup.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
                     | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+            setHiddenForBatchEdit(true);
             showRuntimeDialog(popup);
             registerResponsiveDialog(popup,
                     () -> setDialogWindowSize(popup, 36, 480,
                             ViewGroup.LayoutParams.WRAP_CONTENT),
                     ignored -> {
                         if (batchEditPopup == popup) batchEditPopup = null;
+                        setHiddenForBatchEdit(false);
                     });
             value.requestFocus();
             value.postDelayed(() -> {
@@ -3189,7 +3395,7 @@ public class RuntimeActivity extends LocalizedActivity {
     private void showEmulationSpeedDialog() {
         final int startingSpeed = Math.min(
                 BluetoothProtocol.MAX_EMULATION_SPEED_PERCENT, emulationSpeedPercent);
-        final RuntimePopup dialog = new RuntimePopup();
+        final RuntimePopup dialog = createEdgeMenuPopup();
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP),
@@ -3202,20 +3408,14 @@ public class RuntimeActivity extends LocalizedActivity {
         TextView title = new TextView(this);
         title.setText(AppLocalization.text(this, "Tốc độ giả lập"));
         title.setTextColor(UI_TEXT);
-        title.setTextSize(21);
+        styleRuntimePopupTitle(title);
         card.addView(title);
 
         TextView description = new TextView(this);
         description.setText(AppLocalization.text(this,
                 "Thay đổi tốc độ đồng hồ MIDlet và các độ trễ được hỗ trợ. "
                         + "Âm thanh và giao diện Android vẫn ở tốc độ bình thường."));
-        description.setTextColor(UI_MUTED);
-        description.setTextSize(14);
-        description.setLineSpacing(dp(2), 1f);
-        LinearLayout.LayoutParams descriptionParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        descriptionParams.topMargin = dp(5);
-        card.addView(description, descriptionParams);
+        addRuntimePopupDescription(card, description);
 
         TextView value = new TextView(this);
         value.setTextColor(UI_ACCENT);
@@ -3431,7 +3631,7 @@ public class RuntimeActivity extends LocalizedActivity {
     }
 
     private void showRuntimeSettings() {
-        RuntimePopup dialog = new RuntimePopup();
+        RuntimePopup dialog = createEdgeMenuPopup();
         runtimeSettingsDialog = dialog;
 
         LinearLayout panel = new LinearLayout(this);
@@ -3444,7 +3644,8 @@ public class RuntimeActivity extends LocalizedActivity {
         panel.setBackground(roundDrawable(EDGE_PANEL_COLOR, dp(24),
                 EDGE_PANEL_STROKE_COLOR));
 
-        TextView title = runtimeSettingsText("Cài đặt nhanh", 21, UI_TEXT);
+        TextView title = runtimeSettingsText("Cài đặt nhanh", 18, UI_TEXT);
+        styleRuntimePopupTitle(title);
         LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         titleParams.bottomMargin = dp(6);
@@ -3532,7 +3733,8 @@ public class RuntimeActivity extends LocalizedActivity {
         };
         dialog.setContentView(panel);
         dialog.setCancelable(true);
-        dialog.setDimAmount(0.58f);
+        dialog.setDimAmount(frostedGlassActive
+                ? RUNTIME_POPUP_DIM_AMOUNT : 0.58f);
         showRuntimeDialog(dialog);
         registerResponsiveDialog(dialog, this::resizeRuntimeSettingsDialog, dismissListener);
     }
@@ -3580,7 +3782,7 @@ public class RuntimeActivity extends LocalizedActivity {
         card.setOrientation(LinearLayout.VERTICAL);
         RuntimeGlassSurface glassCard = null;
         if (frostedGlassActive && levelTwoGlass) {
-            glassCard = createRuntimeGlassSurface(18, GlassEffectLevels.LEVEL_2);
+            glassCard = createEdgeMenuGlassSurface(18, GlassEffectLevels.LEVEL_2);
             glassCard.setContent(card);
         } else {
             card.setBackground(roundDrawable(
@@ -3737,6 +3939,22 @@ public class RuntimeActivity extends LocalizedActivity {
         return text;
     }
 
+    private void styleRuntimePopupTitle(TextView title) {
+        title.setTextSize(AppPopupDimensions.POPUP_TITLE_TEXT_SIZE_SP);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+    }
+
+    private void addRuntimePopupDescription(LinearLayout panel, TextView description) {
+        description.setTextColor(UI_MUTED);
+        description.setTextSize(AppPopupDimensions.POPUP_DESCRIPTION_TEXT_SIZE_SP);
+        description.setLineSpacing(
+                dp(AppPopupDimensions.POPUP_DESCRIPTION_LINE_SPACING_DP), 1f);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.topMargin = dp(AppPopupDimensions.POPUP_TITLE_DESCRIPTION_GAP_DP);
+        panel.addView(description, params);
+    }
+
     private interface RuntimeBooleanSetting {
         void set(boolean enabled);
     }
@@ -3772,17 +3990,17 @@ public class RuntimeActivity extends LocalizedActivity {
     }
 
     private void showRuntimeIntroduction() {
+        boolean english = AppLocalization.isEnglish(this);
         try {
-            showRuntimeSettingsInfo("Giới thiệu",
-                    ProjectInformation.introduction(this), true);
+            showRuntimeSettingsInfo(english ? "About" : "Giới thiệu",
+                    AboutPopupContent.create(this, UI_TEXT, UI_ACCENT), true);
         } catch (IOException error) {
-            Toast.makeText(this, AppLocalization.text(this, "Không thể thực hiện"),
-                    Toast.LENGTH_SHORT).show();
+            showRuntimeToast(AppLocalization.text(this, "Không thể thực hiện"));
         }
     }
 
-    private void showRuntimeSettingsInfo(String title, String message, boolean scrollable) {
-        RuntimePopup dialog = new RuntimePopup();
+    private void showRuntimeSettingsInfo(String title, View content, boolean scrollable) {
+        RuntimePopup dialog = createEdgeMenuPopup();
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP),
@@ -3791,22 +4009,15 @@ public class RuntimeActivity extends LocalizedActivity {
                 dp(AppPopupDimensions.PANEL_BOTTOM_PADDING_DP));
         panel.setBackground(roundDrawable(EDGE_PANEL_COLOR, dp(24),
                 EDGE_PANEL_STROKE_COLOR));
-        TextView heading = runtimeSettingsText(title, 21, UI_TEXT);
+        TextView heading = runtimeSettingsText(title, 18, UI_TEXT);
+        styleRuntimePopupTitle(heading);
         panel.addView(heading, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        TextView body = runtimeSettingsText(message, 14, UI_TEXT);
-        body.setTextIsSelectable(true);
-        if (message.contains("https://github.com/huongdino443/J2MEX")) {
-            Linkify.addLinks(body, Linkify.WEB_URLS);
-            body.setLinkTextColor(UI_ACCENT);
-            body.setMovementMethod(LinkMovementMethod.getInstance());
-        }
-        body.setLineSpacing(dp(2), 1f);
         final ScrollView scroll = scrollable ? new ScrollView(this) : null;
         if (scrollable) {
             scroll.setVerticalScrollBarEnabled(false);
-            scroll.addView(body, new ScrollView.LayoutParams(
+            scroll.addView(content, new ScrollView.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             LinearLayout.LayoutParams scrollParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -3814,8 +4025,8 @@ public class RuntimeActivity extends LocalizedActivity {
             scrollParams.topMargin = dp(12);
             panel.addView(scroll, scrollParams);
         } else {
-            body.setPadding(0, dp(12), 0, 0);
-            panel.addView(body, new LinearLayout.LayoutParams(
+            content.setPadding(0, dp(12), 0, 0);
+            panel.addView(content, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
 
@@ -3986,6 +4197,7 @@ public class RuntimeActivity extends LocalizedActivity {
 
     private final class EdgeSwipeMenu extends FrameLayout {
         private final View handle;
+        private final View popupDimScrim;
         private final RuntimeGlassSurface panel;
         private final LinearLayout panelContent;
         private final HorizontalScrollView actionPager;
@@ -4009,7 +4221,16 @@ public class RuntimeActivity extends LocalizedActivity {
             setClipChildren(false);
             setClipToPadding(false);
 
-            panel = createRuntimeGlassSurface(24, GlassEffectLevels.LEVEL_2);
+            popupDimScrim = new View(context);
+            popupDimScrim.setBackgroundColor(Color.BLACK);
+            popupDimScrim.setAlpha(0f);
+            popupDimScrim.setVisibility(View.GONE);
+            popupDimScrim.setClickable(true);
+            popupDimScrim.setOnClickListener(view -> closeMenu());
+            addView(popupDimScrim, new FrameLayout.LayoutParams(-1, -1));
+
+            panel = createEdgeMenuGlassSurface(24, GlassEffectLevels.POPUP,
+                    frostedGlassActive ? Color.TRANSPARENT : EDGE_PANEL_STROKE_COLOR);
             panel.setOccludesGamepad(false);
             // This BlurView shares the Activity window and follows normal draw
             // traversal; source-frame invalidation here would duplicate snapshots.
@@ -4020,9 +4241,7 @@ public class RuntimeActivity extends LocalizedActivity {
             panelContent.setOrientation(LinearLayout.VERTICAL);
             panelContent.setPadding(dp(10), dp(12), dp(10), dp(8));
             panel.setContent(panelContent);
-            if (frostedGlassActive)
-                panel.setBorderOverlay(new NavigationGlassEdgeView(context, 24, false));
-            panel.setElevation(dp(12));
+            panel.setElevation(dp(frostedGlassActive ? 6 : 12));
             panel.setVisibility(View.GONE);
             FrameLayout.LayoutParams panelParams = new FrameLayout.LayoutParams(
                     dp(360), dp(180),
@@ -4247,6 +4466,16 @@ public class RuntimeActivity extends LocalizedActivity {
             if (open) return;
             updatePanelWidth(getWidth() > 0 ? getWidth() : currentViewportWidthPx());
             open = true;
+            if (frostedGlassActive) {
+                popupDimScrim.animate().cancel();
+                popupDimScrim.setVisibility(View.VISIBLE);
+                popupDimScrim.setAlpha(0f);
+                popupDimScrim.animate()
+                        .alpha(RUNTIME_POPUP_DIM_AMOUNT)
+                        .setDuration(220)
+                        .setInterpolator(new android.view.animation.DecelerateInterpolator())
+                        .start();
+            }
             panel.setBlurAutoUpdate(frostedGlassActive);
             panel.animate().cancel();
             panel.setVisibility(View.VISIBLE);
@@ -4280,8 +4509,26 @@ public class RuntimeActivity extends LocalizedActivity {
             open = false;
             setClickable(false);
             panel.setBlurAutoUpdate(false);
+            if (frostedGlassActive) {
+                popupDimScrim.animate().cancel();
+                popupDimScrim.animate()
+                        .alpha(0f)
+                        .setDuration(180)
+                        .setInterpolator(new android.view.animation.AccelerateInterpolator())
+                        .withEndAction(() -> {
+                            if (!open) {
+                                popupDimScrim.setVisibility(View.GONE);
+                            }
+                        })
+                        .start();
+            } else {
+                popupDimScrim.setVisibility(View.GONE);
+            }
             panel.animate().cancel();
-            if (panel.getVisibility() == View.GONE) return;
+            if (panel.getVisibility() == View.GONE) {
+                popupDimScrim.setVisibility(View.GONE);
+                return;
+            }
             float closedX = -Math.max(panel.getWidth(), dp(360)) - dp(20);
             panel.animate()
                     .translationX(closedX)
@@ -4295,6 +4542,14 @@ public class RuntimeActivity extends LocalizedActivity {
                          }
                     })
                     .start();
+        }
+
+        void transferDimToRuntimePopup() {
+            if (popupDimScrim.getVisibility() == View.VISIBLE) {
+                popupDimScrim.animate().cancel();
+                popupDimScrim.setAlpha(0f);
+                popupDimScrim.setVisibility(View.GONE);
+            }
         }
 
         void setContentSafeInsets(int left, int top, int right, int bottom) {
@@ -4496,7 +4751,7 @@ public class RuntimeActivity extends LocalizedActivity {
         TextView title = new TextView(this);
         title.setText(AppLocalization.text(this, "Chọn MIDlet"));
         title.setTextColor(UI_TEXT);
-        title.setTextSize(21);
+        styleRuntimePopupTitle(title);
         panel.addView(title);
 
         for (int index = 0; index < choices.size(); index++) {
@@ -6720,7 +6975,7 @@ public class RuntimeActivity extends LocalizedActivity {
 
     private void confirmStopGame() {
         if (stopping) return;
-        RuntimePopup dialog = new RuntimePopup();
+        RuntimePopup dialog = createEdgeMenuPopup();
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP),
@@ -6730,14 +6985,14 @@ public class RuntimeActivity extends LocalizedActivity {
         panel.setBackground(roundDrawable(EDGE_PANEL_COLOR, dp(24),
                 EDGE_PANEL_STROKE_COLOR));
 
-        TextView title = runtimeSettingsText("Thoát game?", 20, UI_TEXT);
+        TextView title = runtimeSettingsText("Thoát game?", 18, UI_TEXT);
+        styleRuntimePopupTitle(title);
         panel.addView(title, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         TextView message = runtimeSettingsText(
-                "Bạn có chắc chắn muốn thoát khỏi game hiện tại không?", 15, UI_MUTED);
-        message.setPadding(0, dp(AppPopupDimensions.SECTION_GAP_DP), 0, 0);
-        panel.addView(message, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                "Bạn có chắc chắn muốn thoát khỏi game hiện tại không?",
+                AppPopupDimensions.POPUP_DESCRIPTION_TEXT_SIZE_SP, UI_MUTED);
+        addRuntimePopupDescription(panel, message);
 
         LinearLayout actions = new LinearLayout(this);
         actions.setGravity(Gravity.CENTER_VERTICAL);
@@ -6755,7 +7010,8 @@ public class RuntimeActivity extends LocalizedActivity {
 
         dialog.setContentView(panel);
         dialog.setCancelable(true);
-        dialog.setDimAmount(0.58f);
+        dialog.setDimAmount(frostedGlassActive
+                ? RUNTIME_POPUP_DIM_AMOUNT : 0.58f);
         showRuntimeDialog(dialog);
         registerResponsiveDialog(dialog,
                 () -> setDialogWindowSize(dialog,

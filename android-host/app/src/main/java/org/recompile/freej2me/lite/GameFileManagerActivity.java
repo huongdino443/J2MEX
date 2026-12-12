@@ -257,7 +257,7 @@ public final class GameFileManagerActivity extends LocalizedActivity {
 
         TextView title = new TextView(this);
         title.setText(AppLocalization.text(this, storagePicker
-                ? "Chọn thư mục lưu game" : folderPicker ? "Chọn thư mục" : "Chọn tệp"));
+                ? "Lưu trữ" : folderPicker ? "Chọn thư mục" : "Chọn tệp"));
         title.setTextColor(COLOR_TEXT);
         title.setTextSize(22);
         title.setTypeface(android.graphics.Typeface.create(
@@ -854,7 +854,7 @@ public final class GameFileManagerActivity extends LocalizedActivity {
         if (folderPicker) {
             selectionCount.setVisibility(View.VISIBLE);
             selectionCount.setText(AppLocalization.text(this,
-                    storagePicker ? "Nơi lưu game" : "Chọn thư mục để quét"));
+                    storagePicker ? "Chọn một thư mục để lưu trữ" : "Chọn thư mục để quét"));
             addButton.setText(AppLocalization.text(this,
                     storagePicker ? "Dùng thư mục này" : "Chọn thư mục này"));
             boolean canChoose = !loadingDirectory && currentDirectory.isDirectory()

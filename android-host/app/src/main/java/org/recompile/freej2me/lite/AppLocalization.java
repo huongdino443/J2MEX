@@ -169,8 +169,8 @@ public final class AppLocalization {
                 "No files match your search.");
         add("Chọn thư mục để quét", "Select a folder to scan");
         add("Chọn thư mục này", "Select this folder");
-        add("Chọn thư mục lưu game", "Choose game storage folder");
-        add("Nơi lưu game", "Game storage location");
+        add("Lưu trữ", "Storage");
+        add("Chọn một thư mục để lưu trữ", "Choose a folder for storage");
         add("Dùng thư mục này", "Use this folder");
         add("Thư mục làm việc", "Working folder");
         add("Đã đổi thư mục lưu game.", "Game storage folder changed.");
@@ -256,6 +256,35 @@ public final class AppLocalization {
         add("Hiển thị gamepad ảo", "Show virtual gamepad");
         add("Chỉ điều khiển việc hiện gamepad ảo, độc lập với chế độ cảm ứng của game.",
                 "Controls the virtual gamepad independently of the game's touch mode.");
+        add("Hồ sơ", "Profiles");
+        add("Cấu hình tùy chỉnh", "Custom configuration");
+        add("Hồ sơ tùy chỉnh", "Custom profile");
+        add("Lưu cấu hình", "Save configuration");
+        add("Tùy chọn cấu hình", "Configuration options");
+        add("Chọn cấu hình", "Choose configuration");
+        add("Xóa hồ sơ", "Delete profile");
+        add("Tên cấu hình", "Configuration name");
+        add("Đổi tên hồ sơ", "Rename profile");
+        add("Hãy nhập tên hồ sơ.", "Enter a profile name.");
+        add("Tên hồ sơ đã được sử dụng.", "This profile name is already in use.");
+        add("Chưa có cấu hình tùy chỉnh nào được lưu.",
+                "No custom configurations have been saved yet.");
+        add("Không thể đọc danh sách hồ sơ cấu hình.",
+                "Couldn't read saved configuration profiles.");
+        add("Hồ sơ cấu hình bị lỗi.", "A saved configuration profile is invalid.");
+        add("Không thể tạo hồ sơ cấu hình.", "Couldn't create a configuration profile.");
+        add("Không thể lưu danh sách hồ sơ cấu hình.",
+                "Couldn't save configuration profiles.");
+        add("Không tìm thấy hồ sơ cần xóa.", "Couldn't find the profile to delete.");
+        add("Không tìm thấy hồ sơ cần đổi tên.", "Couldn't find the profile to rename.");
+        add("Không thể đổi tên hồ sơ.", "Couldn't rename the profile.");
+        add("Xóa hồ sơ?", "Delete profile?");
+        add("Đã lưu cấu hình.", "Configuration saved.");
+        add("Đã áp dụng cấu hình.", "Configuration applied.");
+        add("Đã xóa hồ sơ.", "Profile deleted.");
+        add("Đã đổi tên hồ sơ.", "Profile renamed.");
+        add("Bố cục gamepad của hồ sơ không còn; giữ nguyên bố cục hiện tại.",
+                "The profile's gamepad layout is unavailable; the current layout was kept.");
         add("Bố cục", "Layout");
         add("Tạo mẫu", "Create layout");
         add("Sửa", "Edit");
@@ -383,6 +412,7 @@ public final class AppLocalization {
         add("Kiểm tra", "Check");
         add("Hiện chưa có bản cập nhật", "There are no updates right now");
         add("Đã có bản cập nhật mới", "A new update is available");
+        add("Đã có bản cập nhật mới!", "A new update is available!");
         add("Chưa kiểm tra phiên bản mới", "Update status has not been checked");
         add("Tải về", "Download");
         add("Nhắc lại sau", "Remind me later");
@@ -578,6 +608,16 @@ public final class AppLocalization {
             return "“" + value.substring(1, value.length()
                     - "” sẽ bị xóa. Các game trong thư viện vẫn được giữ nguyên.".length())
                     + "” will be deleted. The games will remain in your library.";
+        }
+        if (value.startsWith("“") && value.endsWith("” sẽ bị xóa. Thiết lập hiện tại của game không thay đổi.")) {
+            return "“" + value.substring(1, value.length()
+                    - "” sẽ bị xóa. Thiết lập hiện tại của game không thay đổi.".length())
+                    + "” will be deleted. The game's current settings won't change.";
+        }
+        if (value.startsWith("“") && value.endsWith("” sẽ bị xóa. Game đang dùng mẫu này sẽ chuyển về Mẫu 1.")) {
+            return "“" + value.substring(1, value.length()
+                    - "” sẽ bị xóa. Game đang dùng mẫu này sẽ chuyển về Mẫu 1.".length())
+                    + "” will be deleted. Games using it will switch to Layout 1.";
         }
         if (value.startsWith("“") && value.endsWith("” sẽ bị gỡ khỏi thiết bị. Tệp game trong J2MEX cũng sẽ bị xóa.")) {
             return "“" + value.substring(1, value.length()

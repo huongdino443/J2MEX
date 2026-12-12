@@ -26,7 +26,7 @@ final class AppUpdateUi {
     private static void showResult(Activity activity, AppUpdateManager.Release release,
             String error, ResultListener listener) {
         if (error != null) {
-            AppUpdatePopup.showMessage(activity, "Cập nhật",
+            AppUpdatePopup.showResultMessage(activity, "Cập nhật",
                     AppLocalization.text(activity, "Không kiểm tra được cập nhật")
                             + "\n\n" + error,
                     true, true,
@@ -36,7 +36,7 @@ final class AppUpdateUi {
             return;
         }
         if (release == null) {
-            AppUpdatePopup.showMessage(activity, "Cập nhật",
+            AppUpdatePopup.showResultMessage(activity, "Cập nhật",
                     AppLocalization.text(activity, "Hiện chưa có bản cập nhật"),
                     false, true,
                     new AppUpdatePopup.Action("Đóng", true, null));

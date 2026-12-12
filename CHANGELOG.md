@@ -1,5 +1,23 @@
 # J2MEX Changelog
 
+## J2MEX 0.1.10
+
+#### Game settings and controls
+
+- Add reusable per-game settings profiles.
+- Improve virtual gamepad editing, diagonal input, and key-mapping layouts.
+
+#### Interface
+
+- Refine the task overview, canvas-scale interaction, and popup layouts.
+- Improve update prompts and scrolling content; group open-source components by license.
+
+#### Compatibility
+
+- Respect camera scope masks when rendering M3G scenes.
+
+**Install this update over 0.1.9 without uninstalling; existing app and game data will be retained.**
+
 ## J2MEX 0.1.9
 
 #### Audio and MIDI

@@ -72,6 +72,7 @@ final class GamepadControlView extends View {
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Map<Integer, Integer> pointerKeys = new HashMap<>();
+    private final Map<Integer, Integer> dispatchedKeyCounts = new HashMap<>();
     private final int[] keyCounts = new int[24];
     private final List<PlacedKey> placedKeys = new ArrayList<>();
     private KeySink sink;
@@ -624,10 +625,8 @@ final class GamepadControlView extends View {
             if (code == JOYSTICK_DIRECTIONS[3]) joystickLeftIndex = index;
         }
         if (joystickEnabled) {
-            if (joystickUpIndex >= 0) hide(joystickUpIndex);
-            if (joystickRightIndex >= 0) hide(joystickRightIndex);
-            if (joystickDownIndex >= 0) hide(joystickDownIndex);
-            if (joystickLeftIndex >= 0) hide(joystickLeftIndex);
+            for (int index = 0; index < placedKeys.size(); index++)
+                if (isMovementCode(placedKeys.get(index).key.code)) hide(index);
         }
     }
 
@@ -946,7 +945,7 @@ final class GamepadControlView extends View {
     private void pressIndex(int index) {
         if (index < 0 || index >= keyCounts.length || index >= placedKeys.size()) return;
         if (keyCounts[index]++ == 0) {
-            if (sink != null) sink.onKey(placedKeys.get(index).key.code, true);
+            dispatchMappedKey(placedKeys.get(index).key.code, true);
         }
         invalidate();
     }
@@ -954,13 +953,59 @@ final class GamepadControlView extends View {
     private void releaseIndex(int index) {
         if (index < 0 || index >= keyCounts.length || index >= placedKeys.size()
                 || keyCounts[index] <= 0) return;
-        if (--keyCounts[index] == 0 && sink != null)
-            sink.onKey(placedKeys.get(index).key.code, false);
+        if (--keyCounts[index] == 0)
+            dispatchMappedKey(placedKeys.get(index).key.code, false);
         invalidate();
     }
 
+    private void dispatchMappedKey(int code, boolean down) {
+        switch (code) {
+            case GamepadTemplate.DIAGONAL_UP_LEFT_CODE:
+                updateDispatchedKey(-1, down);
+                updateDispatchedKey(-3, down);
+                break;
+            case GamepadTemplate.DIAGONAL_UP_RIGHT_CODE:
+                updateDispatchedKey(-1, down);
+                updateDispatchedKey(-4, down);
+                break;
+            case GamepadTemplate.DIAGONAL_DOWN_LEFT_CODE:
+                updateDispatchedKey(-2, down);
+                updateDispatchedKey(-3, down);
+                break;
+            case GamepadTemplate.DIAGONAL_DOWN_RIGHT_CODE:
+                updateDispatchedKey(-2, down);
+                updateDispatchedKey(-4, down);
+                break;
+            default:
+                updateDispatchedKey(code, down);
+                break;
+        }
+    }
+
+    private void updateDispatchedKey(int code, boolean down) {
+        int count = dispatchedKeyCounts.containsKey(code)
+                ? dispatchedKeyCounts.get(code) : 0;
+        if (down) {
+            dispatchedKeyCounts.put(code, count + 1);
+            if (count == 0 && sink != null) sink.onKey(code, true);
+        } else if (count <= 1) {
+            dispatchedKeyCounts.remove(code);
+            if (count == 1 && sink != null) sink.onKey(code, false);
+        } else {
+            dispatchedKeyCounts.put(code, count - 1);
+        }
+    }
+
     private static boolean isTapOnly(int code) {
-        return code != -1 && code != -2 && code != -3 && code != -4;
+        return !isMovementCode(code);
+    }
+
+    private static boolean isMovementCode(int code) {
+        return code == -1 || code == -2 || code == -3 || code == -4
+                || code == GamepadTemplate.DIAGONAL_UP_LEFT_CODE
+                || code == GamepadTemplate.DIAGONAL_UP_RIGHT_CODE
+                || code == GamepadTemplate.DIAGONAL_DOWN_LEFT_CODE
+                || code == GamepadTemplate.DIAGONAL_DOWN_RIGHT_CODE;
     }
 
     private void releaseAll() {

@@ -5,6 +5,10 @@ import java.util.List;
 
 final class GamepadTemplate {
     static final int JOYSTICK_CODE = -1000;
+    static final int DIAGONAL_UP_LEFT_CODE = -1001;
+    static final int DIAGONAL_UP_RIGHT_CODE = -1002;
+    static final int DIAGONAL_DOWN_LEFT_CODE = -1003;
+    static final int DIAGONAL_DOWN_RIGHT_CODE = -1004;
 
     static final class Key {
         String label;

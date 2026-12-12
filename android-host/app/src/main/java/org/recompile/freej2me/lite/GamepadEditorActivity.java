@@ -497,7 +497,7 @@ public final class GamepadEditorActivity extends LocalizedActivity {
         for (int index = 0; index < itemCount; index++) {
             GamepadTemplate.Key key = current.keys.get(index);
             labels[index] = key.code == GamepadTemplate.JOYSTICK_CODE
-                    ? AppLocalization.text(this, "Joystick")
+                    ? "🕹️"
                     : AppLocalization.text(this, key.label);
         }
 
@@ -575,6 +575,8 @@ public final class GamepadEditorActivity extends LocalizedActivity {
                 final int index = keyIndex++;
                 GamepadTemplate.Key key = current.keys.get(index);
                 String labelText = labels[index];
+                String accessibleLabel = key.code == GamepadTemplate.JOYSTICK_CODE
+                        ? AppLocalization.text(this, "Joystick") : labelText;
                 LinearLayout cell = new LinearLayout(this);
                 cell.setOrientation(LinearLayout.HORIZONTAL);
                 cell.setGravity(Gravity.CENTER_VERTICAL);
@@ -603,7 +605,7 @@ public final class GamepadEditorActivity extends LocalizedActivity {
                     markUnsaved();
                     board.invalidate();
                 });
-                check.setContentDescription(labelText);
+                check.setContentDescription(accessibleLabel);
                 cell.addView(check, new LinearLayout.LayoutParams(
                         dp(28), -1));
 
@@ -619,7 +621,7 @@ public final class GamepadEditorActivity extends LocalizedActivity {
                 LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(-2, -1);
                 labelParams.leftMargin = dp(8);
                 cell.addView(label, labelParams);
-                cell.setContentDescription(labelText);
+                cell.setContentDescription(accessibleLabel);
                 cell.setClickable(true);
                 cell.setFocusable(true);
                 cell.setOnClickListener(view -> check.performClick());
@@ -737,7 +739,11 @@ public final class GamepadEditorActivity extends LocalizedActivity {
     }
 
     private static boolean isDirection(int code) {
-        return code == -1 || code == -2 || code == -3 || code == -4;
+        return code == -1 || code == -2 || code == -3 || code == -4
+                || code == GamepadTemplate.DIAGONAL_UP_LEFT_CODE
+                || code == GamepadTemplate.DIAGONAL_UP_RIGHT_CODE
+                || code == GamepadTemplate.DIAGONAL_DOWN_LEFT_CODE
+                || code == GamepadTemplate.DIAGONAL_DOWN_RIGHT_CODE;
     }
 
     private static GamepadTemplate.Key findKey(GamepadTemplate.Layout layout, int code) {
