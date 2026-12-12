@@ -10,6 +10,7 @@
 #### Interface
 
 - Refine the task overview, canvas-scale interaction, and popup layouts.
+- Improve functionality and visual experience in selected frosted-glass interface components.
 - Improve update prompts and scrolling content; group open-source components by license.
 
 #### Compatibility
