@@ -16,6 +16,7 @@
 
 #### Compatibility
 
+- Fix text-entry layout and canvas visibility when the canvas outline is disabled on older Android versions.
 - Respect camera scope masks when rendering M3G scenes.
 
 **Install this update over 0.1.9 without uninstalling; existing app and game data will be retained.**
