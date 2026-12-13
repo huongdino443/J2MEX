@@ -405,7 +405,7 @@ public class RuntimeActivity extends LocalizedActivity {
     private Thread.UncaughtExceptionHandler previousUncaughtExceptionHandler;
     private Thread.UncaughtExceptionHandler diagnosticUncaughtExceptionHandler;
     private boolean statusBarVisible;
-    private boolean navigationBarHiddenByStatusPreference;
+    private boolean navigationBarHiddenByRuntime;
     private volatile int displayRefreshHz;
     private int statusBarInsetTop;
     private int cutoutSafeInsetLeft;
@@ -417,6 +417,8 @@ public class RuntimeActivity extends LocalizedActivity {
     private int navigationBarInsetRight;
     private int navigationBarInsetBottom;
     private int navigationBarPopupInsetBottom;
+    private int legacyImeBottomInset;
+    private ViewTreeObserver.OnGlobalLayoutListener legacyImeLayoutListener;
     private DisplayManager displayManager;
     private boolean displayListenerRegistered;
     private boolean wallpaperAppearanceReceiverRegistered;
@@ -463,13 +465,13 @@ public class RuntimeActivity extends LocalizedActivity {
         getWindow().setBackgroundDrawable(new ColorDrawable(UI_BACKGROUND));
         getWindow().getDecorView().setBackgroundColor(UI_BACKGROUND);
         getWindow().getDecorView().setSystemUiVisibility(1280);
-        configureDisplayCutoutWindow();
         if (Build.VERSION.SDK_INT >= 29) {
             getWindow().setStatusBarContrastEnforced(false);
             getWindow().setNavigationBarContrastEnforced(false);
         }
         String jarPath = getIntent().getStringExtra("jar");
         gameSettings = GameSettings.load(this, jarPath == null ? null : new File(jarPath));
+        configureDisplayCutoutWindow();
         if (sessionId == null || sessionId.isEmpty()) {
             try {
                 RuntimeSessionStore.Session reserved = RuntimeSessionStore.reserve(
@@ -665,6 +667,8 @@ public class RuntimeActivity extends LocalizedActivity {
                 soundBankFile == null ? null : soundBankFile.getAbsolutePath(),
                 this::sendAudioEvent, this::appendAudioDiagnostic);
         setContentView(root);
+        legacyImeLayoutListener = this::updateLegacyImeBottomInset;
+        root.getViewTreeObserver().addOnGlobalLayoutListener(legacyImeLayoutListener);
         loadGameplayBackdrop(gameplayBackdropUri);
         gamePane.addOnLayoutChangeListener((view, left, top, right, bottom,
                 oldLeft, oldTop, oldRight, oldBottom) -> updateCanvasLayout());
@@ -753,9 +757,9 @@ public class RuntimeActivity extends LocalizedActivity {
     }
 
     private void invalidateGameplayCanvasBackdrop() {
-        if (canvasDecoration != null) canvasDecoration.invalidate();
+        if (canvasDecoration != null) canvasDecoration.refreshBackdropVisibility();
         if (runtimeGlassDecorationSource != null)
-            runtimeGlassDecorationSource.invalidate();
+            runtimeGlassDecorationSource.refreshBackdropVisibility();
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -831,6 +835,11 @@ public class RuntimeActivity extends LocalizedActivity {
         return !statusBarVisible && CutoutSafeArea.isDisplayAtMost16By9(this);
     }
 
+    private boolean isCanvasStretchToFillActive() {
+        return gameSettings != null && gameSettings.canvasStretchToFill
+                && !gameSettings.reserveGamepadArea;
+    }
+
     private int commandPopupBottomInset() {
         int inset = Math.max(0, gamePane.getHeight() - screenView.getHeight());
         if (isLandscapeViewport()) return inset;
@@ -853,16 +862,30 @@ public class RuntimeActivity extends LocalizedActivity {
     private void applyStatusBarPreference(Window targetWindow) {
         if (targetWindow == null) return;
         boolean editingTextInput = isTextInputAdjustingForIme();
-        boolean hideStatusBar = !statusBarVisible && !editingTextInput;
-        boolean hideNavigationBar = shouldHideNavigationBarWithStatusPreference();
+        boolean legacyTextInput = Build.VERSION.SDK_INT < Build.VERSION_CODES.R
+                && editingTextInput;
+        boolean hideStatusBar = !statusBarVisible;
+        boolean hideNavigationBar = (shouldHideNavigationBarWithStatusPreference()
+                || isCanvasStretchToFillActive()) && !legacyTextInput;
         int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE;
-        if (!editingTextInput) flags |= View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN;
-        if (targetWindow == getWindow()) flags |= View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+        if (!editingTextInput || legacyTextInput)
+            flags |= View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN;
+        if (targetWindow == getWindow() && !legacyTextInput)
+            flags |= View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
         if (hideNavigationBar)
-            flags |= View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+            flags |= View.SYSTEM_UI_FLAG_HIDE_NAVIGATION;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R
+                && (hideStatusBar || hideNavigationBar))
+            flags |= View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
         if (hideStatusBar) {
             flags |= View.SYSTEM_UI_FLAG_FULLSCREEN;
-            targetWindow.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            // On Android 10, FLAG_FULLSCREEN prevents adjustResize from moving
+            // the LCDUI command bar above the keyboard. Keep the status bar
+            // hidden with the decor flag while letting the window resize.
+            if (legacyTextInput)
+                targetWindow.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            else
+                targetWindow.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         } else {
             targetWindow.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         }
@@ -876,10 +899,10 @@ public class RuntimeActivity extends LocalizedActivity {
                 else controller.show(WindowInsets.Type.statusBars());
                 if (hideNavigationBar) {
                     controller.hide(WindowInsets.Type.navigationBars());
-                    navigationBarHiddenByStatusPreference = true;
-                } else if (navigationBarHiddenByStatusPreference) {
+                    navigationBarHiddenByRuntime = true;
+                } else if (navigationBarHiddenByRuntime) {
                     controller.show(WindowInsets.Type.navigationBars());
-                    navigationBarHiddenByStatusPreference = false;
+                    navigationBarHiddenByRuntime = false;
                 }
             }
         }
@@ -1372,6 +1395,9 @@ public class RuntimeActivity extends LocalizedActivity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
                 && insets.isVisible(WindowInsets.Type.ime())) {
             imeBottomInset = insets.getInsets(WindowInsets.Type.ime()).bottom;
+        } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R
+                && isTextInputAdjustingForIme()) {
+            imeBottomInset = legacyImeBottomInset;
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             android.graphics.Insets navigationInsets =
@@ -1388,7 +1414,8 @@ public class RuntimeActivity extends LocalizedActivity {
             if (navigationBottom == 0 && !isTextInputAdjustingForIme())
                 navigationBottom = Math.max(0, insets.getSystemWindowInsetBottom());
         }
-        if (shouldHideNavigationBarWithStatusPreference()) {
+        if (shouldHideNavigationBarWithStatusPreference()
+                || isCanvasStretchToFillActive()) {
             navigationBarPopupInsetBottom = navigationBottom;
             // The hidden navigation area belongs to the game viewport, not reserved padding.
             navigationLeft = 0;
@@ -1396,6 +1423,15 @@ public class RuntimeActivity extends LocalizedActivity {
             navigationBottom = 0;
         } else {
             navigationBarPopupInsetBottom = navigationBottom;
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R
+                && isTextInputAdjustingForIme()) {
+            // Legacy text input uses adjustResize. The system now fits the
+            // content around navigation bars, so applying their stable inset
+            // again would push the command bar below the usable viewport.
+            navigationLeft = 0;
+            navigationRight = 0;
+            navigationBottom = 0;
         }
         if (cameraSafeAreaEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             android.view.DisplayCutout cutout = insets.getDisplayCutout();
@@ -1414,12 +1450,23 @@ public class RuntimeActivity extends LocalizedActivity {
         navigationBarInsetRight = navigationRight;
         navigationBarInsetBottom = navigationBottom;
         boolean editingTextInput = isTextInputAdjustingForIme();
-        int topInset = !editingTextInput && statusBarVisible
-                ? insets.getStableInsetTop() : 0;
-        if (!editingTextInput && statusBarVisible && topInset <= 0)
-            topInset = insets.getSystemWindowInsetTop();
-        if (!editingTextInput && !statusBarVisible)
-            topInset = Math.max(topInset, cutoutSafeInsetTop);
+        boolean legacyTextInput = Build.VERSION.SDK_INT < Build.VERSION_CODES.R
+                && editingTextInput;
+        boolean fitLegacyTextInput = !editingTextInput || legacyTextInput;
+        boolean stretchCanvas = isCanvasStretchToFillActive();
+        int topInset;
+        if (stretchCanvas) {
+            topInset = statusBarVisible ? insets.getStableInsetTop() : 0;
+            if (statusBarVisible && topInset <= 0)
+                topInset = insets.getSystemWindowInsetTop();
+        } else {
+            topInset = fitLegacyTextInput && statusBarVisible
+                    ? insets.getStableInsetTop() : 0;
+            if (fitLegacyTextInput && statusBarVisible && topInset <= 0)
+                topInset = insets.getSystemWindowInsetTop();
+            if (fitLegacyTextInput && !statusBarVisible)
+                topInset = Math.max(topInset, cutoutSafeInsetTop);
+        }
         statusBarInsetTop = Math.max(0, topInset);
         if (fpsOverlay != null) {
             FrameLayout.LayoutParams fpsParams =
@@ -1502,6 +1549,23 @@ public class RuntimeActivity extends LocalizedActivity {
         updateCanvasLayout();
     }
 
+    private void updateLegacyImeBottomInset() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R || root == null) return;
+        int inset = 0;
+        if (isTextInputAdjustingForIme()) {
+            Rect visibleFrame = new Rect();
+            getWindow().getDecorView().getWindowVisibleDisplayFrame(visibleFrame);
+            int[] rootPosition = new int[2];
+            root.getLocationOnScreen(rootPosition);
+            int rootBottom = rootPosition[1] + root.getHeight();
+            int obscuredBottom = Math.max(0, rootBottom - visibleFrame.bottom);
+            if (obscuredBottom >= dp(120)) inset = obscuredBottom;
+        }
+        if (legacyImeBottomInset == inset) return;
+        legacyImeBottomInset = inset;
+        root.requestApplyInsets();
+    }
+
     private boolean isLandscape() {
         return getResources().getConfiguration().orientation
                 == Configuration.ORIENTATION_LANDSCAPE;
@@ -1572,14 +1636,15 @@ public class RuntimeActivity extends LocalizedActivity {
                 if (reservedBottom > 0) reservedBottom += gamepadGap;
             }
         }
+        boolean stretchToFill = isCanvasStretchToFillActive();
         int edgeInset = gameSettings.canvasOutlineEnabled ? dp(8) : 0;
-        int topMargin = Math.max(edgeInset,
+        int topMargin = stretchToFill ? edgeInset : Math.max(edgeInset,
                 Math.max(0, cutoutSafeInsetTop - statusBarInsetTop) + edgeInset);
-        int bottomMargin = Math.max(reservedBottom,
+        int bottomMargin = stretchToFill ? edgeInset : Math.max(reservedBottom,
                 Math.max(cutoutSafeInsetBottom, navigationBarInsetBottom)) + edgeInset;
-        int leftMargin = Math.max(reservedLeft,
+        int leftMargin = stretchToFill ? edgeInset : Math.max(reservedLeft,
                 Math.max(cutoutSafeInsetLeft, navigationBarInsetLeft)) + edgeInset;
-        int rightMargin = Math.max(reservedRight,
+        int rightMargin = stretchToFill ? edgeInset : Math.max(reservedRight,
                 Math.max(cutoutSafeInsetRight, navigationBarInsetRight)) + edgeInset;
         FrameLayout.LayoutParams params =
                 (FrameLayout.LayoutParams)screenView.getLayoutParams();
@@ -1617,7 +1682,6 @@ public class RuntimeActivity extends LocalizedActivity {
             decorationParams.rightMargin = rightMargin;
             canvasDecoration.setLayoutParams(decorationParams);
         }
-        boolean stretchToFill = gameSettings.canvasStretchToFill && !separateCanvas;
         int canvasScale = separateCanvas || stretchToFill ? 100 : gameSettings.canvasScale;
         int canvasPosition = separateCanvas ? (landscape ? 1 : 0) : gameSettings.canvasPosition;
         screen.setCanvasPresentation(canvasScale, canvasPosition, stretchToFill);
@@ -1667,7 +1731,11 @@ public class RuntimeActivity extends LocalizedActivity {
         cameraSafeAreaEnabled = CutoutSafeArea.shouldApplyCameraSafeArea(this);
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return;
         WindowManager.LayoutParams attributes = getWindow().getAttributes();
-        int mode = cameraSafeAreaEnabled
+        int mode = isCanvasStretchToFillActive()
+                ? Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                        ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                        : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                : cameraSafeAreaEnabled
                 ? Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
                         ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                         : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES

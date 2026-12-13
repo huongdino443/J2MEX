@@ -272,7 +272,7 @@ public final class GameSettingsActivity extends LocalizedActivity {
         canvasStretchSwitch = addSwitch(displayCard, "Kéo giãn toàn màn hình",
                 settings.canvasStretchToFill);
         canvasStretchSwitch.setContentDescription(AppLocalization.text(this,
-                "Kéo giãn Canvas phủ kín vùng hiển thị, không giữ tỷ lệ khung hình."));
+                "Kéo Canvas tràn màn hình, bỏ qua vùng camera và thanh điều hướng; giữ thanh trạng thái theo cài đặt."));
         canvasStretchSwitch.setOnCheckedChangeListener((button, checked) ->
                 updateCanvasControlAvailability());
 

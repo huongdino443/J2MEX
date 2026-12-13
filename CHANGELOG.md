@@ -6,10 +6,11 @@
 
 - Add reusable per-game settings profiles.
 - Improve virtual gamepad editing, diagonal input, and key-mapping layouts.
+- Let full-screen Canvas extend into camera-cutout and navigation-bar areas while honoring the status-bar setting.
 
 #### Interface
 
-- Refine the task overview, canvas-scale interaction, and popup layouts.
+- Refine canvas-scale interaction and popup layouts.
 - Improve functionality and visual experience in selected frosted-glass interface components.
 - Improve update prompts and scrolling content; group open-source components by license.
 

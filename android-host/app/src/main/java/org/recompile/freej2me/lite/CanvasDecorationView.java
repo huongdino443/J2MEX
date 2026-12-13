@@ -54,18 +54,26 @@ final class CanvasDecorationView extends View {
 
     void setWallpaperBackdrop(LauncherWallpaperView backdrop) {
         wallpaperBackdrop = backdrop;
-        setVisibility(enabled || backdrop != null ? View.VISIBLE : View.GONE);
-        invalidate();
+        refreshBackdropVisibility();
     }
 
     void setOutlineEnabled(boolean value) {
         enabled = value;
-        setVisibility(value || wallpaperBackdrop != null ? View.VISIBLE : View.GONE);
+        refreshBackdropVisibility();
+    }
+
+    void refreshBackdropVisibility() {
+        boolean hasWallpaper = wallpaperBackdrop != null
+                && wallpaperBackdrop.hasLoadedWallpaper();
+        setVisibility(enabled || hasWallpaper ? View.VISIBLE : View.GONE);
         invalidate();
     }
 
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
+        LauncherWallpaperView backdrop = wallpaperBackdrop;
+        boolean hasWallpaper = backdrop != null && backdrop.hasLoadedWallpaper();
+        if (!enabled && !hasWallpaper) return;
         int width = sourceWidth;
         int height = sourceHeight;
         int viewportWidth = getWidth();
@@ -89,7 +97,6 @@ final class CanvasDecorationView extends View {
                 ? Math.min(dp(10), Math.min(destination.width(),
                         destination.height()) / 2f)
                 : 0f;
-        LauncherWallpaperView backdrop = wallpaperBackdrop;
         outsidePath.reset();
         outsidePath.setFillType(Path.FillType.EVEN_ODD);
         outsidePath.addRect(0, 0, viewportWidth, viewportHeight, Path.Direction.CW);
@@ -98,7 +105,7 @@ final class CanvasDecorationView extends View {
         } else {
             outsidePath.addRect(destination, Path.Direction.CW);
         }
-        if (backdrop != null && backdrop.hasLoadedWallpaper()) {
+        if (hasWallpaper) {
             int[] location = new int[2];
             getLocationOnScreen(location);
             canvas.save();

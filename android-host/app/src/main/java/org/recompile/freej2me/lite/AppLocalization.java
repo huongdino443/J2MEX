@@ -231,8 +231,8 @@ public final class AppLocalization {
         add("Canvas neo phía trên và không chồng lên gamepad",
                 "Keep the canvas above the gamepad.");
         add("Kéo giãn toàn màn hình", "Stretch to full screen");
-        add("Kéo giãn Canvas phủ kín vùng hiển thị, không giữ tỷ lệ khung hình.",
-                "Stretch the canvas to fill the display area without preserving its aspect ratio.");
+        add("Kéo Canvas tràn màn hình, bỏ qua vùng camera và thanh điều hướng; giữ thanh trạng thái theo cài đặt.",
+                "Stretch the canvas across the screen behind the camera cutout and navigation bar; keep the status bar according to its setting.");
         add("Đường bao", "Canvas border");
         add("Vị trí Canvas", "Canvas position");
         add("Tỷ lệ Canvas", "Canvas scale");
