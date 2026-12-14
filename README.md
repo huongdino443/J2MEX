@@ -46,8 +46,8 @@ It runs in your browser and processes JAR files locally on your device.
   runtime log when troubleshooting.
 
 Compatibility depends on each MIDlet and its use of optional Java ME APIs.
-J2MEX currently packages the `arm64-v8a` runtime and targets Android API 21
-or later; 32-bit Android devices are not supported.
+**J2MEX currently packages the `arm64-v8a` runtime and targets Android API 21
+or later; 32-bit Android devices are not supported.**
 
 ## Repository layout
 
