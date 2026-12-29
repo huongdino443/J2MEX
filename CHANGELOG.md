@@ -28,6 +28,8 @@
 
 - Standardize popup sizing, spacing, scrolling, and footer placement across game settings, the launcher, collections, EdgeSwipe, the memory editor, and update prompts.
 - Improve popup and keyboard behavior across portrait, landscape, and full-screen layouts.
+- Add raised and inset neumorphic surfaces to non-glass settings and collection cards, gamepad and key-mapping controls, memory-editor selections, and Auto Click controls; preserve the Frosted Glass appearance.
+- Replace hard outlines with soft diffuse shadows on app-owned popups and selected non-glass action buttons.
 - Refine the gamepad editor, task overview, native game menus, and text-entry controls.
 
 **Install this update over 0.1.10 without uninstalling; existing app and game data will be retained.**
