@@ -3,6 +3,7 @@ package org.recompile.freej2me.lite;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.io.FileOutputStream;
+import java.util.List;
 import java.util.Properties;
 
 /** Export the last session's console and fatal JVM report, not another game's old crash. */
@@ -17,6 +18,20 @@ final class SessionLog {
         if (value.length() > 8192) value = value.substring(0, 8192);
         try (OutputStream output = new FileOutputStream(new File(root, "latestlog.txt"), true)) {
             output.write((value + "\n").getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    static synchronized void appendBatch(File root, List<String> lines) throws IOException {
+        if (lines == null || lines.isEmpty()) return;
+        StringBuilder batch = new StringBuilder();
+        for (String line : lines) {
+            String value = line == null ? "" : line;
+            if (value.length() > 8192) value = value.substring(0, 8192);
+            batch.append(value).append('\n');
+        }
+        try (OutputStream output =
+                     new FileOutputStream(new File(root, "latestlog.txt"), true)) {
+            output.write(batch.toString().getBytes(StandardCharsets.UTF_8));
         }
     }
 

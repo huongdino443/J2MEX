@@ -87,7 +87,8 @@ final class AppPreferences {
         return preferences(context).edit()
                 .putBoolean(FPS, update.getBooleanExtra(EXTRA_SHOW_FPS, false))
                 .putBoolean(DEBUG_LOGS, update.getBooleanExtra(EXTRA_DEBUG_LOGS, false))
-                .putBoolean(STATUS_BAR, update.getBooleanExtra(EXTRA_STATUS_BAR, false))
+                .putBoolean(STATUS_BAR,
+                        update.getBooleanExtra(EXTRA_STATUS_BAR, statusBarVisible(context)))
                 .putBoolean(KEEP_GAME_IN_BACKGROUND,
                         update.getBooleanExtra(EXTRA_KEEP_GAME_IN_BACKGROUND,
                                 keepGameInBackground(context)))
@@ -114,7 +115,7 @@ final class AppPreferences {
     }
 
     static boolean statusBarVisible(Context context) {
-        return preferences(context).getBoolean(STATUS_BAR, false);
+        return preferences(context).getBoolean(STATUS_BAR, true);
     }
 
     static void setStatusBarVisible(Context context, boolean visible) {

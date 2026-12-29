@@ -849,11 +849,20 @@ public class ClassWriter implements ClassVisitor {
             attrs.put(this, null, 0, -1, -1, out);
         }
         if (invalidFrames) {
-            ClassWriter cw = new ClassWriter(COMPUTE_FRAMES);
+            ClassWriter cw = newFrameRecomputeWriter();
             new ClassReader(out.data).accept(cw, ClassReader.SKIP_FRAMES);
             return cw.toByteArray();
         }
         return out.data;
+    }
+
+    /**
+     * Creates the writer used when an edit requires stack frames to be rebuilt.
+     * Loaders that transform classes outside the application class path can
+     * override this factory to resolve class hierarchies from their own source.
+     */
+    protected ClassWriter newFrameRecomputeWriter() {
+        return new ClassWriter(COMPUTE_FRAMES);
     }
 
     // ------------------------------------------------------------------------

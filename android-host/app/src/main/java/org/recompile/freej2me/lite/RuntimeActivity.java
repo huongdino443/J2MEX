@@ -21,10 +21,13 @@ import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.hardware.display.DisplayManager;
+import android.view.InputDevice;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.*;
@@ -65,9 +68,15 @@ import org.recompile.freej2me.lite.audio.AndroidAudioController;
 public class RuntimeActivity extends LocalizedActivity {
     private static final int REQUEST_BACKGROUND_NOTIFICATIONS = 79;
     private static final int REQUEST_BACKGROUND_SETTINGS_NOTIFICATIONS = 80;
+    static final String EXTRA_LAUNCH_REQUEST_UPTIME =
+            "org.recompile.freej2me.lite.LAUNCH_REQUEST_UPTIME";
 
     private static final int UI_BACKGROUND = Color.rgb(14, 24, 38);
     private static final int UI_SURFACE = Color.rgb(25, 36, 52);
+    private static final int COLOR_NEUMORPHIC_FACE = 0xFF172235;
+    private static final int COLOR_NEUMORPHIC_SELECTED = 0xFF24344B;
+    private static final int COLOR_NEUMORPHIC_LIGHT = 0xFF263144;
+    private static final int COLOR_NEUMORPHIC_DARK = 0xFF070C13;
     private static final int UI_TEXT = Color.rgb(232, 239, 247);
     private static final int UI_MUTED = 0x80FFFFFF;
     private static final int UI_CONTROL_MUTED = Color.rgb(157, 170, 187);
@@ -81,6 +90,7 @@ public class RuntimeActivity extends LocalizedActivity {
     private static final int MEMORY_MODE_TABS_GLASS_RADIUS_DP = 12;
     private static final int MEMORY_MODE_TABS_INSET_DP = 3;
     private static final int MEMORY_GLASS_STATIC_FILL = 0x1FFFFFFF;
+    private static final int COLOR_MEMORY_ROW_SELECTED = 0xFF1F2A3D;
     private static final int DIALOG_ROW_COLOR = UI_SURFACE;
     private static final int DIALOG_ROW_STROKE_COLOR = 0x33455770;
     private static final int REQUEST_BT_PERMISSIONS = 7101;
@@ -93,6 +103,8 @@ public class RuntimeActivity extends LocalizedActivity {
     private static final int FONT_METRICS_STYLES = 4;
     private static final int FONT_METRICS_CHARACTERS = 65536;
     private static final int FONT_METRICS_CHUNK_SIZE = 1024;
+    private static final int MAX_CONTROLLER_INPUT_TRACE_EVENTS = 256;
+    private static final long ANALOG_DPAD_DUPLICATE_GRACE_MS = 300L;
     private static final int[] EMULATION_SPEED_PRESETS = {
             25, 50, 75, 100, 125, 150, 200, 300, 400, 600, 800, 1000,
             1200, 1500, BluetoothProtocol.MAX_EMULATION_SPEED_PERCENT
@@ -212,7 +224,7 @@ public class RuntimeActivity extends LocalizedActivity {
             this.resize = resize;
         }
         boolean isShowing() {
-            return popup != null ? popup.isShowing()
+            return popup != null ? popup.isShowingOrPending()
                     : dialog != null && dialog.isShowing();
         }
     }
@@ -251,12 +263,14 @@ public class RuntimeActivity extends LocalizedActivity {
     private SparseIntArray physicalKeyMappings;
     private RuntimePopup runtimeSettingsDialog;
     private LinearLayout runtimeSettingsPanel;
+    private FrameLayout runtimeSettingsViewport;
     private ScrollView runtimeSettingsScroll;
     private TextView runtimeUpdateDescription;
     private TextView runtimeUpdateAction;
     private AppUpdateManager.Release runtimeAvailableUpdate;
     private boolean checkingForUpdate;
     private boolean gamepadVisibleForSession;
+    private volatile int activeRuntimePopupCount;
     private View leftSoftKeyAnchor;
     private NativeLcdUiView nativeScreen;
     private NativeOverlays overlays;
@@ -271,18 +285,44 @@ public class RuntimeActivity extends LocalizedActivity {
     private volatile DataOutputStream commands;
     private volatile Thread frameReaderThread;
     private volatile ByteBuffer sharedFramebuffer;
-    private NativeTextInputView textInputPanel;
+    private volatile NativeTextInputView textInputPanel;
     private boolean nativeTextFieldFocused;
     private AndroidAudioController audio;
+    private VideoOutputController videoOutput;
     private int textInputRequestId = -1;
     private final ExecutorService sender = Executors.newSingleThreadExecutor();
+    private final Object heldKeyLock = new Object();
     private final Set<Integer> heldKeys = new HashSet<>();
-    private final Map<Long, Integer> physicalKeyEvents = new HashMap<>();
+    private final Set<Integer> heldPhysicalKeys = new HashSet<>();
+    private final Set<Integer> heldVirtualKeys = new HashSet<>();
+    private final Map<Integer, Integer> heldKeyPressCommands = new HashMap<>();
+    private final Map<Long, Integer> physicalInputEvents = new HashMap<>();
+    private final Map<Integer, Integer> physicalInputCounts = new HashMap<>();
+    private final Map<Integer, Set<Integer>> controllerAxisInputs = new HashMap<>();
+    private final Map<Integer, Map<Integer, Long>> controllerAxisReleaseTimes =
+            new HashMap<>();
+    private final Set<Long> suppressedControllerKeyEvents = new HashSet<>();
+    private final Object controllerInputTraceLock = new Object();
+    private final ArrayDeque<String> controllerInputTrace = new ArrayDeque<>();
+    private final Set<Integer> controllerTraceDevicesLogged = new HashSet<>();
+    private final ExecutorService controllerInputLogWriter =
+            Executors.newSingleThreadExecutor(task -> {
+                Thread thread = new Thread(task, "ControllerInputLogWriter");
+                thread.setDaemon(true);
+                return thread;
+            });
+    private volatile Future<?> lastControllerInputTraceWrite;
     private final ConcurrentMap<Integer, MemoryEditorCallback> memoryEditorReplies =
             new ConcurrentHashMap<>();
     private final AtomicInteger nextMemoryEditorRequest = new AtomicInteger();
     private final ArrayList<ResponsiveDialog> responsiveDialogs = new ArrayList<>();
     private final ArrayList<RuntimeGlassSurface> runtimeGlassSurfaces = new ArrayList<>();
+    private final IdentityHashMap<Object, Float> runtimePopupSystemBarDimRequests =
+            new IdentityHashMap<>();
+    private final IdentityHashMap<Dialog, View.OnAttachStateChangeListener>
+            runtimeDialogSystemBarListeners = new IdentityHashMap<>();
+    private int undimmedStatusBarColor;
+    private int undimmedNavigationBarColor;
     private final ArrayList<BlurView> externalRuntimeGlassBlurViews = new ArrayList<>();
     private final ArrayList<BlurView> nonOccludingRuntimeGlassBlurViews = new ArrayList<>();
     private final IdentityHashMap<BlurView, Integer> externalRuntimeGlassBlurRadii = new IdentityHashMap<>();
@@ -316,7 +356,7 @@ public class RuntimeActivity extends LocalizedActivity {
     private volatile boolean runtimeHostExited;
     private MemoryEditorDialog memoryEditorDialog;
     private MemoryEditorSessionSnapshot memoryEditorSessionSnapshot;
-    private boolean activityResumed;
+    private volatile boolean activityResumed;
     private boolean frostedGlassActive;
     private boolean memoryEditorDisclaimerAccepted;
     private boolean keepGameInBackground;
@@ -325,6 +365,10 @@ public class RuntimeActivity extends LocalizedActivity {
     private String sessionId;
     private String sessionTitle;
     private int sessionSlot;
+    private volatile long launchRequestUptimeMs;
+    private long runtimeActivityCreatedUptimeMs;
+    private volatile long nativeHostStartedUptimeMs;
+    private boolean startupFrameTimingLogged;
     private volatile boolean sessionVisible = true;
     private volatile boolean screenInteractive = true;
     private boolean screenStateReceiverRegistered;
@@ -380,6 +424,7 @@ public class RuntimeActivity extends LocalizedActivity {
             if (keepGameInBackground) {
                 if (runtimeLaunchStarted) startBackgroundServiceIfEnabled();
             } else {
+                if (!activityResumed) stopAutoClick();
                 backgroundTransitionPending = false;
                 cancelPendingBackgroundServiceStop();
             }
@@ -408,6 +453,7 @@ public class RuntimeActivity extends LocalizedActivity {
     private boolean navigationBarHiddenByRuntime;
     private volatile int displayRefreshHz;
     private int statusBarInsetTop;
+    private int visibleStatusBarInsetTop;
     private int cutoutSafeInsetLeft;
     private int cutoutSafeInsetTop;
     private int cutoutSafeInsetRight;
@@ -443,6 +489,9 @@ public class RuntimeActivity extends LocalizedActivity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        runtimeActivityCreatedUptimeMs = SystemClock.elapsedRealtime();
+        launchRequestUptimeMs = getIntent().getLongExtra(
+                EXTRA_LAUNCH_REQUEST_UPTIME, 0L);
         frostedGlassActive = getIntent().getBooleanExtra(
                 AppPreferences.EXTRA_FROSTED_GLASS_ENABLED, false);
         gameplayBackdropUri = getIntent().getStringExtra(
@@ -576,11 +625,11 @@ public class RuntimeActivity extends LocalizedActivity {
         displayManager = (DisplayManager) getSystemService(DISPLAY_SERVICE);
         displayRefreshHz = readDisplayRefreshRate();
         if (gameSettings.filterMode != GameSettings.FILTER_NONE) {
-            screen = new ShaderFrameView(this, (action, x, y) -> send(action, x, y),
+            screen = new ShaderFrameView(this, this::userPointer,
                     displayRefreshHz, gameSettings.canvasWidth, gameSettings.canvasHeight,
                     gameSettings.filterMode);
         } else {
-            screen = new FrameView(this, (action, x, y) -> send(action, x, y),
+            screen = new FrameView(this, this::userPointer,
                     displayRefreshHz, gameSettings.bitmapFontEnabled);
         }
         screenView = (View)screen;
@@ -618,15 +667,25 @@ public class RuntimeActivity extends LocalizedActivity {
         }
         nativeScreen = new NativeLcdUiView(this, this::sendNativeEvent,
                 this::onNativeTextFieldFocusChanged, frostedGlassActive, root);
+        root.addView(nativeScreen, new FrameLayout.LayoutParams(-1, -1));
+        nativeScreen.setCommandPopupDimHost(root,
+                (source, amount) -> updateRuntimePopupSystemBarDim(source, amount));
         overlays = new NativeOverlays(this, this::sendNativeEvent, root,
                 gameplayBlurTarget, root,
-                (blurView, shown, cornerRadiusDp) -> {
-                    if (shown) registerRuntimePopupGlassBlurView(
-                            blurView, true, cornerRadiusDp);
-                    else unregisterRuntimePopupGlassBlurView(blurView);
+                new NativeOverlays.GlassListener() {
+                    @Override public void onPopupBlurChanged(
+                            BlurView blurView, boolean shown, int cornerRadiusDp) {
+                        if (shown) registerRuntimePopupGlassBlurView(
+                                blurView, true, cornerRadiusDp);
+                        else unregisterRuntimePopupGlassBlurView(blurView);
+                    }
+
+                    @Override public void onPopupDimChanged(boolean shown) {
+                        updateRuntimePopupSystemBarDim(overlays,
+                                shown ? 77f / 255f : 0f);
+                    }
                 });
         nativeScreen.setVisibility(View.GONE);
-        root.addView(nativeScreen, new FrameLayout.LayoutParams(-1, -1));
         keyboardInput = createKeyboardInput();
         FrameLayout.LayoutParams keyboardParams = new FrameLayout.LayoutParams(1, 1,
                 Gravity.TOP | Gravity.LEFT);
@@ -639,6 +698,7 @@ public class RuntimeActivity extends LocalizedActivity {
         fpsParams.topMargin = dp(8);
         fpsParams.rightMargin = dp(10);
         root.addView(fpsOverlay, fpsParams);
+        setupAutoClick();
         edgeMenu = new EdgeSwipeMenu(this);
         // Keep the escape/log controls available while a MIDlet is starting,
         // including when it fails before producing its first framebuffer frame.
@@ -664,8 +724,10 @@ public class RuntimeActivity extends LocalizedActivity {
         }
         audio = new AndroidAudioController(new File(getCacheDir(), "freej2me-audio"),
                 Environment.getExternalStorageDirectory(),
+                new File(runtimeWorkDirectory(), "jsr75-files"),
                 soundBankFile == null ? null : soundBankFile.getAbsolutePath(),
                 this::sendAudioEvent, this::appendAudioDiagnostic);
+        videoOutput = new VideoOutputController(this, gamePane, screenView, screen, audio);
         setContentView(root);
         legacyImeLayoutListener = this::updateLegacyImeBottomInset;
         root.getViewTreeObserver().addOnGlobalLayoutListener(legacyImeLayoutListener);
@@ -756,6 +818,68 @@ public class RuntimeActivity extends LocalizedActivity {
         }
     }
 
+    private void updateRuntimePopupSystemBarDim(Object source, float amount) {
+        if (source == null) return;
+        if (amount <= 0f) {
+            if (runtimePopupSystemBarDimRequests.remove(source) == null) return;
+        } else {
+            if (runtimePopupSystemBarDimRequests.isEmpty()) {
+                undimmedStatusBarColor = getWindow().getStatusBarColor();
+                undimmedNavigationBarColor = getWindow().getNavigationBarColor();
+            }
+            runtimePopupSystemBarDimRequests.put(source, Math.min(1f, amount));
+        }
+
+        if (runtimePopupSystemBarDimRequests.isEmpty()) {
+            getWindow().setStatusBarColor(undimmedStatusBarColor);
+            getWindow().setNavigationBarColor(undimmedNavigationBarColor);
+            return;
+        }
+
+        float dimAmount = 0f;
+        for (float request : runtimePopupSystemBarDimRequests.values())
+            dimAmount = Math.max(dimAmount, request);
+        if (frostedGlassActive) {
+            // EdgeSwipe actions close the menu before opening their child popup.
+            // Keep all runtime popup system bars on the shared in-window dim layer.
+            getWindow().setStatusBarColor(Color.TRANSPARENT);
+            getWindow().setNavigationBarColor(Color.TRANSPARENT);
+            return;
+        }
+        getWindow().setStatusBarColor(dimSystemBarColor(
+                undimmedStatusBarColor, dimAmount));
+        getWindow().setNavigationBarColor(dimSystemBarColor(
+                undimmedNavigationBarColor, dimAmount));
+    }
+
+    private int dimSystemBarColor(int color, float amount) {
+        if (Color.alpha(color) < 255)
+            return Color.argb(Math.round(amount * 255f), 0, 0, 0);
+        float remaining = 1f - amount;
+        return Color.rgb(Math.round(Color.red(color) * remaining),
+                Math.round(Color.green(color) * remaining),
+                Math.round(Color.blue(color) * remaining));
+    }
+
+    private void trackRuntimeDialogSystemBars(Dialog dialog) {
+        Window window = dialog.getWindow();
+        if (window == null || runtimeDialogSystemBarListeners.containsKey(dialog)) return;
+        View decor = window.getDecorView();
+        View.OnAttachStateChangeListener listener = new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View view) {
+                updateRuntimePopupSystemBarDim(dialog, window.getAttributes().dimAmount);
+            }
+
+            @Override public void onViewDetachedFromWindow(View view) {
+                updateRuntimePopupSystemBarDim(dialog, 0f);
+                view.removeOnAttachStateChangeListener(this);
+                runtimeDialogSystemBarListeners.remove(dialog);
+            }
+        };
+        runtimeDialogSystemBarListeners.put(dialog, listener);
+        decor.addOnAttachStateChangeListener(listener);
+    }
+
     private void invalidateGameplayCanvasBackdrop() {
         if (canvasDecoration != null) canvasDecoration.refreshBackdropVisibility();
         if (runtimeGlassDecorationSource != null)
@@ -765,8 +889,19 @@ public class RuntimeActivity extends LocalizedActivity {
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (intent == null) return;
+        long requestedAt = intent.getLongExtra(EXTRA_LAUNCH_REQUEST_UPTIME, 0L);
+        if (requestedAt > 0L) launchRequestUptimeMs = requestedAt;
         String requestedSession =
                 intent.getStringExtra(RuntimeSessionStore.EXTRA_SESSION_ID);
+        if (debugLogsEnabled && sessionLogStarted) {
+            appendSessionLog("[session-route] onNewIntent requested="
+                    + requestedSession + " current=" + sessionId);
+            if (requestedAt > 0L) {
+                appendSessionLog("[startup-timing] phase=existing-runtime-request-to-intent"
+                        + " elapsedMs="
+                        + Math.max(0L, SystemClock.elapsedRealtime() - requestedAt));
+            }
+        }
         if (BuildConfig.DIAGNOSTIC_BUILD) {
             J2MEXApplication.record("[task-route] " + getClass().getSimpleName()
                     + ".onNewIntent taskId=" + getTaskId()
@@ -832,7 +967,11 @@ public class RuntimeActivity extends LocalizedActivity {
     }
 
     private boolean shouldHideNavigationBarWithStatusPreference() {
-        return !statusBarVisible && CutoutSafeArea.isDisplayAtMost16By9(this);
+        return !statusBarVisible;
+    }
+
+    private boolean isFullScreenModeEnabled() {
+        return !statusBarVisible;
     }
 
     private boolean isCanvasStretchToFillActive() {
@@ -840,16 +979,14 @@ public class RuntimeActivity extends LocalizedActivity {
                 && !gameSettings.reserveGamepadArea;
     }
 
+    private boolean shouldLayCanvasBehindSystemSafeAreas() {
+        return isFullScreenModeEnabled() || isCanvasStretchToFillActive();
+    }
+
     private int commandPopupBottomInset() {
         int inset = Math.max(0, gamePane.getHeight() - screenView.getHeight());
-        if (isLandscapeViewport()) return inset;
-        if (CutoutSafeArea.isDisplayWiderThan16By9(this)) {
-            // In portrait, use only the bottom system-safe inset. The screen's
-            // top camera inset must not be added to the popup's bottom offset.
-            inset = Math.max(cutoutSafeInsetBottom, navigationBarPopupInsetBottom);
-        } else if (shouldHideNavigationBarWithStatusPreference()) {
-            inset = Math.max(inset, navigationBarPopupInsetBottom);
-        }
+        inset = Math.max(inset,
+                Math.max(cutoutSafeInsetBottom, navigationBarPopupInsetBottom));
         if (inset == 0) {
             int dimensionId = getResources().getIdentifier(
                     "navigation_bar_height", "dimen", "android");
@@ -927,6 +1064,10 @@ public class RuntimeActivity extends LocalizedActivity {
         private PopupWindow popup;
         private View dimLayer;
         private View additionalDimLayer;
+        private boolean popupLayerTracked;
+        private int requestedWidth = ViewGroup.LayoutParams.WRAP_CONTENT;
+        private int requestedPopupHeight = ViewGroup.LayoutParams.WRAP_CONTENT;
+        private int verticalOffset;
         private ViewGroup additionalDimHost;
         private int additionalDimCornerRadiusDp;
         private BlurTarget blurTarget;
@@ -935,20 +1076,27 @@ public class RuntimeActivity extends LocalizedActivity {
                 GlassEffectLevels.LEVEL_1);
         private int glassBorderColor = EDGE_PANEL_STROKE_COLOR;
         private int windowElevationDp = 8;
+        private boolean diffuseHaloEnabled;
+        private int diffuseHaloCornerRadiusDp = 24;
+        private boolean safeViewportSizing = true;
         private float dimAmount = 0.58f;
         private boolean cancelable = true;
         private boolean dismissedByAction;
+        private boolean showRetryScheduled;
+        private int showRetryCount;
         private int softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
         private DialogInterface.OnCancelListener cancelListener;
         private DialogInterface.OnDismissListener dismissListener;
 
         void setContentView(View content) {
             panel = content;
+            AppPopupScrollbars.hide(panel);
             glassAlreadyComposed = false;
         }
 
         void setGlassContentView(View content) {
             panel = content;
+            AppPopupScrollbars.hide(panel);
             glassAlreadyComposed = true;
         }
 
@@ -973,6 +1121,11 @@ public class RuntimeActivity extends LocalizedActivity {
             windowElevationDp = Math.max(0, elevationDp);
         }
 
+        void setDiffuseHaloEnabled(boolean enabled, int cornerRadiusDp) {
+            diffuseHaloEnabled = enabled;
+            diffuseHaloCornerRadiusDp = Math.max(0, cornerRadiusDp);
+        }
+
         void setCancelable(boolean enabled) {
             cancelable = enabled;
             if (popup != null) popup.setOutsideTouchable(enabled);
@@ -982,6 +1135,8 @@ public class RuntimeActivity extends LocalizedActivity {
             dimAmount = Math.max(0f, Math.min(1f, amount));
             updateDimLayer(dimLayer, false);
             updateDimLayer(additionalDimLayer, true);
+            if (popup != null && popup.isShowing())
+                updateRuntimePopupSystemBarDim(this, dimAmount);
         }
 
         void setPanelAlpha(float alpha) {
@@ -991,6 +1146,16 @@ public class RuntimeActivity extends LocalizedActivity {
         void setSoftInputMode(int mode) {
             softInputMode = mode;
             if (popup != null) popup.setSoftInputMode(mode);
+        }
+
+        void setVerticalOffset(int value) {
+            verticalOffset = value;
+            if (popup != null && popup.isShowing())
+                popup.update(0, verticalOffset, -1, -1);
+        }
+
+        void setSafeViewportSizing(boolean enabled) {
+            safeViewportSizing = enabled;
         }
 
         void setOnCancelListener(DialogInterface.OnCancelListener listener) {
@@ -1003,22 +1168,28 @@ public class RuntimeActivity extends LocalizedActivity {
 
         void show() {
             if (panel == null) throw new IllegalStateException("Popup content was not set");
+            AppPopupScrollbars.hide(panel);
+            if (dismissedByAction || isFinishing() || isDestroyed()) return;
+            if (root == null || !root.isAttachedToWindow() || root.getWindowToken() == null) {
+                scheduleShowWhenWindowReady();
+                return;
+            }
             View popupContent = panel;
             BlurTarget glassSource = blurTarget != null ? blurTarget : gameplayBlurTarget;
-            if (frostedGlassActive && glassSource == gameplayBlurTarget
+            if ((glassSource == gameplayBlurTarget || !frostedGlassActive)
                     && edgeMenu != null) edgeMenu.transferDimToRuntimePopup();
             if (frostedGlassActive && glassSource != null && !glassAlreadyComposed) {
                 RuntimeGlassSurface glass = createRuntimeGlassSurface(24,
                         GlassEffectLevels.POPUP, glassSource, glassBorderColor,
                         glassOverlayColor);
                 glass.setExternallyRefreshed(true);
+                glass.setOccludesGamepad(false);
                 glass.setContent(panel);
                 popupContent = glass;
             }
 
             popup = new PopupWindow(popupContent,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT, true);
+                    requestedWidth, requestedPopupHeight, true);
             popup.setWindowLayoutType(WindowManager.LayoutParams.TYPE_APPLICATION_SUB_PANEL);
             popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             popup.setElevation(dp(windowElevationDp));
@@ -1042,6 +1213,7 @@ public class RuntimeActivity extends LocalizedActivity {
             }
 
             popup.setOnDismissListener(() -> {
+                updateRuntimePopupSystemBarDim(this, 0f);
                 if (!dismissedByAction && cancelListener != null)
                     cancelListener.onCancel(null);
                 removeDimLayer(dimLayer);
@@ -1049,13 +1221,60 @@ public class RuntimeActivity extends LocalizedActivity {
                 dimLayer = null;
                 additionalDimLayer = null;
                 if (dismissListener != null) dismissListener.onDismiss(null);
+                if (popupLayerTracked) {
+                    popupLayerTracked = false;
+                    onRuntimePopupDismissed();
+                }
                 getWindow().getDecorView().post(RuntimeActivity.this::applyStatusBarPreference);
             });
-            popup.showAtLocation(root, Gravity.CENTER, 0, 0);
+            try {
+                popup.showAtLocation(root, Gravity.CENTER, 0, verticalOffset);
+            } catch (WindowManager.BadTokenException error) {
+                android.util.Log.w("RuntimeActivity",
+                        "Runtime popup deferred because its window token was rejected.", error);
+                removeDimLayer(dimLayer);
+                removeDimLayer(additionalDimLayer);
+                dimLayer = null;
+                additionalDimLayer = null;
+                popup = null;
+                showRetryCount++;
+                scheduleShowWhenWindowReady();
+                return;
+            }
+            if (!popupLayerTracked) {
+                popupLayerTracked = true;
+                onRuntimePopupShown();
+            }
+            updateRuntimePopupSystemBarDim(this, dimAmount);
+            if (dimLayer instanceof AppPopupDimLayer)
+                ((AppPopupDimLayer) dimLayer).attach(popup, root);
+            resizeResponsiveDialogs();
+        }
+
+        private void scheduleShowWhenWindowReady() {
+            if (showRetryScheduled || dismissedByAction || isFinishing() || isDestroyed()) return;
+            if (showRetryCount >= 120) {
+                android.util.Log.e("RuntimeActivity",
+                        "Popup not shown because the runtime window never received a token.");
+                return;
+            }
+            showRetryScheduled = true;
+            getWindow().getDecorView().postDelayed(() -> {
+                showRetryScheduled = false;
+                if (dismissedByAction || isFinishing() || isDestroyed()) return;
+                if (root != null && root.isAttachedToWindow() && root.getWindowToken() != null) {
+                    showRetryCount = 0;
+                    show();
+                    return;
+                }
+                showRetryCount++;
+                scheduleShowWhenWindowReady();
+            }, 16L);
         }
 
         void dismiss() {
             dismissedByAction = true;
+            showRetryScheduled = false;
             if (popup != null && popup.isShowing()) popup.dismiss();
         }
 
@@ -1063,24 +1282,43 @@ public class RuntimeActivity extends LocalizedActivity {
             return popup != null && popup.isShowing();
         }
 
+        boolean isShowingOrPending() {
+            return isShowing() || showRetryScheduled;
+        }
+
         void setSize(int sideMarginDp, int maxWidthDp, int requestedHeight) {
-            if (popup == null || !popup.isShowing()) return;
             int availableWidth = Math.max(dp(1),
                     currentViewportWidthPx() - dp(sideMarginDp));
             int width = Math.min(availableWidth, dp(maxWidthDp));
             int height = requestedHeight;
-            if (height == ViewGroup.LayoutParams.WRAP_CONTENT) {
+            if (safeViewportSizing) {
+                int maxHeight = availableEdgeSwipePopupHeight();
+                height = fitRuntimePopupContent(panel, width, maxHeight);
+                verticalOffset = runtimePopupSafeCenterOffset();
+            } else if (height == ViewGroup.LayoutParams.WRAP_CONTENT) {
                 panel.measure(
                         View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
                         View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
                 height = Math.max(dp(1), panel.getMeasuredHeight());
             }
-            popup.update(0, 0, width, height);
+            requestedWidth = width;
+            requestedPopupHeight = height;
+            if (popup != null && popup.isShowing())
+                popup.update(0, verticalOffset, width, height);
         }
 
         private View createDimLayer(boolean additional) {
-            View layer = new View(RuntimeActivity.this);
-            updateDimLayer(layer, additional);
+            View layer;
+            if (!additional && diffuseHaloEnabled) {
+                int color = Color.argb(Math.round(dimAmount * 255), 0, 0, 0);
+                AppPopupDimLayer haloDim = new AppPopupDimLayer(
+                        RuntimeActivity.this, color, diffuseHaloCornerRadiusDp);
+                haloDim.setHaloVisible(dimAmount > 0f);
+                layer = haloDim;
+            } else {
+                layer = new View(RuntimeActivity.this);
+                updateDimLayer(layer, additional);
+            }
             layer.setClickable(true);
             if (cancelable) layer.setOnClickListener(view -> cancel());
             return layer;
@@ -1089,7 +1327,11 @@ public class RuntimeActivity extends LocalizedActivity {
         private void updateDimLayer(View layer, boolean additional) {
             if (layer != null) {
                 int color = Color.argb(Math.round(dimAmount * 255), 0, 0, 0);
-                if (additional && additionalDimCornerRadiusDp > 0) {
+                if (layer instanceof AppPopupDimLayer) {
+                    AppPopupDimLayer haloDim = (AppPopupDimLayer) layer;
+                    haloDim.setDimColor(color);
+                    haloDim.setHaloVisible(dimAmount > 0f);
+                } else if (additional && additionalDimCornerRadiusDp > 0) {
                     layer.setBackground(roundDrawable(color,
                             dp(additionalDimCornerRadiusDp), Color.TRANSPARENT));
                 } else {
@@ -1113,13 +1355,30 @@ public class RuntimeActivity extends LocalizedActivity {
         popup.show();
     }
 
+    private void onRuntimePopupShown() {
+        activeRuntimePopupCount++;
+        if (activeRuntimePopupCount != 1) return;
+        if (gamepadControls != null) gamepadControls.setInputEnabled(false);
+    }
+
+    private void onRuntimePopupDismissed() {
+        activeRuntimePopupCount = Math.max(0, activeRuntimePopupCount - 1);
+        if (activeRuntimePopupCount != 0) return;
+        if (gamepadControls != null) gamepadControls.setInputEnabled(true);
+    }
+
     private void showRuntimeDialog(Dialog dialog) {
         Window window = dialog.getWindow();
         applyStatusBarPreference(window);
+        trackRuntimeDialogSystemBars(dialog);
         dialog.setOnShowListener(ignored ->
                 applyStatusBarPreference(dialog.getWindow()));
         dialog.show();
+        if (dialog.getWindow() != null)
+            AppPopupScrollbars.hide(dialog.getWindow().getDecorView());
         applyStatusBarPreference(dialog.getWindow());
+        if (dialog.isShowing())
+            updateRuntimePopupSystemBarDim(dialog, window.getAttributes().dimAmount);
     }
 
     private RuntimeGlassSurface createRuntimeGlassSurface(int cornerRadiusDp) {
@@ -1168,8 +1427,63 @@ public class RuntimeActivity extends LocalizedActivity {
             popup.setGlassBorderColor(Color.TRANSPARENT);
             popup.setWindowElevationDp(6);
             popup.setDimAmount(RUNTIME_POPUP_DIM_AMOUNT);
+        } else {
+            popup.setDiffuseHaloEnabled(true, 24);
+            popup.setWindowElevationDp(0);
+            popup.setDimAmount(RUNTIME_POPUP_DIM_AMOUNT);
         }
         return popup;
+    }
+
+    private FrameLayout createNeumorphicControlSurface(View content, int cornerRadiusDp,
+            int fillColor, int depthDp) {
+        return createNeumorphicControlSurface(content, cornerRadiusDp, fillColor, depthDp, false);
+    }
+
+    private FrameLayout createNeumorphicControlSurface(View content, int cornerRadiusDp,
+            int fillColor, int depthDp, boolean wrapContentWidth) {
+        int shadowDepth = dp(depthDp);
+        int shadowInset = Math.round(shadowDepth * 1.7f);
+        View shadow = new View(this);
+        shadow.setBackground(new NeumorphicCardDrawable(fillColor,
+                COLOR_NEUMORPHIC_LIGHT, COLOR_NEUMORPHIC_DARK,
+                dp(cornerRadiusDp), shadowDepth, shadowDepth));
+        shadow.setClickable(false);
+        shadow.setFocusable(false);
+        shadow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+
+        FrameLayout surface = new FrameLayout(this) {
+            @Override protected void onLayout(boolean changed, int left, int top,
+                    int right, int bottom) {
+                super.onLayout(changed, left, top, right, bottom);
+                int width = right - left;
+                int height = bottom - top;
+                shadow.layout(-shadowInset, -shadowInset,
+                        width + shadowInset, height + shadowInset);
+            }
+        };
+        surface.setClipChildren(false);
+        surface.setClipToPadding(false);
+        surface.addView(shadow, new FrameLayout.LayoutParams(0, 0));
+
+        content.setBackground(null);
+        content.setElevation(0f);
+        content.setStateListAnimator(null);
+        surface.addView(content, new FrameLayout.LayoutParams(
+                wrapContentWidth ? ViewGroup.LayoutParams.WRAP_CONTENT
+                        : ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        return surface;
+    }
+
+    private void updateNeumorphicControlFill(FrameLayout surface, int cornerRadiusDp,
+            int fillColor, int depthDp) {
+        if (surface == null || surface.getChildCount() == 0) return;
+        View shadow = surface.getChildAt(0);
+        int shadowDepth = dp(depthDp);
+        shadow.setBackground(new NeumorphicCardDrawable(fillColor,
+                COLOR_NEUMORPHIC_LIGHT, COLOR_NEUMORPHIC_DARK,
+                dp(cornerRadiusDp), shadowDepth, shadowDepth));
     }
 
     private RuntimeGlassSurface createRuntimeGlassSurface(int cornerRadiusDp, int blurLevel,
@@ -1336,8 +1650,7 @@ public class RuntimeActivity extends LocalizedActivity {
                     || isFinishing() || isDestroyed()) return;
             runtimeCommandPopupPriming = false;
             overlays.showCommands(snapshot, anchor, bottomInset, gameplayVisible,
-                    Math.max(cutoutSafeInsetLeft, navigationBarInsetLeft),
-                    CutoutSafeArea.isDisplayWiderThan16By9(this));
+                    Math.max(cutoutSafeInsetLeft, navigationBarInsetLeft));
         };
         if (!gameplayVisible || !sourcePrimed || root == null) {
             runtimeCommandPopupPriming = false;
@@ -1400,6 +1713,15 @@ public class RuntimeActivity extends LocalizedActivity {
             imeBottomInset = legacyImeBottomInset;
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            visibleStatusBarInsetTop =
+                    insets.getInsets(WindowInsets.Type.statusBars()).top;
+        } else if (statusBarVisible) {
+            visibleStatusBarInsetTop = Math.max(
+                    insets.getStableInsetTop(), insets.getSystemWindowInsetTop());
+        } else {
+            visibleStatusBarInsetTop = 0;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             android.graphics.Insets navigationInsets =
                     insets.getInsets(WindowInsets.Type.navigationBars());
             navigationLeft = Math.max(navigationInsets.left, insets.getStableInsetLeft());
@@ -1414,15 +1736,19 @@ public class RuntimeActivity extends LocalizedActivity {
             if (navigationBottom == 0 && !isTextInputAdjustingForIme())
                 navigationBottom = Math.max(0, insets.getSystemWindowInsetBottom());
         }
-        if (shouldHideNavigationBarWithStatusPreference()
-                || isCanvasStretchToFillActive()) {
+        if (isCanvasStretchToFillActive()) {
             navigationBarPopupInsetBottom = navigationBottom;
-            // The hidden navigation area belongs to the game viewport, not reserved padding.
+            // Canvas stretch intentionally uses the hidden navigation area.
             navigationLeft = 0;
             navigationRight = 0;
             navigationBottom = 0;
         } else {
             navigationBarPopupInsetBottom = navigationBottom;
+        }
+        if (isFullScreenModeEnabled()) {
+            navigationLeft = 0;
+            navigationRight = 0;
+            navigationBottom = 0;
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R
                 && isTextInputAdjustingForIme()) {
@@ -1464,15 +1790,17 @@ public class RuntimeActivity extends LocalizedActivity {
                     ? insets.getStableInsetTop() : 0;
             if (fitLegacyTextInput && statusBarVisible && topInset <= 0)
                 topInset = insets.getSystemWindowInsetTop();
-            if (fitLegacyTextInput && !statusBarVisible)
-                topInset = Math.max(topInset, cutoutSafeInsetTop);
         }
         statusBarInsetTop = Math.max(0, topInset);
+        boolean fullScreenMode = isFullScreenModeEnabled();
+        int fpsEdgePadding = dp(12);
         if (fpsOverlay != null) {
             FrameLayout.LayoutParams fpsParams =
                     (FrameLayout.LayoutParams) fpsOverlay.getLayoutParams();
-            int fpsTop = Math.max(statusBarInsetTop, cutoutSafeInsetTop) + dp(8);
-            int fpsRight = Math.max(cutoutSafeInsetRight, navigationBarInsetRight) + dp(10);
+            int fpsTop = (fullScreenMode ? 0
+                    : Math.max(statusBarInsetTop, cutoutSafeInsetTop)) + fpsEdgePadding;
+            int fpsRight = (fullScreenMode ? 0
+                    : Math.max(cutoutSafeInsetRight, navigationBarInsetRight)) + fpsEdgePadding;
             if (fpsParams.topMargin != fpsTop || fpsParams.rightMargin != fpsRight) {
                 fpsParams.topMargin = fpsTop;
                 fpsParams.rightMargin = fpsRight;
@@ -1487,13 +1815,17 @@ public class RuntimeActivity extends LocalizedActivity {
         }
         FrameLayout.LayoutParams nativeParams =
                 (FrameLayout.LayoutParams)nativeScreen.getLayoutParams();
-        int nativeTopInset = Math.max(statusBarInsetTop, cutoutSafeInsetTop);
-        int nativeBottomInset = nativeVisible && textInputPanel == null
-                ? Math.max(Math.max(cutoutSafeInsetBottom, navigationBarInsetBottom),
-                        imeBottomInset)
-                : Math.max(cutoutSafeInsetBottom, navigationBarInsetBottom);
-        int nativeLeftInset = Math.max(cutoutSafeInsetLeft, navigationBarInsetLeft);
-        int nativeRightInset = Math.max(cutoutSafeInsetRight, navigationBarInsetRight);
+        int nativeTopInset = fullScreenMode ? 0
+                : Math.max(statusBarInsetTop, cutoutSafeInsetTop);
+        int nativeBottomInset = fullScreenMode ? 0
+                : nativeVisible && textInputPanel == null
+                        ? Math.max(Math.max(cutoutSafeInsetBottom, navigationBarInsetBottom),
+                                imeBottomInset)
+                        : Math.max(cutoutSafeInsetBottom, navigationBarInsetBottom);
+        int nativeLeftInset = fullScreenMode ? 0
+                : Math.max(cutoutSafeInsetLeft, navigationBarInsetLeft);
+        int nativeRightInset = fullScreenMode ? 0
+                : Math.max(cutoutSafeInsetRight, navigationBarInsetRight);
         if (nativeParams.topMargin != nativeTopInset
                 || nativeParams.leftMargin != nativeLeftInset
                 || nativeParams.rightMargin != nativeRightInset
@@ -1517,20 +1849,28 @@ public class RuntimeActivity extends LocalizedActivity {
             controlsLayer.setLayoutParams(controlsParams);
         }
         if (gamepadControls != null) gamepadControls.setCoordinateOriginTopInset(0);
-        int gamepadSafeLeft = Math.max(cutoutSafeInsetLeft, navigationBarInsetLeft);
-        int gamepadSafeRight = Math.max(cutoutSafeInsetRight, navigationBarInsetRight);
-        int gamepadSafeBottom = Math.max(cutoutSafeInsetBottom, navigationBarInsetBottom);
+        int gamepadSafeLeft = fullScreenMode ? 0
+                : Math.max(cutoutSafeInsetLeft, navigationBarInsetLeft);
+        int gamepadSafeTop = fullScreenMode ? 0 : cutoutSafeInsetTop;
+        int gamepadSafeRight = fullScreenMode ? 0
+                : Math.max(cutoutSafeInsetRight, navigationBarInsetRight);
+        int gamepadSafeBottom = fullScreenMode ? 0
+                : Math.max(cutoutSafeInsetBottom, navigationBarInsetBottom);
         if (gamepadControls != null) gamepadControls.setSafeInsets(
-                gamepadSafeLeft, cutoutSafeInsetTop, gamepadSafeRight, gamepadSafeBottom);
-        if (edgeMenu != null) edgeMenu.setContentSafeInsets(
-                Math.max(cutoutSafeInsetLeft, navigationBarInsetLeft),
-                Math.max(statusBarInsetTop, cutoutSafeInsetTop),
-                Math.max(cutoutSafeInsetRight, navigationBarInsetRight),
-                Math.max(cutoutSafeInsetBottom, navigationBarInsetBottom));
+                gamepadSafeLeft, gamepadSafeTop, gamepadSafeRight, gamepadSafeBottom);
+        if (autoClickOverlay != null) autoClickOverlay.setSafeInsets(
+                fullScreenMode ? 0
+                        : Math.max(cutoutSafeInsetLeft, navigationBarInsetLeft),
+                fullScreenMode ? 0 : Math.max(statusBarInsetTop, cutoutSafeInsetTop),
+                fullScreenMode ? 0
+                        : Math.max(cutoutSafeInsetRight, navigationBarInsetRight),
+                fullScreenMode ? 0
+                        : Math.max(cutoutSafeInsetBottom, navigationBarInsetBottom));
+        updateEdgeMenuSafeInsets();
         if (textInputPanel != null) {
             FrameLayout.LayoutParams inputParams =
                     (FrameLayout.LayoutParams)textInputPanel.getLayoutParams();
-            int inputTop = Math.max(statusBarInsetTop, cutoutSafeInsetTop);
+            int inputTop = Math.max(visibleStatusBarInsetTop, cutoutSafeInsetTop);
             int inputLeft = Math.max(cutoutSafeInsetLeft, navigationBarInsetLeft);
             int inputRight = Math.max(cutoutSafeInsetRight, navigationBarInsetRight);
             int inputBottom = Math.max(Math.max(cutoutSafeInsetBottom,
@@ -1547,6 +1887,20 @@ public class RuntimeActivity extends LocalizedActivity {
             }
         }
         updateCanvasLayout();
+    }
+
+    private void updateEdgeMenuSafeInsets() {
+        if (edgeMenu == null) return;
+        boolean fullScreenMode = isFullScreenModeEnabled();
+        edgeMenu.setContentSafeInsets(
+                fullScreenMode ? 0
+                        : Math.max(cutoutSafeInsetLeft, navigationBarInsetLeft),
+                fullScreenMode ? 0
+                        : Math.max(statusBarInsetTop, cutoutSafeInsetTop),
+                fullScreenMode ? 0
+                        : Math.max(cutoutSafeInsetRight, navigationBarInsetRight),
+                fullScreenMode ? 0
+                        : Math.max(cutoutSafeInsetBottom, navigationBarInsetBottom));
     }
 
     private void updateLegacyImeBottomInset() {
@@ -1638,14 +1992,24 @@ public class RuntimeActivity extends LocalizedActivity {
         }
         boolean stretchToFill = isCanvasStretchToFillActive();
         int edgeInset = gameSettings.canvasOutlineEnabled ? dp(8) : 0;
-        int topMargin = stretchToFill ? edgeInset : Math.max(edgeInset,
-                Math.max(0, cutoutSafeInsetTop - statusBarInsetTop) + edgeInset);
-        int bottomMargin = stretchToFill ? edgeInset : Math.max(reservedBottom,
-                Math.max(cutoutSafeInsetBottom, navigationBarInsetBottom)) + edgeInset;
-        int leftMargin = stretchToFill ? edgeInset : Math.max(reservedLeft,
-                Math.max(cutoutSafeInsetLeft, navigationBarInsetLeft)) + edgeInset;
-        int rightMargin = stretchToFill ? edgeInset : Math.max(reservedRight,
-                Math.max(cutoutSafeInsetRight, navigationBarInsetRight)) + edgeInset;
+        boolean drawBehindSystemSafeAreas = shouldLayCanvasBehindSystemSafeAreas();
+        int topSafeInset = drawBehindSystemSafeAreas ? 0
+                : Math.max(0, cutoutSafeInsetTop - statusBarInsetTop);
+        int topMargin = stretchToFill || drawBehindSystemSafeAreas ? edgeInset
+                : Math.max(edgeInset, topSafeInset + edgeInset);
+        int bottomSafeInset = drawBehindSystemSafeAreas ? 0
+                : Math.max(cutoutSafeInsetBottom, navigationBarInsetBottom);
+        int leftSafeInset = drawBehindSystemSafeAreas ? 0
+                : Math.max(cutoutSafeInsetLeft, navigationBarInsetLeft);
+        int rightSafeInset = drawBehindSystemSafeAreas ? 0
+                : Math.max(cutoutSafeInsetRight, navigationBarInsetRight);
+        int bottomMargin = stretchToFill ? edgeInset
+                : Math.max(reservedBottom, bottomSafeInset) + edgeInset;
+        int leftMargin = stretchToFill ? edgeInset
+                : Math.max(reservedLeft, leftSafeInset) + edgeInset;
+        int rightMargin = stretchToFill ? edgeInset
+                : Math.max(reservedRight, rightSafeInset) + edgeInset;
+        if (drawBehindSystemSafeAreas) topMargin = edgeInset;
         FrameLayout.LayoutParams params =
                 (FrameLayout.LayoutParams)screenView.getLayoutParams();
         if (params.width != FrameLayout.LayoutParams.MATCH_PARENT
@@ -1725,21 +2089,16 @@ public class RuntimeActivity extends LocalizedActivity {
         }
         canvasDecoration.setCanvasPresentation(canvasScale, canvasPosition, stretchToFill);
         canvasDecoration.setOutlineEnabled(gameSettings.canvasOutlineEnabled);
+        if (videoOutput != null) videoOutput.updateLayout();
     }
 
     private void configureDisplayCutoutWindow() {
-        cameraSafeAreaEnabled = CutoutSafeArea.shouldApplyCameraSafeArea(this);
+        cameraSafeAreaEnabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P;
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return;
         WindowManager.LayoutParams attributes = getWindow().getAttributes();
-        int mode = isCanvasStretchToFillActive()
-                ? Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-                        ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-                        : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                : cameraSafeAreaEnabled
-                ? Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-                        ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-                        : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
+        int mode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         if (attributes.layoutInDisplayCutoutMode != mode) {
             attributes.layoutInDisplayCutoutMode = mode;
             getWindow().setAttributes(attributes);
@@ -1770,19 +2129,25 @@ public class RuntimeActivity extends LocalizedActivity {
     }
 
     private void styleMemoryInput(EditText field, boolean compact) {
+        styleMemoryInput(field, compact, 12);
+    }
+
+    private void styleMemoryInput(EditText field, boolean compact, int cornerRadiusDp) {
         int verticalPadding = dp(compact ? 8 : 10);
         NativeTextFieldStyle.apply(field);
         if (frostedGlassActive) {
             StateListDrawable outline = new StateListDrawable();
             outline.addState(new int[]{android.R.attr.state_focused},
-                    roundDrawable(Color.TRANSPARENT, dp(12), UI_ACCENT));
+                    roundDrawable(Color.TRANSPARENT, dp(cornerRadiusDp), UI_ACCENT));
             outline.addState(new int[]{android.R.attr.state_pressed},
-                    new GlassEdgeDrawable(dp(12), dp(1)));
+                    new GlassEdgeDrawable(dp(cornerRadiusDp), dp(1)));
             outline.addState(new int[0],
-                    new GlassEdgeDrawable(dp(12), dp(1)));
+                    new GlassEdgeDrawable(dp(cornerRadiusDp), dp(1)));
             field.setBackground(outline);
         } else {
-            setRuntimeFocusOutline(field, 12, 0xCC1C2838, 0xEE1C2838);
+            field.setBackground(null);
+            field.setTextColor(UI_TEXT);
+            field.setHintTextColor(0xFF8290A2);
         }
         field.setTextSize(16);
         field.setHeight(dp(AppPopupDimensions.STANDARD_ACTION_MIN_HEIGHT_DP));
@@ -1906,7 +2271,7 @@ public class RuntimeActivity extends LocalizedActivity {
                 dp(AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP),
                 dp(AppPopupDimensions.PANEL_BOTTOM_PADDING_DP));
         card.setBackground(roundDrawable(EDGE_PANEL_COLOR, dp(24),
-                EDGE_PANEL_STROKE_COLOR));
+                Color.TRANSPARENT));
 
         TextView title = new TextView(this);
         title.setText(AppLocalization.text(this, "Trình sửa bộ nhớ"));
@@ -1921,20 +2286,11 @@ public class RuntimeActivity extends LocalizedActivity {
                         + "khác vẫn hoạt động, kết nối local/LAN vẫn được phép. Có xác nhận không?"));
         addRuntimePopupDescription(card, description);
 
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        actions.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams actionsParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        actionsParams.topMargin = dp(12);
-        card.addView(actions, actionsParams);
         TextView cancel = dialogAction(AppLocalization.text(this, "Hủy"));
         TextView proceed = primaryDialogAction(AppLocalization.text(this, "Xác nhận"));
         cancel.setTextColor(UI_MUTED);
         proceed.setTextColor(UI_ACCENT);
-        actions.addView(cancel);
-        actions.addView(new View(this), new LinearLayout.LayoutParams(0, dp(1), 1f));
-        actions.addView(proceed);
+        addEdgeSwipePopupFooter(card, null, cancel, proceed);
         cancel.setOnClickListener(view -> dialog.dismiss());
         proceed.setOnClickListener(view -> {
             dialog.dismiss();
@@ -1946,8 +2302,8 @@ public class RuntimeActivity extends LocalizedActivity {
         showRuntimeDialog(dialog);
         registerResponsiveDialog(dialog,
                 () -> setDialogWindowSize(dialog,
-                        AppPopupDimensions.PORTRAIT_DIALOG_SIDE_MARGIN_DP,
-                        AppPopupDimensions.COMPACT_DIALOG_MAX_WIDTH_DP,
+                        AppPopupDimensions.RUNTIME_DIALOG_SIDE_MARGIN_DP,
+                        AppPopupDimensions.WIDE_DIALOG_MAX_WIDTH_DP,
                         ViewGroup.LayoutParams.WRAP_CONTENT),
                 null);
     }
@@ -1989,6 +2345,7 @@ public class RuntimeActivity extends LocalizedActivity {
         private final Handler historyRefreshHandler = new Handler(Looper.getMainLooper());
         private final Runnable historyRefreshTask = () -> refreshHistoryValues();
         private TextView searchAction;
+        private View searchActionSurface;
         private FrameLayout resetSearchAction;
         private FrameLayout temporaryHideAction;
         private LinearLayout filterAction;
@@ -2001,6 +2358,7 @@ public class RuntimeActivity extends LocalizedActivity {
         private LinearLayout card;
         private LinearLayout titleRow;
         private FrameLayout modeTabsTrack;
+        private View modeTabsSurface;
         private LinearLayout modeTabs;
         private View selectedTabIndicator;
         private LinearLayout searchRow;
@@ -2008,6 +2366,7 @@ public class RuntimeActivity extends LocalizedActivity {
         private LinearLayout resultToolbar;
         private LinearLayout pageControls;
         private ScrollView resultsScroll;
+        private FrameLayout resultsViewport;
         private FrameLayout landscapeFooter;
         private FrameLayout popupRoot;
         private BlurTarget popupContentBlurTarget;
@@ -2056,6 +2415,8 @@ public class RuntimeActivity extends LocalizedActivity {
         }
 
         void show() {
+            // Keep the approved Memory Editor height and split footer geometry.
+            dialog.setSafeViewportSizing(false);
             boolean landscape = getResources().getConfiguration().orientation
                     == Configuration.ORIENTATION_LANDSCAPE;
             landscapeLayout = landscape;
@@ -2065,7 +2426,7 @@ public class RuntimeActivity extends LocalizedActivity {
             card.setPadding(horizontalPadding, dp(landscape ? 10 : 16),
                     horizontalPadding, dp(landscape ? 9 : 14));
             card.setBackground(roundDrawable(EDGE_PANEL_COLOR, dp(24),
-                    EDGE_PANEL_STROKE_COLOR));
+                    Color.TRANSPARENT));
 
             titleRow = new LinearLayout(RuntimeActivity.this);
             titleRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -2096,14 +2457,15 @@ public class RuntimeActivity extends LocalizedActivity {
             searchRow = new LinearLayout(RuntimeActivity.this);
             searchRow.setOrientation(LinearLayout.HORIZONTAL);
             searchRow.setGravity(Gravity.CENTER_VERTICAL);
+            if (!frostedGlassActive) {
+                searchRow.setClipChildren(false);
+                searchRow.setClipToPadding(false);
+            }
 
             query.setSingleLine(true);
             String queryHintText = AppLocalization.text(RuntimeActivity.this, "Giá trị số");
-            android.text.SpannableString queryHint =
-                    new android.text.SpannableString(queryHintText);
-            queryHint.setSpan(new android.text.style.AbsoluteSizeSpan(14, true), 0,
-                    queryHint.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            query.setHint(queryHint);
+            query.setHint(queryHintText);
+            AppInputHintStyle.apply(query);
             query.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED
                     | InputType.TYPE_NUMBER_FLAG_DECIMAL);
             query.setHintTextColor(0xFF8290A2);
@@ -2122,9 +2484,7 @@ public class RuntimeActivity extends LocalizedActivity {
                     dp(40), ViewGroup.LayoutParams.MATCH_PARENT,
                     Gravity.RIGHT | Gravity.CENTER_VERTICAL);
             queryContainer.addView(resetSearchAction, resetParams);
-            int queryHeight = frostedGlassActive
-                    ? dp(AppPopupDimensions.STANDARD_ACTION_MIN_HEIGHT_DP)
-                    : ViewGroup.LayoutParams.WRAP_CONTENT;
+            int queryHeight = dp(AppPopupDimensions.STANDARD_ACTION_MIN_HEIGHT_DP);
             LinearLayout.LayoutParams queryParams = new LinearLayout.LayoutParams(
                     0, queryHeight, 1f);
             if (frostedGlassActive) {
@@ -2134,7 +2494,9 @@ public class RuntimeActivity extends LocalizedActivity {
                         queryContainer.setBackground(memorySearchInputBackground(focused)));
                 searchRow.addView(queryContainer, queryParams);
             } else {
-                searchRow.addView(queryContainer, queryParams);
+                searchRow.addView(createNeumorphicControlSurface(
+                        queryContainer, NativeTextFieldStyle.CORNER_RADIUS_DP,
+                        COLOR_NEUMORPHIC_FACE, 4), queryParams);
             }
             searchAction = primaryDialogAction(
                     AppLocalization.text(RuntimeActivity.this, "Tìm kiếm"));
@@ -2147,9 +2509,14 @@ public class RuntimeActivity extends LocalizedActivity {
                     dp(AppPopupDimensions.ACTION_HORIZONTAL_PADDING_DP),
                     dp(AppPopupDimensions.SPACE_3_DP));
             LinearLayout.LayoutParams searchActionParams = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    frostedGlassActive ? ViewGroup.LayoutParams.WRAP_CONTENT
+                            : dp(AppPopupDimensions.STANDARD_ACTION_MIN_HEIGHT_DP));
             searchActionParams.leftMargin = dp(8);
-            searchRow.addView(searchAction, searchActionParams);
+            searchActionSurface = frostedGlassActive
+                    ? searchAction
+                    : createNeumorphicControlSurface(searchAction, 24, UI_ACCENT, 4, true);
+            searchRow.addView(searchActionSurface, searchActionParams);
             setRuntimeFocusOutline(searchAction, 24, UI_ACCENT, UI_ACCENT);
             searchAction.setOnClickListener(view -> animateSearchAction());
 
@@ -2166,10 +2533,25 @@ public class RuntimeActivity extends LocalizedActivity {
             resultToolbar.setOrientation(LinearLayout.HORIZONTAL);
             resultToolbar.setGravity(Gravity.CENTER_VERTICAL);
 
-            resultsScroll = new ScrollView(RuntimeActivity.this);
+            resultsScroll = new EdgeFadeScrollView(RuntimeActivity.this);
+            resultsScroll.setClipChildren(true);
+            resultsScroll.setClipToPadding(true);
+            resultsViewport = new FrameLayout(RuntimeActivity.this);
+            resultsViewport.setClipChildren(true);
+            resultsViewport.setClipToPadding(true);
             results.setOrientation(LinearLayout.VERTICAL);
+            int rowShadowBleed = dp(8);
+            results.setPadding(rowShadowBleed, dp(6), rowShadowBleed, dp(6));
+            if (!frostedGlassActive) {
+                // Let each neumorphic row draw into the spacing reserved around
+                // it. The ScrollView itself clips the list to its viewport.
+                results.setClipChildren(false);
+                results.setClipToPadding(false);
+            }
             resultsScroll.addView(results, new ScrollView.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            resultsViewport.addView(resultsScroll, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
             pageControls = new LinearLayout(RuntimeActivity.this);
             pageControls.setOrientation(LinearLayout.HORIZONTAL);
@@ -2200,6 +2582,7 @@ public class RuntimeActivity extends LocalizedActivity {
                 dialogGlassSurface = createEdgeMenuGlassSurface(24,
                         GlassEffectLevels.POPUP, gameplayBlurTarget,
                         Color.TRANSPARENT);
+                dialogGlassSurface.setOccludesGamepad(false);
                 dialogGlassSurface.setContent(card);
                 popupContentBlurTarget.addView(dialogGlassSurface,
                         new FrameLayout.LayoutParams(-1, -1));
@@ -2207,7 +2590,11 @@ public class RuntimeActivity extends LocalizedActivity {
                         new FrameLayout.LayoutParams(-1, -1));
                 dialog.setGlassContentView(popupRoot);
             } else {
-                dialog.setContentView(card);
+                popupRoot = new FrameLayout(RuntimeActivity.this);
+                popupRoot.setClipChildren(false);
+                popupRoot.setClipToPadding(false);
+                popupRoot.addView(card, new FrameLayout.LayoutParams(-1, -1));
+                dialog.setContentView(popupRoot);
             }
             dialog.setCancelable(true);
             dialog.setDimAmount(frostedGlassActive
@@ -2302,7 +2689,7 @@ public class RuntimeActivity extends LocalizedActivity {
             dialog.setDimAmount(frostedGlassActive
                     ? RUNTIME_POPUP_DIM_AMOUNT : 0.60f);
             if (dialogGlassSurface != null) {
-                dialogGlassSurface.setOccludesGamepad(true);
+                dialogGlassSurface.setOccludesGamepad(false);
                 dialogGlassSurface.setBlurAutoUpdate(activityResumed
                         && shouldUpdateRuntimeGlassSurface(dialogGlassSurface));
                 refreshRuntimeGlassVisibility();
@@ -2332,7 +2719,7 @@ public class RuntimeActivity extends LocalizedActivity {
                 dialog.setDimAmount(frostedGlassActive
                         ? RUNTIME_POPUP_DIM_AMOUNT : 0.60f);
                 if (dialogGlassSurface != null) {
-                    dialogGlassSurface.setOccludesGamepad(true);
+                    dialogGlassSurface.setOccludesGamepad(false);
                     dialogGlassSurface.setBlurAutoUpdate(activityResumed
                             && shouldUpdateRuntimeGlassSurface(dialogGlassSurface));
                 }
@@ -2368,6 +2755,8 @@ public class RuntimeActivity extends LocalizedActivity {
                 landscapeLayout = landscape;
                 composeLayout(landscape);
             }
+            dialog.setVerticalOffset(landscape && !isFullScreenModeEnabled()
+                    ? runtimePopupSafeCenterOffset() : 0);
             setDialogWindowSize(dialog, AppPopupDimensions.RUNTIME_DIALOG_SIDE_MARGIN_DP,
                     AppPopupDimensions.WIDE_DIALOG_MAX_WIDTH_DP, availableDialogHeight());
         }
@@ -2382,11 +2771,23 @@ public class RuntimeActivity extends LocalizedActivity {
             int horizontalPadding = dp(landscape ? 14 : 18);
             card.setPadding(horizontalPadding, dp(landscape ? 10 : 16),
                     horizontalPadding, dp(landscape ? 9 : 14));
+            if (!frostedGlassActive) {
+                // Let fixed controls draw their shadows; the results get a
+                // separate clipped viewport below.
+                card.setClipChildren(false);
+                card.setClipToPadding(false);
+                titleRow.setClipChildren(false);
+                titleRow.setClipToPadding(false);
+                searchRow.setClipChildren(false);
+                searchRow.setClipToPadding(false);
+                resultToolbar.setClipChildren(false);
+                resultToolbar.setClipToPadding(false);
+            }
             card.addView(titleRow);
             LinearLayout.LayoutParams tabsParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
             tabsParams.topMargin = dp(landscape ? 5 : 8);
-            card.addView(modeTabsTrack, tabsParams);
+            card.addView(modeTabsSurface != null ? modeTabsSurface : modeTabsTrack, tabsParams);
 
             searchRow.setVisibility(historyMode ? View.GONE : View.VISIBLE);
             updateSearchAction();
@@ -2411,13 +2812,14 @@ public class RuntimeActivity extends LocalizedActivity {
                 }
             }
 
-            styleMemoryInput(query, landscape);
+            styleMemoryInput(query, landscape,
+                    NativeTextFieldStyle.CORNER_RADIUS_DP);
             query.setPadding(query.getPaddingLeft(), query.getPaddingTop(),
                     dp(AppPopupDimensions.ACTION_HORIZONTAL_PADDING_DP + 40),
                     query.getPaddingBottom());
             LinearLayout.LayoutParams searchRowParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            searchRowParams.topMargin = dp(landscape ? 5 : 10);
+            searchRowParams.topMargin = dp(10);
             card.addView(searchRow, searchRowParams);
             if (!landscape) {
                 LinearLayout.LayoutParams toolbarParams = new LinearLayout.LayoutParams(
@@ -2428,8 +2830,11 @@ public class RuntimeActivity extends LocalizedActivity {
 
             LinearLayout.LayoutParams resultsParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+            int rowShadowBleed = dp(8);
+            resultsParams.leftMargin = -rowShadowBleed;
+            resultsParams.rightMargin = -rowShadowBleed;
             resultsParams.topMargin = dp(landscape ? 8 : 10);
-            card.addView(resultsScroll, resultsParams);
+            card.addView(resultsViewport, resultsParams);
             if (landscape) {
                 int footerHeight = dp(40);
                 landscapeFooter.setMinimumHeight(footerHeight);
@@ -2523,9 +2928,15 @@ public class RuntimeActivity extends LocalizedActivity {
                         }));
                 modeTabsTrack.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
                 modeTabsTrack.setClipToOutline(true);
+                modeTabsSurface = modeTabsTrack;
             } else {
-                modeTabsTrack.setBackground(roundDrawable(0xFF111C2A,
-                        dp(MEMORY_MODE_TABS_RADIUS_DP), 0x554B5E7A));
+                modeTabsSurface = createNeumorphicControlSurface(
+                        modeTabsTrack, MEMORY_MODE_TABS_GLASS_RADIUS_DP,
+                        COLOR_NEUMORPHIC_FACE, 4);
+                modeTabsTrack.setBackground(roundDrawable(Color.TRANSPARENT,
+                        dp(MEMORY_MODE_TABS_GLASS_RADIUS_DP), Color.TRANSPARENT));
+                modeTabsTrack.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+                modeTabsTrack.setClipToOutline(true);
             }
             selectedTabIndicator = new View(RuntimeActivity.this);
             selectedTabIndicator.setClickable(false);
@@ -2547,7 +2958,7 @@ public class RuntimeActivity extends LocalizedActivity {
 
         private android.graphics.drawable.Drawable memorySearchInputBackground(
                 boolean focused) {
-            int radius = dp(MEMORY_MODE_TABS_GLASS_RADIUS_DP);
+            int radius = dp(NativeTextFieldStyle.CORNER_RADIUS_DP);
             if (focused) return roundDrawable(MEMORY_GLASS_STATIC_FILL,
                     radius, UI_ACCENT);
             android.graphics.drawable.GradientDrawable fill = roundDrawable(
@@ -2586,13 +2997,17 @@ public class RuntimeActivity extends LocalizedActivity {
             historyTab.setTypeface(Typeface.create("sans-serif-medium",
                     historyMode ? Typeface.BOLD : Typeface.NORMAL));
             int selectedCornerRadiusDp = Math.max(0,
-                    (frostedGlassActive ? MEMORY_MODE_TABS_GLASS_RADIUS_DP
-                            : MEMORY_MODE_TABS_RADIUS_DP) - MEMORY_MODE_TABS_INSET_DP);
-            int selectedFill = frostedGlassActive ? UI_ACCENT : 0xFF2A3B53;
+                    MEMORY_MODE_TABS_GLASS_RADIUS_DP - MEMORY_MODE_TABS_INSET_DP);
             TextView selectedTab = historyMode ? historyTab : searchTab;
-            selectedTabIndicator.setBackground(roundDrawable(selectedFill,
-                    dp(selectedCornerRadiusDp), frostedGlassActive && selectedTab.hasFocus()
-                            ? UI_FOCUS_ACCENT : Color.TRANSPARENT));
+            if (frostedGlassActive) {
+                selectedTabIndicator.setBackground(roundDrawable(UI_ACCENT,
+                        dp(selectedCornerRadiusDp), selectedTab.hasFocus()
+                                ? UI_FOCUS_ACCENT : Color.TRANSPARENT));
+            } else {
+                selectedTabIndicator.setBackground(NeumorphicCardDrawable.inset(
+                        COLOR_NEUMORPHIC_LIGHT, COLOR_NEUMORPHIC_DARK,
+                        dp(selectedCornerRadiusDp), dp(4)));
+            }
             positionTabIndicator();
         }
 
@@ -2802,7 +3217,10 @@ public class RuntimeActivity extends LocalizedActivity {
             searchRequestPending = pending;
             query.setEnabled(!pending);
             searchAction.setEnabled(!pending);
-            searchAction.setAlpha(pending ? 0.62f : 1f);
+            if (searchActionSurface != null)
+                searchActionSurface.setAlpha(pending ? 0.62f : 1f);
+            else
+                searchAction.setAlpha(pending ? 0.62f : 1f);
             filterAction.setEnabled(!pending);
             resultsScroll.setEnabled(!pending);
             if (resetSearchAction != null) resetSearchAction.setEnabled(!pending);
@@ -2815,24 +3233,23 @@ public class RuntimeActivity extends LocalizedActivity {
                     hasSearchBaseline ? "Lọc tiếp" : "Tìm kiếm"));
             String hint = AppLocalization.text(RuntimeActivity.this,
                     hasSearchBaseline ? "Giá trị hiện tại" : "Giá trị số");
-            android.text.SpannableString styledHint = new android.text.SpannableString(hint);
-            if (!hint.isEmpty()) {
-                styledHint.setSpan(new android.text.style.AbsoluteSizeSpan(14, true),
-                        0, hint.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            }
-            query.setHint(styledHint);
+            query.setHint(hint);
+            AppInputHintStyle.apply(query);
             if (resetSearchAction != null)
                 resetSearchAction.setVisibility(hasSearchBaseline && !historyMode
                         ? View.VISIBLE : View.GONE);
             searchAction.setEnabled(!searchRequestPending);
-            searchAction.setAlpha(searchRequestPending ? 0.62f : 1f);
+            if (searchActionSurface != null)
+                searchActionSurface.setAlpha(searchRequestPending ? 0.62f : 1f);
+            else
+                searchAction.setAlpha(searchRequestPending ? 0.62f : 1f);
             query.setEnabled(!searchRequestPending);
             if (resetSearchAction != null)
                 resetSearchAction.setEnabled(!searchRequestPending);
         }
 
         private void animateSearchAction() {
-            TextView button = searchAction;
+            View button = searchActionSurface != null ? searchActionSurface : searchAction;
             if (button != null) {
                 button.animate().cancel();
                 button.setScaleX(1f);
@@ -2875,14 +3292,14 @@ public class RuntimeActivity extends LocalizedActivity {
             LinearLayout options = new LinearLayout(RuntimeActivity.this);
             options.setOrientation(LinearLayout.VERTICAL);
             options.setPadding(0, 0, 0, 0);
-            ScrollView optionScroller = new ScrollView(RuntimeActivity.this);
+            ScrollView optionScroller = new EdgeFadeScrollView(RuntimeActivity.this);
             optionScroller.setFillViewport(false);
             optionScroller.setVerticalScrollBarEnabled(false);
             optionScroller.setHorizontalScrollBarEnabled(false);
             optionScroller.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
             optionScroller.setBackground(roundDrawable(
-                    frostedGlassActive ? Color.TRANSPARENT : EDGE_PANEL_COLOR, dp(16),
-                    frostedGlassActive ? Color.TRANSPARENT : EDGE_PANEL_STROKE_COLOR));
+                    frostedGlassActive ? Color.TRANSPARENT : COLOR_NEUMORPHIC_FACE, dp(16),
+                    Color.TRANSPARENT));
             optionScroller.setClipToOutline(true);
             optionScroller.setClipChildren(true);
             optionScroller.setClipToPadding(true);
@@ -2897,16 +3314,19 @@ public class RuntimeActivity extends LocalizedActivity {
                 option.setPadding(dp(14), dp(10), dp(14), dp(10));
                 option.setFocusable(true);
                 option.setClickable(true);
-                option.setBackground(roundDrawable(type.equals(selectedFilter)
-                        ? frostedGlassActive ? 0x22FFFFFF : 0x553A4A63
-                        : Color.TRANSPARENT, dp(0), Color.TRANSPARENT));
+                option.setBackground(roundDrawable(
+                        frostedGlassActive
+                                ? type.equals(selectedFilter) ? 0x22FFFFFF : Color.TRANSPARENT
+                                : type.equals(selectedFilter)
+                                        ? COLOR_NEUMORPHIC_SELECTED : Color.TRANSPARENT,
+                        dp(0), Color.TRANSPARENT));
                 option.setOnFocusChangeListener((view, focused) -> {
                     boolean active = focused || type.equals(selectedFilter);
                     option.setTextColor(active ? UI_ACCENT : UI_TEXT);
-                    int fill = type.equals(selectedFilter)
-                            ? frostedGlassActive ? 0x22FFFFFF : 0x553A4A63
-                            : focused && frostedGlassActive ? 0x18FFFFFF
-                                    : Color.TRANSPARENT;
+                    int fill = frostedGlassActive
+                            ? type.equals(selectedFilter) ? 0x22FFFFFF
+                                    : focused ? 0x18FFFFFF : Color.TRANSPARENT
+                            : active ? COLOR_NEUMORPHIC_SELECTED : Color.TRANSPARENT;
                     view.setBackground(roundDrawable(
                             fill, dp(0), focused && frostedGlassActive
                                     ? UI_FOCUS_ACCENT : Color.TRANSPARENT));
@@ -2936,6 +3356,16 @@ public class RuntimeActivity extends LocalizedActivity {
                 int naturalContentHeight = options.getMeasuredHeight();
                 popupHeight = Math.max(dp(1), Math.min(
                         Math.min(dp(360), naturalContentHeight), availablePopupHeight));
+            }
+            int rowLeftOnScreen;
+            if (results.getChildCount() > 0) {
+                int[] firstRowLocation = new int[2];
+                results.getChildAt(0).getLocationOnScreen(firstRowLocation);
+                rowLeftOnScreen = firstRowLocation[0];
+            } else {
+                int[] resultsLocation = new int[2];
+                results.getLocationOnScreen(resultsLocation);
+                rowLeftOnScreen = resultsLocation[0] + results.getPaddingLeft();
             }
             if (frostedGlassActive && popupRoot != null
                     && popupContentBlurTarget != null) {
@@ -2970,7 +3400,7 @@ public class RuntimeActivity extends LocalizedActivity {
                 int[] overlayAnchorPosition = new int[2];
                 popupRoot.getLocationOnScreen(rootPosition);
                 filterAction.getLocationOnScreen(overlayAnchorPosition);
-                int left = overlayAnchorPosition[0] - rootPosition[0];
+                int left = rowLeftOnScreen - rootPosition[0];
                 int top = showAbove
                         ? overlayAnchorPosition[1] - rootPosition[1] - popupHeight
                         : overlayAnchorPosition[1] - rootPosition[1]
@@ -3008,9 +3438,35 @@ public class RuntimeActivity extends LocalizedActivity {
             popup.setWindowLayoutType(WindowManager.LayoutParams.TYPE_APPLICATION_SUB_PANEL);
             popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             popup.setOutsideTouchable(true);
-            popup.setElevation(dp(12));
+            popup.setElevation(0);
             filterPopup = popup;
+            AppPopupDimLayer filterHaloLayer = null;
+            if (popupRoot != null) {
+                AppPopupDimLayer haloLayer = new AppPopupDimLayer(
+                        RuntimeActivity.this, Color.TRANSPARENT, 16, 8, 0x70000000);
+                haloLayer.setClickable(false);
+                haloLayer.setFocusable(false);
+                haloLayer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                haloLayer.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                    @Override public void getOutline(View view, android.graphics.Outline outline) {
+                        outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(24));
+                    }
+                });
+                haloLayer.setClipToOutline(true);
+                haloLayer.setAlpha(0f);
+                haloLayer.setTranslationY(showAbove ? dp(8) : -dp(8));
+                popupRoot.addView(haloLayer, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+                filterHaloLayer = haloLayer;
+            }
+            final AppPopupDimLayer attachedHaloLayer = filterHaloLayer;
             popup.setOnDismissListener(() -> {
+                if (attachedHaloLayer != null) {
+                    attachedHaloLayer.detach();
+                    if (attachedHaloLayer.getParent() instanceof ViewGroup)
+                        ((ViewGroup) attachedHaloLayer.getParent()).removeView(attachedHaloLayer);
+                }
                 dropdownArrow.animate().cancel();
                 dropdownArrow.animate().rotation(0f).setDuration(150).start();
                 if (filterPopup == popup) filterPopup = null;
@@ -3025,9 +3481,14 @@ public class RuntimeActivity extends LocalizedActivity {
             }
             int verticalOffset = showAbove
                     ? -filterAction.getHeight() - popupHeight : dp(5);
+            int horizontalOffset = rowLeftOnScreen - anchorPosition[0];
             popupContent.setAlpha(0f);
             popupContent.setTranslationY(showAbove ? dp(8) : -dp(8));
-            popup.showAsDropDown(filterAction, 0, verticalOffset);
+            popup.showAsDropDown(filterAction, horizontalOffset, verticalOffset);
+            if (attachedHaloLayer != null) {
+                attachedHaloLayer.attach(popup, popupRoot);
+                animateFilterPopupIn(attachedHaloLayer);
+            }
             animateFilterPopupIn(popupContent);
             dropdownArrow.animate().cancel();
             dropdownArrow.animate().rotation(180f).setDuration(150).start();
@@ -3218,7 +3679,7 @@ public class RuntimeActivity extends LocalizedActivity {
                 type.setBackground(roundDrawable(
                         frostedGlassActive ? 0x4DFFFFFF : 0xFF243951,
                         dp(frostedGlassActive ? 16 : 10),
-                        frostedGlassActive ? Color.TRANSPARENT : 0x554B5E7A));
+                        Color.TRANSPARENT));
                 valueRow.addView(type);
                 if (historyMode && !entry.originalValue.isEmpty()) {
                     TextView original = new TextView(RuntimeActivity.this);
@@ -3245,18 +3706,31 @@ public class RuntimeActivity extends LocalizedActivity {
                 content.addView(metadata, metadataParams);
                 LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                rowParams.bottomMargin = dp(landscape ? 4 : 7);
-                results.addView(row, rowParams);
-                Runnable updateSelectedAppearance = () -> row.setBackground(roundDrawable(
-                        frostedGlassActive
-                                ? checkbox.isChecked() ? 0x40FFFFFF
+                rowParams.bottomMargin = dp(landscape ? 10 : 12);
+                final FrameLayout neumorphicRowSurface = frostedGlassActive
+                        ? null
+                        : createNeumorphicControlSurface(row, 16,
+                                checkbox.isChecked() ? COLOR_MEMORY_ROW_SELECTED
+                                        : COLOR_NEUMORPHIC_FACE,
+                                4);
+                results.addView(neumorphicRowSurface != null ? neumorphicRowSurface : row,
+                        rowParams);
+                Runnable updateSelectedAppearance = () -> {
+                    if (frostedGlassActive) {
+                        row.setBackground(roundDrawable(
+                                checkbox.isChecked()
+                                        ? GlassEffectLevels.FOCUSED_ROW_OVERLAY_COLOR
                                         : row.hasFocus()
                                                 ? GlassEffectLevels.FOCUSED_ROW_OVERLAY_COLOR
-                                                : MEMORY_GLASS_STATIC_FILL
-                                : checkbox.isChecked() ? 0x553A4A63 : DIALOG_ROW_COLOR,
-                        dp(frostedGlassActive ? 18 : 16),
-                        frostedGlassActive ? Color.TRANSPARENT
-                                : DIALOG_ROW_STROKE_COLOR));
+                                                : MEMORY_GLASS_STATIC_FILL,
+                                dp(18), Color.TRANSPARENT));
+                    } else {
+                        updateNeumorphicControlFill(neumorphicRowSurface, 16,
+                                checkbox.isChecked() ? COLOR_MEMORY_ROW_SELECTED
+                                        : COLOR_NEUMORPHIC_FACE,
+                                4);
+                    }
+                };
                 updateSelectedAppearance.run();
                 row.setOnFocusChangeListener((view, focused) -> updateSelectedAppearance.run());
                 checkbox.setOnCheckedChangeListener((button, checked) -> {
@@ -3298,13 +3772,17 @@ public class RuntimeActivity extends LocalizedActivity {
             query.clearFocus();
             LinearLayout card = new LinearLayout(RuntimeActivity.this);
             card.setOrientation(LinearLayout.VERTICAL);
+            if (!frostedGlassActive) {
+                card.setClipChildren(false);
+                card.setClipToPadding(false);
+            }
             card.setPadding(
                     dp(AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP),
                     dp(AppPopupDimensions.PANEL_TOP_PADDING_DP),
                     dp(AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP),
                     dp(AppPopupDimensions.PANEL_BOTTOM_PADDING_DP));
             card.setBackground(roundDrawable(EDGE_PANEL_COLOR, dp(24),
-                    EDGE_PANEL_STROKE_COLOR));
+                    Color.TRANSPARENT));
 
             TextView title = new TextView(RuntimeActivity.this);
             title.setText(AppLocalization.text(RuntimeActivity.this, "Sửa hàng loạt"));
@@ -3322,8 +3800,10 @@ public class RuntimeActivity extends LocalizedActivity {
             value.setSingleLine(true);
             value.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED
                     | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-            styleMemoryInput(value, landscape);
+            styleMemoryInput(value, landscape, NativeTextFieldStyle.CORNER_RADIUS_DP);
+            if (!frostedGlassActive) NativeTextFieldStyle.apply(value);
             value.setHint(AppLocalization.text(RuntimeActivity.this, "Giá trị cần áp dụng"));
+            AppInputHintStyle.apply(value);
             value.setText(initialSelectedValue());
             value.setSelection(value.length());
             value.setFocusable(true);
@@ -3335,7 +3815,8 @@ public class RuntimeActivity extends LocalizedActivity {
                             : ViewGroup.LayoutParams.WRAP_CONTENT);
             valueParams.topMargin = dp(AppPopupDimensions.SPACE_4_DP);
             if (frostedGlassActive && popupContentBlurTarget != null) {
-                RuntimeGlassSurface valueGlass = createRuntimeGlassSurface(12,
+                RuntimeGlassSurface valueGlass = createRuntimeGlassSurface(
+                        NativeTextFieldStyle.CORNER_RADIUS_DP,
                         GlassEffectLevels.LEVEL_2, gameplayBlurTarget, Color.TRANSPARENT);
                 FrameLayout valueInputContainer = new FrameLayout(RuntimeActivity.this);
                 valueGlass.setContent(valueInputContainer);
@@ -3354,22 +3835,12 @@ public class RuntimeActivity extends LocalizedActivity {
             errorParams.topMargin = dp(5);
             card.addView(error, errorParams);
 
-            LinearLayout actions = new LinearLayout(RuntimeActivity.this);
-            actions.setOrientation(LinearLayout.HORIZONTAL);
-            actions.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-            LinearLayout.LayoutParams actionsParams = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            actionsParams.topMargin = dp(AppPopupDimensions.FOOTER_GAP_DP);
-            card.addView(actions, actionsParams);
             TextView cancel = dialogAction(AppLocalization.text(RuntimeActivity.this, "Hủy"));
             TextView save = primaryDialogAction(
-                    AppLocalization.text(RuntimeActivity.this, "Lưu"));
+                    AppLocalization.text(RuntimeActivity.this, "Xác nhận"));
             save.setTextColor(UI_ACCENT);
             cancel.setTextColor(UI_MUTED);
-            actions.addView(cancel);
-            actions.addView(new View(RuntimeActivity.this), new LinearLayout.LayoutParams(
-                    dp(16), dp(1)));
-            actions.addView(save);
+            addEdgeSwipePopupFooter(card, null, cancel, save);
             cancel.setOnClickListener(view -> dismissBatchEditPopup());
             save.setOnClickListener(view -> {
                 String newValue = value.getText().toString().trim();
@@ -3413,7 +3884,9 @@ public class RuntimeActivity extends LocalizedActivity {
             setHiddenForBatchEdit(true);
             showRuntimeDialog(popup);
             registerResponsiveDialog(popup,
-                    () -> setDialogWindowSize(popup, 36, 480,
+                    () -> setDialogWindowSize(popup,
+                            AppPopupDimensions.RUNTIME_DIALOG_SIDE_MARGIN_DP,
+                            AppPopupDimensions.WIDE_DIALOG_MAX_WIDTH_DP,
                             ViewGroup.LayoutParams.WRAP_CONTENT),
                     ignored -> {
                         if (batchEditPopup == popup) batchEditPopup = null;
@@ -3471,7 +3944,7 @@ public class RuntimeActivity extends LocalizedActivity {
                 dp(AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP),
                 dp(AppPopupDimensions.PANEL_BOTTOM_PADDING_DP));
         card.setBackground(roundDrawable(EDGE_PANEL_COLOR, dp(24),
-                EDGE_PANEL_STROKE_COLOR));
+                Color.TRANSPARENT));
 
         TextView title = new TextView(this);
         title.setText(AppLocalization.text(this, "Tốc độ giả lập"));
@@ -3533,26 +4006,16 @@ public class RuntimeActivity extends LocalizedActivity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         card.addView(range);
 
-        LinearLayout actions = new LinearLayout(this);
-        actions.setGravity(Gravity.CENTER_VERTICAL);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams actionsParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        actionsParams.topMargin = dp(22);
-        card.addView(actions, actionsParams);
-        TextView confirm = primaryDialogAction(AppLocalization.text(this, "Lưu"));
+        TextView confirm = primaryDialogAction(AppLocalization.text(this, "Xác nhận"));
         TextView reset = dialogAction(AppLocalization.text(this, "Thiết lập lại"));
         TextView cancel = dialogAction(AppLocalization.text(this, "Hủy"));
         cancel.setTextColor(UI_MUTED);
         reset.setTextColor(UI_ACCENT);
         reset.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        reset.setSingleLine(true);
+        reset.setEllipsize(android.text.TextUtils.TruncateAt.END);
         confirm.setTextColor(UI_ACCENT);
-        actions.addView(cancel);
-        actions.addView(reset);
-        View spacer = new View(this);
-        actions.addView(spacer, new LinearLayout.LayoutParams(
-                0, dp(1), 1f));
-        actions.addView(confirm);
+        addEdgeSwipePopupFooter(card, reset, cancel, confirm);
         reset.setOnClickListener(view -> {
             seekBar.setProgress(nearestSpeedPreset(100));
             setEmulationSpeed(100);
@@ -3568,8 +4031,8 @@ public class RuntimeActivity extends LocalizedActivity {
         showRuntimeDialog(dialog);
         registerResponsiveDialog(dialog,
                 () -> setDialogWindowSize(dialog,
-                        AppPopupDimensions.COMPACT_DIALOG_SIDE_MARGIN_DP,
-                        AppPopupDimensions.COMPACT_DIALOG_MAX_WIDTH_DP,
+                        AppPopupDimensions.RUNTIME_DIALOG_SIDE_MARGIN_DP,
+                        AppPopupDimensions.WIDE_DIALOG_MAX_WIDTH_DP,
                         ViewGroup.LayoutParams.WRAP_CONTENT),
                 null);
     }
@@ -3579,10 +4042,11 @@ public class RuntimeActivity extends LocalizedActivity {
         button.setText(label);
         button.setTextColor(0xFF9FC2FF);
         button.setTextSize(14);
+        button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         button.setGravity(Gravity.CENTER);
-        button.setPadding(dp(AppPopupDimensions.SPACE_3_DP),
+        button.setPadding(dp(AppPopupDimensions.ACTION_HORIZONTAL_PADDING_DP),
                 dp(AppPopupDimensions.SPACE_3_DP),
-                dp(AppPopupDimensions.SPACE_3_DP),
+                dp(AppPopupDimensions.ACTION_HORIZONTAL_PADDING_DP),
                 dp(AppPopupDimensions.SPACE_3_DP));
         button.setMinHeight(dp(AppPopupDimensions.STANDARD_ACTION_MIN_HEIGHT_DP));
         button.setFocusable(true);
@@ -3678,17 +4142,106 @@ public class RuntimeActivity extends LocalizedActivity {
     }
 
     private int availableDialogHeight() {
+        boolean landscape = isLandscapeViewport();
+        int verticalClearanceDp = landscape
+                ? AppPopupDimensions.LANDSCAPE_MODAL_VERTICAL_EDGE_CLEARANCE_DP * 2
+                : AppPopupDimensions.PORTRAIT_DIALOG_SIDE_MARGIN_DP;
+        return availableDialogHeight(verticalClearanceDp);
+    }
+
+    private int availableEdgeSwipePopupHeight() {
+        int height = root != null && root.getHeight() > 0
+                ? root.getHeight() : getResources().getDisplayMetrics().heightPixels;
+        int clearanceDp = isLandscapeViewport()
+                ? AppPopupDimensions.LANDSCAPE_MODAL_VERTICAL_EDGE_CLEARANCE_DP
+                : AppPopupDimensions.MODAL_VERTICAL_EDGE_CLEARANCE_DP;
+        return Math.max(dp(1), height - runtimePopupTopSafeInset()
+                - runtimePopupBottomSafeInset() - dp(clearanceDp * 2));
+    }
+
+    private int runtimePopupSafeCenterOffset() {
+        return (runtimePopupTopSafeInset() - runtimePopupBottomSafeInset()) / 2;
+    }
+
+    private int runtimePopupTopSafeInset() {
+        return Math.max(visibleStatusBarInsetTop, cutoutSafeInsetTop);
+    }
+
+    private int runtimePopupBottomSafeInset() {
+        int bottomInset = cutoutSafeInsetBottom;
+        boolean navigationVisible = !navigationBarHiddenByRuntime
+                && !isFullScreenModeEnabled() && !isCanvasStretchToFillActive();
+        if (navigationVisible)
+            bottomInset = Math.max(bottomInset, navigationBarPopupInsetBottom);
+        return bottomInset;
+    }
+
+    private int availableDialogHeight(int verticalMarginDp) {
         int available = root != null && root.getHeight() > 0
                 ? root.getHeight() : getResources().getDisplayMetrics().heightPixels;
         android.graphics.Rect visibleFrame = new android.graphics.Rect();
         getWindow().getDecorView().getWindowVisibleDisplayFrame(visibleFrame);
         if (visibleFrame.height() > dp(200)) available = Math.min(available, visibleFrame.height());
         boolean landscape = isLandscapeViewport();
-        int margin = landscape
-                ? dp(AppPopupDimensions.LANDSCAPE_DIALOG_SIDE_MARGIN_DP)
-                : dp(AppPopupDimensions.PORTRAIT_DIALOG_SIDE_MARGIN_DP);
+        int margin = dp(verticalMarginDp);
         int minimum = landscape ? dp(180) : dp(220);
         return Math.max(minimum, available - margin);
+    }
+
+    private int fitRuntimePopupContent(View content, int width, int maxHeight) {
+        ScrollView scroll = findRuntimePopupScrollView(content);
+        View viewport = scroll == null ? null
+                : findRuntimePopupScrollViewport(content, scroll);
+        ViewGroup.LayoutParams viewportParams =
+                viewport == null ? null : viewport.getLayoutParams();
+        if (viewportParams != null) {
+            viewportParams.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+            if (viewportParams instanceof LinearLayout.LayoutParams)
+                ((LinearLayout.LayoutParams) viewportParams).weight = 0f;
+            viewport.setLayoutParams(viewportParams);
+        }
+
+        content.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        int measuredHeight = content.getMeasuredHeight();
+        if (measuredHeight > maxHeight && viewport != null && viewportParams != null) {
+            int naturalScrollHeight = viewport.getMeasuredHeight();
+            int fixedHeight = Math.max(0, measuredHeight - naturalScrollHeight);
+            int maxScrollHeight = Math.max(0, maxHeight - fixedHeight);
+            viewportParams.height = Math.min(naturalScrollHeight, maxScrollHeight);
+            viewport.setLayoutParams(viewportParams);
+            content.measure(
+                    View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+            measuredHeight = content.getMeasuredHeight();
+        }
+        return Math.max(dp(1), Math.min(maxHeight, measuredHeight));
+    }
+
+    private ScrollView findRuntimePopupScrollView(View view) {
+        if (view instanceof ScrollView) return (ScrollView) view;
+        if (!(view instanceof ViewGroup)) return null;
+        ViewGroup group = (ViewGroup) view;
+        for (int index = 0; index < group.getChildCount(); index++) {
+            ScrollView found = findRuntimePopupScrollView(group.getChildAt(index));
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    private View findRuntimePopupScrollViewport(View content, ScrollView scroll) {
+        View viewport = scroll;
+        android.view.ViewParent parent = viewport.getParent();
+        while (parent instanceof ViewGroup && parent != content) {
+            viewport = (View) parent;
+            parent = viewport.getParent();
+        }
+        return parent == content ? viewport : scroll;
+    }
+
+    /** Uses the runtime content viewport, not a visible-frame bound that may shrink with a popup. */
+    private int availableAutoClickPopupHeight() {
+        return availableEdgeSwipePopupHeight();
     }
 
     private void toggleGamepadForSession() {
@@ -3698,6 +4251,997 @@ public class RuntimeActivity extends LocalizedActivity {
         updateCanvasLayout();
     }
 
+    // ---- Auto click ----
+
+    private static final int AUTO_CLICK_SHADOW_BLEED_DP = 16;
+    private static final int[] AUTO_CLICK_KEYS = {
+            -6, -7, -1, -2, -3, -4, -5, '1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#'};
+    private HandlerThread autoClickThread;
+    private Handler autoClickHandler;
+    private final Set<Integer> heldAutoKeys = new HashSet<>();
+    private final RectF autoClickCanvas = new RectF();
+    private AutoClickStore.Data autoClickData;
+    private AutoClickOverlay autoClickOverlay;
+    private File autoClickJar;
+    private volatile boolean userTouchingCanvas;
+    private boolean autoClickHiddenForOverview;
+
+    private final AutoClickEngine autoClickEngine = new AutoClickEngine(new AutoClickEngine.Host() {
+        @Override public long now() { return SystemClock.uptimeMillis(); }
+
+        @Override public void schedule(Runnable task, long atMillis) {
+            if (autoClickHandler != null) autoClickHandler.postAtTime(task, atMillis);
+        }
+
+        @Override public void unschedule(Runnable task) {
+            if (autoClickHandler != null) autoClickHandler.removeCallbacks(task);
+        }
+
+        @Override public boolean press(AutoClickEngine.Action action) {
+            if (!canAutoClick()) return false;
+            if (action.point) {
+                if (userTouchingCanvas || !gameSettings.touchEnabled) return false;
+                send(3, autoClickX(action), autoClickY(action));
+            } else {
+                synchronized (heldKeyLock) {
+                    if (heldAutoKeys.contains(action.keyCode)) return false;
+                }
+                dispatchAutoKey(action.keyCode, true);
+            }
+            return true;
+        }
+
+        @Override public void release(AutoClickEngine.Action action) {
+            if (action.point) send(5, autoClickX(action), autoClickY(action));
+            else dispatchAutoKey(action.keyCode, false);
+        }
+    });
+
+    private void dispatchAutoKey(int code, boolean down) {
+        dispatchKey(code, down, heldAutoKeys, 1);
+    }
+
+    private int autoClickX(AutoClickEngine.Action action) {
+        return Math.round(action.x * Math.max(0, gameSettings.canvasWidth - 1));
+    }
+
+    private int autoClickY(AutoClickEngine.Action action) {
+        return Math.round(action.y * Math.max(0, gameSettings.canvasHeight - 1));
+    }
+
+    private boolean canAutoClick() {
+        if (stopping || runtimeHostExited || !initialDisplayReady || nativeVisible) return false;
+        if (!activityResumed) return shouldKeepRuntimeInBackground();
+        return textInputPanel == null && activeRuntimePopupCount == 0
+                && (edgeMenu == null || !edgeMenu.open);
+    }
+
+    private void userPointer(int action, int x, int y) {
+        if (action == 3) {
+            userTouchingCanvas = true;
+            autoClickEngine.releasePointer();
+        } else if (action == 5) {
+            userTouchingCanvas = false;
+        }
+        send(action, x, y);
+    }
+
+    private void setupAutoClick() {
+        autoClickThread = new HandlerThread("J2MEX-AutoClick",
+                android.os.Process.THREAD_PRIORITY_DEFAULT);
+        autoClickThread.start();
+        autoClickHandler = new Handler(autoClickThread.getLooper());
+        String jarPath = getIntent().getStringExtra("jar");
+        autoClickJar = jarPath == null ? null : new File(jarPath);
+        autoClickData = AutoClickStore.load(autoClickJar);
+        autoClickOverlay = new AutoClickOverlay(this, new AutoClickOverlay.Listener() {
+            @Override public boolean canvasBounds(RectF output) {
+                if (screen == null || screenView == null || !screenView.isShown()
+                        || !screen.getCanvasBounds(autoClickCanvas)) return false;
+                int[] canvasOrigin = new int[2];
+                int[] overlayOrigin = new int[2];
+                screenView.getLocationInWindow(canvasOrigin);
+                autoClickOverlay.getLocationInWindow(overlayOrigin);
+                output.set(autoClickCanvas);
+                output.offset(canvasOrigin[0] - overlayOrigin[0],
+                        canvasOrigin[1] - overlayOrigin[1]);
+                return true;
+            }
+
+            @Override public List<AutoClickEngine.Action> actions() {
+                return autoClickData.actions;
+            }
+
+            @Override public void toggleRunning() {
+                if (autoClickEngine.isRunning()) {
+                    stopAutoClick();
+                } else if (autoClickData.actions.isEmpty()) {
+                    showAutoClickActions();
+                } else {
+                    autoClickOverlay.setExpanded(false);
+                    autoClickOverlay.setRunning(true);
+                    autoClickEngine.start(autoClickData.actions);
+                }
+            }
+
+            @Override public void editActions() { showAutoClickActions(); }
+
+            @Override public void closeAutoClick() {
+                stopAutoClick();
+                autoClickOverlay.setExpanded(false);
+                autoClickOverlay.setVisibility(View.GONE);
+            }
+
+            @Override public void buttonMoved(float x, float y) {
+                autoClickData.buttonX = x;
+                autoClickData.buttonY = y;
+                saveAutoClick();
+            }
+
+            @Override public void pointMoved(AutoClickEngine.Action action, boolean finished) {
+                if (finished) saveAutoClick();
+            }
+
+            @Override public void pointDragStarted() {
+                autoClickEngine.releasePointer();
+            }
+        });
+        autoClickOverlay.setPosition(autoClickData.buttonX, autoClickData.buttonY);
+        autoClickOverlay.setVisibility(View.GONE);
+        root.addView(autoClickOverlay, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private void showAutoClick() {
+        if (autoClickOverlay == null) return;
+        autoClickOverlay.setVisibility(View.VISIBLE);
+        autoClickOverlay.setExpanded(true);
+    }
+
+    private void stopAutoClick() {
+        autoClickEngine.stop();
+        if (autoClickOverlay == null) return;
+        autoClickOverlay.setRunning(false);
+    }
+
+    private void saveAutoClick() {
+        if (!AutoClickStore.save(autoClickJar, autoClickData))
+            showRuntimeToast("Không thể lưu auto click.");
+    }
+
+    private String autoClickKeyName(int code) {
+        switch (code) {
+            case -6: return "L";
+            case -7: return "R";
+            case -1: return "↑";
+            case -2: return "↓";
+            case -3: return "←";
+            case -4: return "→";
+            case -5: return "F";
+            default: return String.valueOf((char) code);
+        }
+    }
+
+    private String autoClickActionLabel(int index, AutoClickEngine.Action action) {
+        String label = action.point ? AppLocalization.text(this, "Điểm chạm")
+                : AppLocalization.text(this, "Phím") + " " + autoClickKeyName(action.keyCode);
+        return (index + 1) + ". " + label;
+    }
+
+    private static String fitAutoClickSummary(String text, TextView view, int availableWidth) {
+        if (availableWidth <= 0) return "";
+        android.text.TextPaint paint = view.getPaint();
+        if (paint.measureText(text) <= availableWidth) return text;
+        String ellipsis = "...";
+        float ellipsisWidth = paint.measureText(ellipsis);
+        if (ellipsisWidth > availableWidth) return "";
+        int end = text.length();
+        while (end > 0 && paint.measureText(text, 0, end) + ellipsisWidth > availableWidth)
+            end--;
+        return text.substring(0, end).trim() + ellipsis;
+    }
+
+    private LinearLayout autoClickCard(String titleText) {
+        return autoClickCard(titleText, null);
+    }
+
+    private LinearLayout autoClickCard(String titleText, TextView headerAction) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP),
+                dp(AppPopupDimensions.PANEL_TOP_PADDING_DP),
+                dp(AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP),
+                dp(AppPopupDimensions.PANEL_BOTTOM_PADDING_DP));
+        card.setClipChildren(false);
+        card.setClipToPadding(false);
+        card.setBackground(roundDrawable(EDGE_PANEL_COLOR, dp(24), Color.TRANSPARENT));
+        TextView title = new TextView(this);
+        title.setText(AppLocalization.text(this, titleText));
+        title.setTextColor(UI_TEXT);
+        styleRuntimePopupTitle(title);
+        if (headerAction == null) {
+            card.addView(title);
+        } else {
+            LinearLayout titleRow = new LinearLayout(this);
+            titleRow.setGravity(Gravity.CENTER_VERTICAL);
+            titleRow.addView(title, new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            headerAction.setTextColor(UI_ACCENT);
+            headerAction.setTextSize(14);
+            headerAction.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            headerAction.setSingleLine(true);
+            titleRow.addView(headerAction);
+            card.addView(titleRow);
+        }
+        return card;
+    }
+
+    private void addAutoClickDescription(LinearLayout card, String value) {
+        TextView description = new TextView(this);
+        description.setText(AppLocalization.text(this, value));
+        addRuntimePopupDescription(card, description);
+    }
+
+    /** Standard EdgeSwipe footer: equal 16dp clearances and stable left/right anchoring. */
+    private void addEdgeSwipePopupFooter(LinearLayout panel, TextView leftAction,
+            TextView cancel, TextView primary) {
+        addEdgeSwipePopupFooter(panel, leftAction, cancel, primary, UI_ACCENT, UI_MUTED);
+    }
+
+    private void addEdgeSwipePopupFooter(LinearLayout panel, TextView leftAction,
+            TextView cancel, TextView primary, int leftActionColor, int cancelColor) {
+        if (cancel != null) cancel.setTextColor(cancelColor);
+        primary.setTextColor(UI_ACCENT);
+        if (leftAction != null) {
+            leftAction.setTextColor(leftActionColor);
+            leftAction.setSingleLine(true);
+        }
+        AppPopupFooter.add(this, panel, leftAction, cancel, primary);
+    }
+
+    private View autoClickControlSurface(View content, int cornerRadiusDp) {
+        if (frostedGlassActive) {
+            FrameLayout surface = new FrameLayout(this);
+            surface.setClipChildren(true);
+            surface.setClipToPadding(true);
+            surface.setBackground(roundDrawable(MEMORY_GLASS_STATIC_FILL,
+                    dp(cornerRadiusDp), Color.TRANSPARENT));
+            surface.setClipToOutline(true);
+            content.setElevation(0f);
+            content.setStateListAnimator(null);
+            surface.addView(content, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+            return surface;
+        }
+        return createAutoClickNeumorphicSurface(content, cornerRadiusDp);
+    }
+
+    private FrameLayout createAutoClickNeumorphicSurface(View content, int cornerRadiusDp) {
+        int shadowDepth = dp(4);
+        int horizontalBleed = dp(isLandscapeViewport() ? 14
+                : AUTO_CLICK_SHADOW_BLEED_DP);
+        int verticalBleed = Math.round(shadowDepth * 1.7f);
+        View shadow = new View(this);
+        shadow.setBackground(new NeumorphicCardDrawable(COLOR_NEUMORPHIC_FACE,
+                COLOR_NEUMORPHIC_LIGHT, COLOR_NEUMORPHIC_DARK,
+                dp(cornerRadiusDp), shadowDepth, shadowDepth,
+                horizontalBleed, verticalBleed));
+        shadow.setClickable(false);
+        shadow.setFocusable(false);
+        shadow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+
+        FrameLayout surface = new FrameLayout(this) {
+            @Override protected void onLayout(boolean changed, int left, int top,
+                    int right, int bottom) {
+                super.onLayout(changed, left, top, right, bottom);
+                shadow.layout(-horizontalBleed, -verticalBleed,
+                        right - left + horizontalBleed, bottom - top + verticalBleed);
+            }
+        };
+        surface.setClipChildren(false);
+        surface.setClipToPadding(false);
+        surface.addView(shadow, new FrameLayout.LayoutParams(0, 0));
+        content.setBackground(null);
+        content.setElevation(0f);
+        content.setStateListAnimator(null);
+        surface.addView(content, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        return surface;
+    }
+
+    /** Keep the title and actions fixed while only the action list scrolls. */
+    private void showAutoClickBodyPopup(RuntimePopup dialog, LinearLayout card,
+            ScrollView bodyScroll, LinearLayout bodyContent) {
+        showAutoClickBodyPopup(dialog, card, bodyScroll, bodyScroll, bodyContent,
+                AppPopupDimensions.RUNTIME_DIALOG_SIDE_MARGIN_DP,
+                AppPopupDimensions.WIDE_DIALOG_MAX_WIDTH_DP, null);
+    }
+
+    private void showAutoClickBodyPopup(RuntimePopup dialog, LinearLayout card,
+            ScrollView bodyScroll, View bodyViewport, LinearLayout bodyContent,
+            int sideMarginDp, int maxWidthDp) {
+        showAutoClickBodyPopup(dialog, card, bodyScroll, bodyViewport, bodyContent,
+                sideMarginDp, maxWidthDp, null);
+    }
+
+    private void showAutoClickBodyPopup(RuntimePopup dialog, LinearLayout card,
+            ScrollView bodyScroll, View bodyViewport, LinearLayout bodyContent,
+            int sideMarginDp, int maxWidthDp, Runnable beforeResize) {
+        bodyScroll.setVerticalScrollBarEnabled(false);
+        bodyScroll.setFillViewport(false);
+        dialog.setContentView(card);
+        dialog.setCancelable(true);
+        showRuntimeDialog(dialog);
+        Runnable resize = () -> {
+            if (beforeResize != null) beforeResize.run();
+            resizeAutoClickBodyPopup(dialog, card, bodyViewport, bodyContent,
+                    sideMarginDp, maxWidthDp);
+        };
+        registerResponsiveDialog(dialog, resize, null);
+        // The initial measurement can include the popup's short visible frame. Recalculate
+        // from the activity viewport after the popup has completed its first layout pass.
+        getWindow().getDecorView().postOnAnimation(() -> {
+            if (dialog.isShowing()) resize.run();
+        });
+    }
+
+    private void resizeAutoClickBodyPopup(RuntimePopup dialog, LinearLayout card,
+            View bodyViewport, LinearLayout bodyContent, int sideMarginDp, int maxWidthDp) {
+        int width = Math.min(Math.max(dp(1), currentViewportWidthPx() - dp(sideMarginDp)),
+                dp(maxWidthDp));
+        int innerWidth = Math.max(dp(1), width - card.getPaddingLeft()
+                - card.getPaddingRight());
+        int bodyWidth = innerWidth;
+        ViewGroup.LayoutParams viewportParams = bodyViewport.getLayoutParams();
+        if (viewportParams instanceof ViewGroup.MarginLayoutParams) {
+            ViewGroup.MarginLayoutParams margins =
+                    (ViewGroup.MarginLayoutParams) viewportParams;
+            bodyWidth -= margins.leftMargin + margins.rightMargin;
+        }
+        bodyContent.measure(
+                View.MeasureSpec.makeMeasureSpec(Math.max(dp(1), bodyWidth),
+                        View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+
+        viewportParams.height = 0;
+        bodyViewport.setLayoutParams(viewportParams);
+        card.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        int availableHeight = availableAutoClickPopupHeight();
+        int maxBodyHeight = Math.max(dp(48), availableHeight - card.getMeasuredHeight());
+        viewportParams.height = Math.min(bodyContent.getMeasuredHeight(), maxBodyHeight);
+        bodyViewport.setLayoutParams(viewportParams);
+        card.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        dialog.setVerticalOffset(runtimePopupSafeCenterOffset());
+        setDialogWindowSize(dialog, sideMarginDp, maxWidthDp,
+                Math.min(card.getMeasuredHeight(), availableHeight));
+    }
+
+    private void focusAutoClickInput(RuntimePopup dialog, EditText field) {
+        field.requestFocus();
+        field.postDelayed(() -> {
+            if (!dialog.isShowing()) return;
+            InputMethodManager manager = (InputMethodManager)
+                    getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (manager != null)
+                manager.showSoftInput(field, InputMethodManager.SHOW_IMPLICIT);
+        }, 160);
+    }
+
+    private void showAutoClickActions() {
+        stopAutoClick();
+        autoClickOverlay.setExpanded(false);
+        RuntimePopup dialog = createEdgeMenuPopup();
+        LinearLayout card = autoClickCard("Auto click");
+        ArrayList<TextView> actionHeadings = new ArrayList<>();
+        ArrayList<LinearLayout> actionItems = new ArrayList<>();
+        LinearLayout listContent = new LinearLayout(this);
+        listContent.setOrientation(LinearLayout.VERTICAL);
+        int rowShadowBleed = dp(isLandscapeViewport() ? 14
+                : AUTO_CLICK_SHADOW_BLEED_DP);
+        listContent.setPadding(rowShadowBleed, dp(6), rowShadowBleed, dp(6));
+        if (!frostedGlassActive) {
+            listContent.setClipChildren(false);
+            listContent.setClipToPadding(false);
+        }
+        ScrollView listScroll = new EdgeFadeScrollView(this);
+        listScroll.setClipChildren(true);
+        listScroll.setClipToPadding(true);
+        listScroll.addView(listContent, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        FrameLayout listViewport = new FrameLayout(this);
+        listViewport.setClipChildren(true);
+        listViewport.setClipToPadding(true);
+        listViewport.addView(listScroll, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        LinearLayout.LayoutParams listParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        listParams.leftMargin = -rowShadowBleed;
+        listParams.rightMargin = -rowShadowBleed;
+        listParams.topMargin = dp(12);
+        card.addView(listViewport, listParams);
+        TextView empty = runtimeSettingsText(
+                AppLocalization.text(this, "Chưa có tác vụ. Hãy thêm phím hoặc điểm chạm."),
+                14, UI_MUTED);
+        if (autoClickData.actions.isEmpty()) listContent.addView(empty);
+        for (int index = 0; index < autoClickData.actions.size(); index++) {
+            AutoClickEngine.Action action = autoClickData.actions.get(index);
+            LinearLayout item = new LinearLayout(this);
+            item.setOrientation(LinearLayout.VERTICAL);
+            item.setClipChildren(false);
+            item.setClipToPadding(false);
+            TextView heading = runtimeSettingsText("", 13, UI_ACCENT);
+            heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            heading.setText(autoClickActionLabel(index, action));
+            heading.setPadding(dp(4), 0, 0, 0);
+            item.addView(heading, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setClipChildren(false);
+            row.setClipToPadding(false);
+            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(50));
+            rowParams.topMargin = dp(6);
+
+            String timingSummary = AppLocalization.text(this, "Sau") + " "
+                    + action.delayMs + "ms"
+                    + " · " + AppLocalization.text(this, "Lặp") + " "
+                    + action.intervalMs + "ms"
+                    + " · " + AppLocalization.text(this, "Giữ") + " "
+                    + action.holdMs + "ms";
+            TextView timing = runtimeSettingsText(timingSummary, 13, UI_TEXT);
+            timing.setSingleLine(true);
+            timing.setGravity(Gravity.CENTER_VERTICAL);
+            timing.setPadding(dp(14), 0, dp(10), 0);
+            timing.addOnLayoutChangeListener((view, left, top, right, bottom,
+                    oldLeft, oldTop, oldRight, oldBottom) -> {
+                int availableWidth = timing.getWidth()
+                        - timing.getPaddingLeft() - timing.getPaddingRight();
+                String fitted = fitAutoClickSummary(
+                        timingSummary, timing, availableWidth);
+                if (!fitted.contentEquals(timing.getText())) timing.setText(fitted);
+            });
+            timing.setClickable(true);
+            timing.setFocusable(true);
+            setRuntimeFocusOutline(timing, 14, Color.TRANSPARENT, 0x22FFFFFF);
+            timing.setOnClickListener(view -> {
+                dialog.dismiss();
+                showAutoClickTiming(action);
+            });
+            row.addView(autoClickControlSurface(timing, 14),
+                    new LinearLayout.LayoutParams(0, dp(50), 1f));
+
+            FrameLayout remove = new FrameLayout(this);
+            remove.setClickable(true);
+            remove.setFocusable(true);
+            remove.setContentDescription(AppLocalization.text(this, "Xóa"));
+            ImageView deleteIcon = new ImageView(this);
+            deleteIcon.setImageResource(R.drawable.google_icon_delete);
+            deleteIcon.setImageTintList(ColorStateList.valueOf(0x80FFFFFF));
+            deleteIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            remove.addView(deleteIcon, new FrameLayout.LayoutParams(
+                    dp(20), dp(20), Gravity.CENTER));
+            remove.setOnClickListener(view -> {
+                int scrollY = listScroll.getScrollY();
+                autoClickData.actions.remove(action);
+                saveAutoClick();
+                autoClickOverlay.invalidate();
+                listContent.removeView(item);
+                int removedIndex = actionItems.indexOf(item);
+                if (removedIndex >= 0) {
+                    actionItems.remove(removedIndex);
+                    actionHeadings.remove(removedIndex);
+                }
+                for (int rowIndex = 0; rowIndex < autoClickData.actions.size(); rowIndex++) {
+                    actionHeadings.get(rowIndex).setText(
+                            autoClickActionLabel(
+                                    rowIndex, autoClickData.actions.get(rowIndex)));
+                    LinearLayout.LayoutParams updatedParams =
+                            (LinearLayout.LayoutParams) actionItems.get(rowIndex).getLayoutParams();
+                    updatedParams.bottomMargin =
+                            rowIndex == autoClickData.actions.size() - 1 ? 0 : dp(12);
+                    actionItems.get(rowIndex).setLayoutParams(updatedParams);
+                }
+                if (autoClickData.actions.isEmpty() && empty.getParent() == null)
+                    listContent.addView(empty, 0);
+                else if (!autoClickData.actions.isEmpty() && empty.getParent() == listContent)
+                    listContent.removeView(empty);
+                listContent.post(() -> {
+                    resizeAutoClickBodyPopup(dialog, card, listViewport, listContent,
+                            AppPopupDimensions.RUNTIME_DIALOG_SIDE_MARGIN_DP,
+                            AppPopupDimensions.WIDE_DIALOG_MAX_WIDTH_DP);
+                    listScroll.post(() -> {
+                        int maxScrollY = Math.max(0, listContent.getHeight()
+                                - listScroll.getHeight());
+                        listScroll.scrollTo(0, Math.min(scrollY, maxScrollY));
+                    });
+                });
+            });
+            LinearLayout.LayoutParams removeParams = new LinearLayout.LayoutParams(
+                    dp(52), dp(50));
+            removeParams.leftMargin = dp(12);
+            row.addView(autoClickControlSurface(remove, 14), removeParams);
+            item.addView(row, rowParams);
+            LinearLayout.LayoutParams itemParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            itemParams.bottomMargin = index == autoClickData.actions.size() - 1 ? 0 : dp(12);
+            listContent.addView(item, itemParams);
+            actionHeadings.add(heading);
+            actionItems.add(item);
+        }
+        TextView close = dialogAction(AppLocalization.text(this, "Đóng"));
+        TextView addKey = primaryDialogAction(AppLocalization.text(this, "Thêm phím"));
+        close.setOnClickListener(view -> dialog.dismiss());
+        addKey.setOnClickListener(view -> {
+            dialog.dismiss();
+            showAutoClickKeys();
+        });
+        addEdgeSwipePopupFooter(card, null, close, addKey, UI_ACCENT, UI_MUTED);
+        showAutoClickBodyPopup(dialog, card, listScroll, listViewport, listContent,
+                AppPopupDimensions.RUNTIME_DIALOG_SIDE_MARGIN_DP,
+                AppPopupDimensions.WIDE_DIALOG_MAX_WIDTH_DP);
+    }
+
+    private void showAutoClickKeys() {
+        RuntimePopup dialog = createEdgeMenuPopup();
+        LinearLayout card = autoClickCard("Chọn phím");
+        TextView description = new TextView(this);
+        description.setText(AppLocalization.text(this, "Chọn một hoặc nhiều phím"));
+        addRuntimePopupDescription(card, description);
+
+        Set<Integer> alreadyAdded = new HashSet<>();
+        for (AutoClickEngine.Action action : autoClickData.actions)
+            if (!action.point) alreadyAdded.add(action.keyCode);
+        Set<Integer> chosen = new java.util.LinkedHashSet<>();
+        Set<Integer> removed = new HashSet<>();
+        TextView cancel = dialogAction(AppLocalization.text(this, "Hủy"));
+        TextView addPoint = dialogAction(AppLocalization.text(this, "Thêm điểm"));
+        addPoint.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        TextView add = primaryDialogAction(AppLocalization.text(this, "Xác nhận"));
+        add.setEnabled(false);
+        add.setAlpha(0.45f);
+        java.util.function.IntSupplier pendingActionCount = () -> {
+            int count = autoClickData.actions.size() + chosen.size();
+            for (AutoClickEngine.Action action : autoClickData.actions)
+                if (!action.point && removed.contains(action.keyCode)) count--;
+            return count;
+        };
+        Runnable updateAddButton = () -> {
+            boolean hasChanges = !chosen.isEmpty() || !removed.isEmpty();
+            boolean canAdd = hasChanges
+                    && pendingActionCount.getAsInt() <= AutoClickStore.MAX_ACTIONS;
+            add.setEnabled(canAdd);
+            add.setAlpha(canAdd ? 1f : 0.45f);
+        };
+
+        LinearLayout keyGrid = new LinearLayout(this);
+        keyGrid.setOrientation(LinearLayout.VERTICAL);
+        keyGrid.setClipChildren(true);
+        keyGrid.setClipToPadding(true);
+        int unselectedKeyFill = frostedGlassActive ? MEMORY_GLASS_STATIC_FILL : 0x4D404752;
+        ScrollView keyScroll = new EdgeFadeScrollView(this);
+        keyScroll.setFillViewport(false);
+        keyScroll.setClipChildren(true);
+        keyScroll.setClipToPadding(true);
+        keyScroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        keyScroll.addView(keyGrid, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        FrameLayout keyViewport = new FrameLayout(this);
+        keyViewport.setClipChildren(true);
+        keyViewport.setClipToPadding(true);
+        keyViewport.addView(keyScroll, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        int[] renderedColumns = {0};
+        Runnable rebuildKeyGrid = () -> {
+            int columns = isLandscapeViewport() ? 5 : 4;
+            if (renderedColumns[0] == columns) return;
+            renderedColumns[0] = columns;
+            keyGrid.removeAllViews();
+            int rowCount = (AUTO_CLICK_KEYS.length + columns - 1) / columns;
+            int keyFaceHeightDp = AppPopupDimensions.STANDARD_ACTION_MIN_HEIGHT_DP;
+            int cellGapDp = AppPopupDimensions.SPACE_2_DP;
+            int cellInsetDp = cellGapDp / 2;
+            for (int rowIndex = 0; rowIndex < rowCount; rowIndex++) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setClipChildren(true);
+                row.setClipToPadding(true);
+                int firstIndex = rowIndex * columns;
+                int itemCount = Math.min(columns, AUTO_CLICK_KEYS.length - firstIndex);
+                int leadingEmptyCells = itemCount < columns ? (columns - itemCount) / 2 : 0;
+                for (int column = 0; column < columns; column++) {
+                    int itemIndex = column - leadingEmptyCells;
+                    LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                            0, dp(keyFaceHeightDp), 1f);
+                    params.setMargins(dp(cellInsetDp), dp(cellInsetDp),
+                            dp(cellInsetDp), dp(cellInsetDp));
+                    if (itemIndex < 0 || itemIndex >= itemCount) {
+                        row.addView(new View(this), params);
+                        continue;
+                    }
+                    int code = AUTO_CLICK_KEYS[firstIndex + itemIndex];
+                    boolean wasAdded = alreadyAdded.contains(code);
+                    TextView key = new TextView(this);
+                    key.setText(autoClickKeyName(code));
+                    key.setTextColor(wasAdded ? 0xFF0E1826 : UI_TEXT);
+                    key.setTextSize(14);
+                    key.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                    key.setGravity(Gravity.CENTER);
+                    key.setPadding(0, 0, 0, 0);
+                    key.setSelected(wasAdded);
+                    key.setFocusable(true);
+                    key.setClickable(true);
+                    key.setBackground(roundDrawable(
+                            wasAdded ? GamepadControlView.KEY_PRESSED_BG
+                                    : unselectedKeyFill,
+                            dp(12), Color.TRANSPARENT));
+                    key.setOnClickListener(view -> {
+                        if (alreadyAdded.contains(code)) {
+                            if (!removed.add(code)) removed.remove(code);
+                        } else if (chosen.contains(code)) {
+                            chosen.remove(code);
+                        } else {
+                            if (pendingActionCount.getAsInt() >= AutoClickStore.MAX_ACTIONS) {
+                                showRuntimeToast("Đã đạt tối đa 20 tác vụ.");
+                                return;
+                            }
+                            chosen.add(code);
+                        }
+                        boolean selected = alreadyAdded.contains(code)
+                                ? !removed.contains(code) : chosen.contains(code);
+                        view.setSelected(selected);
+                        ((TextView) view).setTextColor(selected ? 0xFF0E1826 : UI_TEXT);
+                        view.setBackground(roundDrawable(
+                                selected ? GamepadControlView.KEY_PRESSED_BG
+                                        : unselectedKeyFill,
+                                dp(12), Color.TRANSPARENT));
+                        updateAddButton.run();
+                    });
+                    row.addView(key, params);
+                }
+                keyGrid.addView(row, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        dp(keyFaceHeightDp + cellGapDp)));
+            }
+            keyScroll.scrollTo(0, 0);
+            keyGrid.requestLayout();
+            updateAddButton.run();
+        };
+        rebuildKeyGrid.run();
+
+        LinearLayout.LayoutParams keyScrollParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        keyScrollParams.topMargin = dp(4);
+        int keyCellInsetDp = AppPopupDimensions.SPACE_2_DP / 2;
+        keyScrollParams.leftMargin = dp(AppPopupDimensions.RUNTIME_FOOTER_CLEARANCE_DP)
+                - card.getPaddingLeft() - dp(keyCellInsetDp);
+        keyScrollParams.rightMargin = dp(AppPopupDimensions.RUNTIME_FOOTER_CLEARANCE_DP)
+                - card.getPaddingRight() - dp(keyCellInsetDp);
+        card.addView(keyViewport, keyScrollParams);
+        Runnable commitSelection = () -> {
+            boolean changed = false;
+            for (int index = autoClickData.actions.size() - 1; index >= 0; index--) {
+                AutoClickEngine.Action action = autoClickData.actions.get(index);
+                if (!action.point && removed.contains(action.keyCode)) {
+                    autoClickData.actions.remove(index);
+                    changed = true;
+                }
+            }
+            Set<Integer> presentNow = new HashSet<>();
+            for (AutoClickEngine.Action action : autoClickData.actions)
+                if (!action.point) presentNow.add(action.keyCode);
+            int slots = AutoClickStore.MAX_ACTIONS - autoClickData.actions.size();
+            for (int code : chosen) {
+                if (slots <= 0) break;
+                if (!presentNow.add(code)) continue;
+                autoClickData.actions.add(AutoClickEngine.Action.key(code));
+                slots--;
+                changed = true;
+            }
+            if (changed) saveAutoClick();
+        };
+        addPoint.setOnClickListener(view -> {
+            if (!gameSettings.touchEnabled) {
+                showRuntimeToast("Game đang tắt Chế độ cảm ứng nên không dùng được điểm chạm.");
+                return;
+            }
+            commitSelection.run();
+            dialog.dismiss();
+            showAutoClickPointCount();
+        });
+        cancel.setOnClickListener(view -> {
+            dialog.dismiss();
+            showAutoClickActions();
+        });
+        add.setOnClickListener(view -> {
+            if (chosen.isEmpty() && removed.isEmpty()) return;
+            commitSelection.run();
+            dialog.dismiss();
+            showAutoClickActions();
+        });
+        addEdgeSwipePopupFooter(card, addPoint, cancel, add);
+        showAutoClickBodyPopup(dialog, card, keyScroll, keyViewport, keyGrid,
+                AppPopupDimensions.RUNTIME_DIALOG_SIDE_MARGIN_DP,
+                AppPopupDimensions.WIDE_DIALOG_MAX_WIDTH_DP, rebuildKeyGrid);
+    }
+
+    private void showAutoClickPointCount() {
+        int remaining = Math.max(0,
+                AutoClickStore.MAX_ACTIONS - autoClickData.actions.size());
+        RuntimePopup dialog = createEdgeMenuPopup();
+        LinearLayout card = autoClickCard("Thêm điểm");
+        LinearLayout fields = new LinearLayout(this);
+        fields.setOrientation(LinearLayout.VERTICAL);
+        fields.setClipChildren(true);
+        fields.setClipToPadding(true);
+        fields.setPadding(0, dp(8), 0, 0);
+        EditText countField = addAutoClickTimeField(fields, "Số điểm muốn thêm",
+                remaining == 0 ? 0 : 1);
+        countField.setText("");
+        countField.setHint(AppLocalization.isEnglish(this)
+                ? "Less than or equal to " + remaining
+                : "Nhỏ hơn hoặc bằng " + remaining);
+        AppInputHintStyle.apply(countField);
+        if (remaining == 0) {
+            countField.setEnabled(false);
+            countField.setAlpha(0.55f);
+        } else {
+            countField.addTextChangedListener(new TextWatcher() {
+                private boolean changing;
+
+                @Override public void beforeTextChanged(CharSequence value, int start,
+                        int count, int after) { }
+
+                @Override public void onTextChanged(CharSequence value, int start,
+                        int before, int count) {
+                    if (changing || value.length() == 0) return;
+                    long entered;
+                    try {
+                        entered = Long.parseLong(value.toString());
+                    } catch (NumberFormatException error) {
+                        return;
+                    }
+                    if (entered <= remaining) return;
+                    changing = true;
+                    countField.setText(Integer.toString(remaining));
+                    countField.setSelection(countField.length());
+                    changing = false;
+                }
+
+                @Override public void afterTextChanged(android.text.Editable value) { }
+            });
+        }
+        ScrollView fieldsScroll = new EdgeFadeScrollView(this);
+        fieldsScroll.setClipToPadding(false);
+        fieldsScroll.addView(fields, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams fieldsParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        fieldsParams.topMargin = dp(4);
+        card.addView(fieldsScroll, fieldsParams);
+
+        TextView cancel = dialogAction(AppLocalization.text(this, "Hủy"));
+        TextView add = primaryDialogAction(AppLocalization.text(this, "Xác nhận"));
+        add.setEnabled(remaining > 0);
+        add.setAlpha(remaining > 0 ? 1f : 0.45f);
+        cancel.setOnClickListener(view -> {
+            dialog.dismiss();
+            showAutoClickActions();
+        });
+        add.setOnClickListener(view -> {
+            int availableNow = Math.max(0,
+                    AutoClickStore.MAX_ACTIONS - autoClickData.actions.size());
+            if (availableNow <= 0) return;
+            long entered = autoClickTime(countField, 1);
+            int amount = (int) Math.max(1L, Math.min((long) availableNow, entered));
+            addDistributedAutoClickPoints(amount);
+            dialog.dismiss();
+            showAutoClickActions();
+        });
+        addEdgeSwipePopupFooter(card, null, cancel, add);
+        dialog.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
+                | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        showAutoClickBodyPopup(dialog, card, fieldsScroll, fields);
+        if (remaining > 0) focusAutoClickInput(dialog, countField);
+    }
+
+    private void addDistributedAutoClickPoints(int count) {
+        int remaining = Math.max(0,
+                AutoClickStore.MAX_ACTIONS - autoClickData.actions.size());
+        int amount = Math.min(Math.max(0, count), remaining);
+        if (amount == 0) return;
+
+        boolean hasCanvas = screen != null && screen.getCanvasBounds(autoClickCanvas);
+        float canvasWidth = hasCanvas ? autoClickCanvas.width()
+                : Math.max(1, gameSettings.canvasWidth);
+        float canvasHeight = hasCanvas ? autoClickCanvas.height()
+                : Math.max(1, gameSettings.canvasHeight);
+        float aspect = canvasWidth / canvasHeight;
+        int existingPoints = 0;
+        ArrayList<float[]> occupied = new ArrayList<>();
+        for (AutoClickEngine.Action action : autoClickData.actions) {
+            if (action.point) {
+                existingPoints++;
+                occupied.add(new float[]{action.x, action.y});
+            }
+        }
+
+        int totalPoints = existingPoints + amount;
+        int columns = Math.max(1, (int) Math.ceil(Math.sqrt(totalPoints * aspect)));
+        int rows = Math.max(1, (int) Math.ceil(totalPoints / (float) columns));
+        ArrayList<float[]> candidates = new ArrayList<>();
+        for (int row = 0; row < rows; row++) {
+            for (int column = 0; column < columns; column++) {
+                candidates.add(new float[]{
+                        (column + 0.5f) / columns,
+                        (row + 0.5f) / rows
+                });
+            }
+        }
+
+        for (int index = 0; index < amount; index++) {
+            float[] target;
+            if (occupied.isEmpty()) {
+                target = candidates.remove(0);
+            } else {
+                int bestIndex = 0;
+                double bestDistance = -1d;
+                for (int candidateIndex = 0; candidateIndex < candidates.size();
+                        candidateIndex++) {
+                    float[] candidate = candidates.get(candidateIndex);
+                    double nearest = Double.MAX_VALUE;
+                    for (float[] used : occupied) {
+                        double dx = (candidate[0] - used[0]) * canvasWidth;
+                        double dy = (candidate[1] - used[1]) * canvasHeight;
+                        nearest = Math.min(nearest, dx * dx + dy * dy);
+                    }
+                    if (nearest > bestDistance) {
+                        bestDistance = nearest;
+                        bestIndex = candidateIndex;
+                    }
+                }
+                target = candidates.remove(bestIndex);
+            }
+            occupied.add(target);
+            autoClickData.actions.add(
+                    AutoClickEngine.Action.point(target[0], target[1]).sanitize());
+        }
+        saveAutoClick();
+        autoClickOverlay.invalidate();
+    }
+
+    private EditText addAutoClickTimeField(LinearLayout card, String label, long value) {
+        LinearLayout fieldGroup = new LinearLayout(this);
+        fieldGroup.setOrientation(LinearLayout.VERTICAL);
+        fieldGroup.setPadding(0, dp(4), 0, 0);
+        TextView caption = autoClickFieldCaption(label);
+        fieldGroup.addView(caption, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        EditText field = createAutoClickTimeInput(value);
+        fieldGroup.addView(field, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams groupParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        groupParams.bottomMargin = 0;
+        card.addView(fieldGroup, groupParams);
+        return field;
+    }
+
+    private TextView autoClickFieldCaption(String label) {
+        TextView caption = runtimeSettingsText(label, 13, UI_ACCENT);
+        caption.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        caption.setLineSpacing(dp(3), 1f);
+        caption.setPaddingRelative(dp(2), 0, 0, dp(4));
+        return caption;
+    }
+
+    private EditText createAutoClickTimeInput(long value) {
+        EditText field = new EditText(this);
+        field.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        field.setFilters(new android.text.InputFilter[]{
+                new android.text.InputFilter.LengthFilter(6)});
+        field.setText(Long.toString(value));
+        field.setSelectAllOnFocus(true);
+        field.setSingleLine(true);
+        NativeTextFieldStyle.apply(field);
+        field.setTextSize(16);
+        field.setHeight(dp(AppPopupDimensions.STANDARD_ACTION_MIN_HEIGHT_DP));
+        field.setGravity(Gravity.CENTER_VERTICAL);
+        field.setPadding(dp(AppPopupDimensions.ACTION_HORIZONTAL_PADDING_DP),
+                dp(8), dp(AppPopupDimensions.ACTION_HORIZONTAL_PADDING_DP), dp(8));
+        return field;
+    }
+
+    private LinearLayout addAutoClickTimingField(LinearLayout container, String label,
+            EditText field, boolean lastField) {
+        LinearLayout group = new LinearLayout(this);
+        group.setOrientation(LinearLayout.VERTICAL);
+        group.setGravity(Gravity.START);
+        group.setPadding(0, dp(4), 0, dp(lastField ? 0 : 4));
+        TextView caption = autoClickFieldCaption(label);
+        group.addView(caption, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        group.addView(field, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams groupParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        groupParams.bottomMargin = lastField ? 0 : dp(4);
+        container.addView(group, groupParams);
+        return group;
+    }
+
+    private static long autoClickTime(EditText field, long fallback) {
+        try {
+            return Long.parseLong(field.getText().toString());
+        } catch (NumberFormatException error) {
+            return fallback;
+        }
+    }
+
+    private void showAutoClickTiming(AutoClickEngine.Action action) {
+        RuntimePopup dialog = createEdgeMenuPopup();
+        LinearLayout card = autoClickCard("Thời gian");
+        LinearLayout fields = new LinearLayout(this);
+        fields.setOrientation(LinearLayout.VERTICAL);
+        fields.setClipChildren(true);
+        fields.setClipToPadding(true);
+        fields.setPadding(0, dp(8), 0, 0);
+        EditText delay = createAutoClickTimeInput(action.delayMs);
+        EditText interval = createAutoClickTimeInput(action.intervalMs);
+        EditText hold = createAutoClickTimeInput(action.holdMs);
+        delay.setHint(AppLocalization.text(this, "Tối thiểu 0 ms"));
+        interval.setHint(AppLocalization.text(this, "Tối thiểu 50 ms"));
+        hold.setHint(AppLocalization.text(this, "Tối thiểu 50 ms"));
+        AppInputHintStyle.apply(delay);
+        AppInputHintStyle.apply(interval);
+        AppInputHintStyle.apply(hold);
+        addAutoClickTimingField(fields, "Bắt đầu sau khi bật (ms)", delay, false);
+        addAutoClickTimingField(fields, "Lặp lại mỗi (ms)", interval, false);
+        addAutoClickTimingField(fields, "Thời gian giữ (ms)", hold, true);
+        ScrollView fieldsScroll = new EdgeFadeScrollView(this);
+        fieldsScroll.setClipChildren(true);
+        fieldsScroll.setClipToPadding(true);
+        fieldsScroll.setFillViewport(false);
+        fieldsScroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        fieldsScroll.addView(fields, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        FrameLayout fieldsViewport = new FrameLayout(this);
+        fieldsViewport.setClipChildren(true);
+        fieldsViewport.setClipToPadding(true);
+        fieldsViewport.addView(fieldsScroll, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        LinearLayout.LayoutParams fieldsParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        fieldsParams.topMargin = dp(4);
+        card.addView(fieldsViewport, fieldsParams);
+        TextView cancel = dialogAction(AppLocalization.text(this, "Hủy"));
+        TextView save = primaryDialogAction(AppLocalization.text(this, "Xác nhận"));
+        cancel.setOnClickListener(view -> {
+            dialog.dismiss();
+            showAutoClickActions();
+        });
+        save.setOnClickListener(view -> {
+            action.delayMs = autoClickTime(delay, action.delayMs);
+            action.intervalMs = autoClickTime(interval, action.intervalMs);
+            action.holdMs = autoClickTime(hold, action.holdMs);
+            action.sanitize();
+            saveAutoClick();
+            dialog.dismiss();
+            showAutoClickActions();
+        });
+        addEdgeSwipePopupFooter(card, null, cancel, save);
+        dialog.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
+                | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        showAutoClickBodyPopup(dialog, card, fieldsScroll, fieldsViewport, fields,
+                AppPopupDimensions.RUNTIME_DIALOG_SIDE_MARGIN_DP,
+                AppPopupDimensions.WIDE_DIALOG_MAX_WIDTH_DP);
+        focusAutoClickInput(dialog, delay);
+    }
+
     private void showRuntimeSettings() {
         RuntimePopup dialog = createEdgeMenuPopup();
         runtimeSettingsDialog = dialog;
@@ -3705,34 +5249,53 @@ public class RuntimeActivity extends LocalizedActivity {
         LinearLayout panel = new LinearLayout(this);
         runtimeSettingsPanel = panel;
         panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setClipChildren(false);
+        panel.setClipToPadding(false);
         panel.setPadding(dp(AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP),
-                dp(AppPopupDimensions.SPACE_4_DP),
+                dp(AppPopupDimensions.CONTENT_POPUP_TOP_PADDING_DP),
                 dp(AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP),
-                dp(AppPopupDimensions.PANEL_BOTTOM_PADDING_DP));
+                dp(AppPopupDimensions.CONTENT_POPUP_BOTTOM_PADDING_DP));
         panel.setBackground(roundDrawable(EDGE_PANEL_COLOR, dp(24),
-                EDGE_PANEL_STROKE_COLOR));
+                Color.TRANSPARENT));
 
         TextView title = runtimeSettingsText("Cài đặt nhanh", 18, UI_TEXT);
         styleRuntimePopupTitle(title);
-        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        titleParams.bottomMargin = dp(6);
-        panel.addView(title, titleParams);
+        panel.addView(title, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        ScrollView scroll = new ScrollView(this);
+        FrameLayout viewport = new FrameLayout(this);
+        runtimeSettingsViewport = viewport;
+        viewport.setClipChildren(true);
+        viewport.setClipToPadding(true);
+
+        ScrollView scroll = new EdgeFadeScrollView(this);
         runtimeSettingsScroll = scroll;
         scroll.setFillViewport(false);
         scroll.setVerticalScrollBarEnabled(false);
+        int switchGlowGutter = dp(AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP);
+        scroll.setPadding(switchGlowGutter, 0, switchGlowGutter, 0);
+        // Let the Switch ripple extend beyond its content row. The separate viewport
+        // clips that overflow to the scroll area's height, keeping header/footer clear.
+        scroll.setClipChildren(false);
+        scroll.setClipToPadding(false);
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
+        content.setClipChildren(false);
+        content.setClipToPadding(false);
         scroll.addView(content, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        panel.addView(scroll, new LinearLayout.LayoutParams(
+        viewport.addView(scroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams viewportParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        viewportParams.topMargin = dp(AppPopupDimensions.CONTENT_POPUP_BODY_TOP_GAP_DP);
+        viewportParams.leftMargin = -switchGlowGutter;
+        viewportParams.rightMargin = -switchGlowGutter;
+        panel.addView(viewport, viewportParams);
 
         boolean[] draftSettings = {
                 fpsEnabled,
-                statusBarVisible,
+                !statusBarVisible,
                 keepGameInBackground,
                 vibrationEnabled
         };
@@ -3742,35 +5305,31 @@ public class RuntimeActivity extends LocalizedActivity {
         addRuntimeSettingsSwitch(content, "Hoạt động dưới nền",
                 "Duy trì chạy nền, giảm thiểu khả năng khởi động lại hoặc mất kết nối dữ liệu",
                 draftSettings[2], true, enabled -> draftSettings[2] = enabled);
-        addRuntimeSettingsSwitch(content, "Thanh trạng thái",
-                "Hiển thị thanh trạng thái trong lúc chơi game.",
+        addRuntimeSettingsSwitch(content, "Hiển thị toàn màn hình",
+                "Ẩn thanh trạng thái và thanh điều hướng, cho phép hiển thị toàn màn hình khi chơi",
                 draftSettings[1], true, enabled -> draftSettings[1] = enabled);
         addRuntimeSettingsSwitch(content, "Rung",
                 "Cho phép game yêu cầu rung.",
                 draftSettings[3], true, enabled -> draftSettings[3] = enabled);
 
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        actions.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams actionsParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        actionsParams.topMargin = dp(6);
-        panel.addView(actions, actionsParams);
         TextView cancel = dialogAction(AppLocalization.text(this, "Hủy"));
         cancel.setTextColor(UI_MUTED);
         TextView confirm = primaryDialogAction(AppLocalization.text(this, "Xác nhận"));
         confirm.setTextColor(UI_ACCENT);
-        actions.addView(cancel);
-        actions.addView(new View(this), new LinearLayout.LayoutParams(0, dp(1), 1f));
-        actions.addView(confirm);
+        addEdgeSwipePopupFooter(panel, null, cancel, confirm);
         cancel.setOnClickListener(view -> dialog.dismiss());
         confirm.setOnClickListener(view -> {
             fpsEnabled = draftSettings[0];
             updateFpsOverlayVisibility();
 
-            statusBarVisible = draftSettings[1];
+            statusBarVisible = !draftSettings[1];
             applyStatusBarPreference();
-            if (root != null) root.requestApplyInsets();
+            updateEdgeMenuSafeInsets();
+            if (root != null) {
+                root.requestApplyInsets();
+                updateCanvasLayout();
+            }
+            if (edgeMenu != null) edgeMenu.refreshForCurrentViewport();
 
             boolean requestBackgroundPermission = draftSettings[2]
                     && !keepGameInBackground && Build.VERSION.SDK_INT >= 33
@@ -3796,6 +5355,7 @@ public class RuntimeActivity extends LocalizedActivity {
             if (runtimeSettingsDialog == dialog) {
                 runtimeSettingsDialog = null;
                 runtimeSettingsPanel = null;
+                runtimeSettingsViewport = null;
                 runtimeSettingsScroll = null;
             }
         };
@@ -3810,16 +5370,59 @@ public class RuntimeActivity extends LocalizedActivity {
     private void resizeRuntimeSettingsDialog() {
         if (runtimeSettingsDialog == null || !runtimeSettingsDialog.isShowing()) return;
         boolean landscape = isLandscapeViewport();
+        int height = ViewGroup.LayoutParams.WRAP_CONTENT;
+        boolean constrainHeight = false;
+
+        if (landscape && runtimeSettingsPanel != null) {
+            LinearLayout.LayoutParams viewportParams =
+                    (LinearLayout.LayoutParams) runtimeSettingsViewport.getLayoutParams();
+            viewportParams.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+            viewportParams.weight = 0f;
+            runtimeSettingsViewport.setLayoutParams(viewportParams);
+
+            FrameLayout.LayoutParams scrollParams =
+                    (FrameLayout.LayoutParams) runtimeSettingsScroll.getLayoutParams();
+            scrollParams.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+            runtimeSettingsScroll.setLayoutParams(scrollParams);
+
+            ViewGroup.LayoutParams panelParams = runtimeSettingsPanel.getLayoutParams();
+            if (panelParams == null) {
+                panelParams = new ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+            } else {
+                panelParams.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+            }
+            runtimeSettingsPanel.setLayoutParams(panelParams);
+
+            int availableWidth = Math.max(dp(1),
+                    currentViewportWidthPx() - dp(AppPopupDimensions.RUNTIME_DIALOG_SIDE_MARGIN_DP));
+            int measureWidth = Math.min(availableWidth,
+                    dp(AppPopupDimensions.WIDE_DIALOG_MAX_WIDTH_DP));
+            runtimeSettingsPanel.measure(
+                    View.MeasureSpec.makeMeasureSpec(measureWidth, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+
+            int maxHeight = availableEdgeSwipePopupHeight();
+            constrainHeight = runtimeSettingsPanel.getMeasuredHeight() > maxHeight;
+            if (constrainHeight) height = maxHeight;
+        }
+
+        if (runtimeSettingsViewport != null) {
+            LinearLayout.LayoutParams viewportParams =
+                    (LinearLayout.LayoutParams) runtimeSettingsViewport.getLayoutParams();
+            viewportParams.height = constrainHeight ? 0 : ViewGroup.LayoutParams.WRAP_CONTENT;
+            viewportParams.weight = constrainHeight ? 1f : 0f;
+            runtimeSettingsViewport.setLayoutParams(viewportParams);
+        }
         if (runtimeSettingsScroll != null) {
-            LinearLayout.LayoutParams scrollParams =
-                    (LinearLayout.LayoutParams) runtimeSettingsScroll.getLayoutParams();
-            scrollParams.height = landscape ? 0 : ViewGroup.LayoutParams.WRAP_CONTENT;
-            scrollParams.weight = landscape ? 1f : 0f;
+            FrameLayout.LayoutParams scrollParams =
+                    (FrameLayout.LayoutParams) runtimeSettingsScroll.getLayoutParams();
+            scrollParams.height = constrainHeight
+                    ? ViewGroup.LayoutParams.MATCH_PARENT
+                    : ViewGroup.LayoutParams.WRAP_CONTENT;
             runtimeSettingsScroll.setLayoutParams(scrollParams);
         }
-        int height = landscape
-                ? availableDialogHeight()
-                : ViewGroup.LayoutParams.WRAP_CONTENT;
         if (runtimeSettingsPanel != null) {
             ViewGroup.LayoutParams panelParams = runtimeSettingsPanel.getLayoutParams();
             if (panelParams == null) {
@@ -3848,21 +5451,26 @@ public class RuntimeActivity extends LocalizedActivity {
             boolean levelTwoGlass) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
+        card.setClipChildren(false);
+        card.setClipToPadding(false);
         RuntimeGlassSurface glassCard = null;
+        FrameLayout neumorphicCard = null;
         if (frostedGlassActive && levelTwoGlass) {
             glassCard = createEdgeMenuGlassSurface(18, GlassEffectLevels.LEVEL_2);
             glassCard.setContent(card);
-        } else {
-            card.setBackground(roundDrawable(
-                    frostedGlassActive ? 0x99192434 : DIALOG_ROW_COLOR, dp(18),
-                    frostedGlassActive ? 0x334B5E7A : DIALOG_ROW_STROKE_COLOR));
+        } else if (frostedGlassActive) {
+            card.setBackground(roundDrawable(0x99192434, dp(18), 0x334B5E7A));
             card.setClipToOutline(true);
+        } else {
+            neumorphicCard = createNeumorphicControlSurface(
+                    card, 18, COLOR_NEUMORPHIC_FACE, 4);
         }
         card.setPadding(dp(14), dp(8), dp(14), dp(10));
         LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         cardParams.setMargins(dp(2), dp(4), dp(2), dp(10));
-        parent.addView(glassCard != null ? glassCard : card, cardParams);
+        parent.addView(glassCard != null ? glassCard
+                : neumorphicCard != null ? neumorphicCard : card, cardParams);
 
         TextView heading = runtimeSettingsText(section, 14, UI_ACCENT);
         heading.setTypeface(Typeface.MONOSPACE);
@@ -3878,6 +5486,8 @@ public class RuntimeActivity extends LocalizedActivity {
         boolean rowEnabled = enabled && setting != null;
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setClipChildren(false);
+        row.setClipToPadding(false);
         row.setPadding(dp(2), dp(5), dp(2), dp(5));
         parent.addView(row, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -3891,17 +5501,25 @@ public class RuntimeActivity extends LocalizedActivity {
         textColumn.addView(detail);
         row.addView(textColumn, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
         Switch toggle = new Switch(this);
+        toggle.setContentDescription(AppLocalization.text(this, label));
         toggle.setChecked(checked);
         toggle.setEnabled(rowEnabled);
+        Drawable switchBackground = toggle.getBackground();
+        if (switchBackground != null) {
+            // Switch.draw() limits its background ripple hotspot to the thumb bounds.
+            // Expand the drawable on the trailing edge so the touch glow is not cut
+            // off at the Switch view's right edge inside the popup.
+            toggle.setBackground(new InsetDrawable(
+                    switchBackground.mutate(), 0, 0, -dp(20), 0));
+        }
+        toggle.setPadding(0, 0, 0, 0);
         toggle.setThumbTintList(new ColorStateList(
                 new int[][]{{android.R.attr.state_checked}, {}},
                 new int[]{UI_ACCENT, UI_CONTROL_MUTED}));
         toggle.setTrackTintList(new ColorStateList(
                 new int[][]{{android.R.attr.state_checked}, {}},
                 new int[]{0xFF5368D8, 0xFF46505D}));
-        setRuntimeFocusOutline(toggle, 24, Color.TRANSPARENT, 0x22FFFFFF);
         row.addView(toggle, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)));
         row.setContentDescription(AppLocalization.text(this, label) + ". "
@@ -3914,7 +5532,7 @@ public class RuntimeActivity extends LocalizedActivity {
             row.setOnFocusChangeListener((view, focused) -> view.setBackground(roundDrawable(
                     focused && frostedGlassActive ? 0x22FFFFFF : Color.TRANSPARENT, dp(12),
                     focused && frostedGlassActive ? UI_FOCUS_ACCENT : Color.TRANSPARENT)));
-            row.setOnClickListener(view -> toggle.setChecked(!toggle.isChecked()));
+            row.setOnClickListener(view -> toggle.toggle());
         }
     }
 
@@ -4076,20 +5694,20 @@ public class RuntimeActivity extends LocalizedActivity {
                 dp(AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP),
                 dp(AppPopupDimensions.PANEL_BOTTOM_PADDING_DP));
         panel.setBackground(roundDrawable(EDGE_PANEL_COLOR, dp(24),
-                EDGE_PANEL_STROKE_COLOR));
+                Color.TRANSPARENT));
         TextView heading = runtimeSettingsText(title, 18, UI_TEXT);
         styleRuntimePopupTitle(heading);
         panel.addView(heading, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        final ScrollView scroll = scrollable ? new ScrollView(this) : null;
+        final ScrollView scroll = scrollable ? new EdgeFadeScrollView(this) : null;
         if (scrollable) {
             scroll.setVerticalScrollBarEnabled(false);
             scroll.addView(content, new ScrollView.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             LinearLayout.LayoutParams scrollParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
-                    Math.max(dp(160), availableDialogHeight() - dp(132)));
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
             scrollParams.topMargin = dp(12);
             panel.addView(scroll, scrollParams);
         } else {
@@ -4098,36 +5716,15 @@ public class RuntimeActivity extends LocalizedActivity {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
 
-        TextView close = runtimeSettingsText("Đóng", 14, UI_ACCENT);
-        close.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-        close.setGravity(Gravity.CENTER);
-        close.setPadding(dp(AppPopupDimensions.ACTION_HORIZONTAL_PADDING_DP), 0,
-                dp(AppPopupDimensions.ACTION_HORIZONTAL_PADDING_DP), 0);
-        close.setMinHeight(dp(AppPopupDimensions.COMPACT_CLOSE_MIN_HEIGHT_DP));
-        close.setTranslationX(dp(AppPopupDimensions.INFO_CLOSE_OPTICAL_OFFSET_DP));
-        LinearLayout actions = new LinearLayout(this);
-        actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams closeParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        closeParams.topMargin = 0;
-        actions.addView(close, closeParams);
-        panel.addView(actions, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        TextView close = primaryDialogAction(AppLocalization.text(this, "Đóng"));
+        addEdgeSwipePopupFooter(panel, null, null, close);
         dialog.setContentView(panel);
         dialog.setCancelable(true);
         showRuntimeDialog(dialog);
         registerResponsiveDialog(dialog, () -> {
-            if (scroll != null) {
-                ViewGroup.LayoutParams scrollParams = scroll.getLayoutParams();
-                int scrollHeight = Math.max(dp(160), availableDialogHeight() - dp(132));
-                if (scrollParams.height != scrollHeight) {
-                    scrollParams.height = scrollHeight;
-                    scroll.setLayoutParams(scrollParams);
-                }
-            }
             setDialogWindowSize(dialog, AppPopupDimensions.RUNTIME_DIALOG_SIDE_MARGIN_DP,
                     AppPopupDimensions.WIDE_DIALOG_MAX_WIDTH_DP,
-                    scrollable ? availableDialogHeight() : ViewGroup.LayoutParams.WRAP_CONTENT);
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
         }, null);
         close.setOnClickListener(view -> dialog.dismiss());
     }
@@ -4266,6 +5863,8 @@ public class RuntimeActivity extends LocalizedActivity {
     private final class EdgeSwipeMenu extends FrameLayout {
         private final View handle;
         private final View popupDimScrim;
+        private final View panelHalo;
+        private final int panelHaloInset;
         private final RuntimeGlassSurface panel;
         private final LinearLayout panelContent;
         private final HorizontalScrollView actionPager;
@@ -4277,7 +5876,7 @@ public class RuntimeActivity extends LocalizedActivity {
         private LinearLayout currentActionRow;
         private int actionCount;
         private int currentPage;
-        private boolean open;
+        private volatile boolean open;
         private float downX;
         private int contentTopInset;
         private int contentLeftInset;
@@ -4298,7 +5897,7 @@ public class RuntimeActivity extends LocalizedActivity {
             addView(popupDimScrim, new FrameLayout.LayoutParams(-1, -1));
 
             panel = createEdgeMenuGlassSurface(24, GlassEffectLevels.POPUP,
-                    frostedGlassActive ? Color.TRANSPARENT : EDGE_PANEL_STROKE_COLOR);
+                    Color.TRANSPARENT);
             panel.setOccludesGamepad(false);
             // This BlurView shares the Activity window and follows normal draw
             // traversal; source-frame invalidation here would duplicate snapshots.
@@ -4309,11 +5908,24 @@ public class RuntimeActivity extends LocalizedActivity {
             panelContent.setOrientation(LinearLayout.VERTICAL);
             panelContent.setPadding(dp(10), dp(12), dp(10), dp(8));
             panel.setContent(panelContent);
-            panel.setElevation(dp(frostedGlassActive ? 6 : 12));
+            panel.setElevation(frostedGlassActive ? dp(6) : 0f);
             panel.setVisibility(View.GONE);
             FrameLayout.LayoutParams panelParams = new FrameLayout.LayoutParams(
                     dp(360), dp(180),
                     Gravity.TOP | Gravity.LEFT);
+            if (!frostedGlassActive) {
+                panelHaloInset = AppPopupDimLayer.haloInsetPx(context);
+                panelHalo = AppPopupDimLayer.createHaloView(context, 24);
+                panelHalo.setVisibility(View.GONE);
+                FrameLayout.LayoutParams haloParams = new FrameLayout.LayoutParams(
+                        dp(360) + panelHaloInset * 2, dp(180) + panelHaloInset * 2,
+                        Gravity.TOP | Gravity.LEFT);
+                haloParams.setMargins(-panelHaloInset, -panelHaloInset, 0, 0);
+                addView(panelHalo, haloParams);
+            } else {
+                panelHaloInset = 0;
+                panelHalo = null;
+            }
             addView(panel, panelParams);
 
             actionPager = new HorizontalScrollView(context);
@@ -4370,8 +5982,8 @@ public class RuntimeActivity extends LocalizedActivity {
 
             addAction(EdgeActionIcon.SETTINGS, "Cài đặt nhanh",
                     RuntimeActivity.this::showRuntimeSettings);
-            addAction(EdgeActionIcon.GAMEPAD, "Gamepad",
-                    RuntimeActivity.this::toggleGamepadForSession);
+            addAction(EdgeActionIcon.AUTO_CLICK, "Auto click",
+                    RuntimeActivity.this::showAutoClick);
             addAction(EdgeActionIcon.SCREENSHOT, "Chụp màn hình",
                     RuntimeActivity.this::captureCanvasScreenshot);
             addAction(EdgeActionIcon.KEYBOARD, "Bàn phím",
@@ -4390,17 +6002,20 @@ public class RuntimeActivity extends LocalizedActivity {
                     ViewGroup.LayoutParams.MATCH_PARENT, dp(76)));
             logAction = createActionButton(EdgeActionIcon.LOG, "Lưu log",
                     () -> HostFiles.requestLog(RuntimeActivity.this));
+            logRow.addView(createActionButton(EdgeActionIcon.GAMEPAD, "Gamepad",
+                    RuntimeActivity.this::toggleGamepadForSession),
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
             logRow.addView(logAction, new LinearLayout.LayoutParams(0,
                     ViewGroup.LayoutParams.MATCH_PARENT, 1f));
             logRow.addView(new View(RuntimeActivity.this), new LinearLayout.LayoutParams(0,
-                    ViewGroup.LayoutParams.MATCH_PARENT, 3f));
+                    ViewGroup.LayoutParams.MATCH_PARENT, 2f));
             setLogActionEnabled(debugLogsEnabled);
 
             handle = new View(context) {
                 private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
                 @Override protected void onDraw(Canvas canvas) {
                     super.onDraw(canvas);
-                    float x = dp(1);
+                    float x = dp(1) + handleTouchLeftExpansion();
                     float width = dp(4);
                     float top = dp(10);
                     float bottom = getHeight() - dp(10);
@@ -4482,7 +6097,7 @@ public class RuntimeActivity extends LocalizedActivity {
             labelParams.topMargin = dp(3);
             button.addView(label, labelParams);
             button.setOnClickListener(view -> {
-                closeMenu();
+                closeMenuImmediately();
                 action.run();
             });
             button.setOnTouchListener((view, event) -> {
@@ -4535,21 +6150,34 @@ public class RuntimeActivity extends LocalizedActivity {
             updatePanelWidth(getWidth() > 0 ? getWidth() : currentViewportWidthPx());
             open = true;
             if (frostedGlassActive) {
-                popupDimScrim.animate().cancel();
-                popupDimScrim.setVisibility(View.VISIBLE);
-                popupDimScrim.setAlpha(0f);
-                popupDimScrim.animate()
-                        .alpha(RUNTIME_POPUP_DIM_AMOUNT)
-                        .setDuration(220)
-                        .setInterpolator(new android.view.animation.DecelerateInterpolator())
-                        .start();
+                // The game may have finished its first frame while no glass surface
+                // was open, so seed the blur target before showing EdgeSwipe.
+                primeRuntimeGlassFrameSource();
+                if (gameplayBlurTarget != null) gameplayBlurTarget.invalidate();
             }
+            updateRuntimePopupSystemBarDim(this, RUNTIME_POPUP_DIM_AMOUNT);
+            popupDimScrim.animate().cancel();
+            popupDimScrim.setVisibility(View.VISIBLE);
+            popupDimScrim.setAlpha(0f);
+            popupDimScrim.animate()
+                    .alpha(RUNTIME_POPUP_DIM_AMOUNT)
+                    .setDuration(220)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator())
+                    .start();
             panel.setBlurAutoUpdate(frostedGlassActive);
             panel.animate().cancel();
             panel.setVisibility(View.VISIBLE);
             refreshRuntimeGlassVisibility();
+            float hiddenX = -Math.max(panel.getWidth(), dp(360)) - dp(20);
             panel.setAlpha(0f);
-            panel.setTranslationX(-Math.max(panel.getWidth(), dp(360)) - dp(20));
+            panel.setTranslationX(hiddenX);
+            if (panelHalo != null) {
+                syncPanelHaloBounds();
+                panelHalo.animate().cancel();
+                panelHalo.setVisibility(View.VISIBLE);
+                panelHalo.setAlpha(0f);
+                panelHalo.setTranslationX(hiddenX);
+            }
             actionPager.scrollTo(0, 0);
             updatePageIndicator(0);
             setClickable(true);
@@ -4564,6 +6192,15 @@ public class RuntimeActivity extends LocalizedActivity {
                         .setDuration(220)
                         .setInterpolator(new android.view.animation.DecelerateInterpolator())
                         .start();
+                if (panelHalo != null) {
+                    panelHalo.animate().cancel();
+                    panelHalo.animate()
+                            .translationX(0f)
+                            .alpha(1f)
+                            .setDuration(220)
+                            .setInterpolator(new android.view.animation.DecelerateInterpolator())
+                            .start();
+                }
             });
         }
 
@@ -4575,26 +6212,25 @@ public class RuntimeActivity extends LocalizedActivity {
         void closeMenu() {
             if (!open && panel.getVisibility() == View.GONE) return;
             open = false;
+            updateRuntimePopupSystemBarDim(this, 0f);
             setClickable(false);
             panel.setBlurAutoUpdate(false);
-            if (frostedGlassActive) {
-                popupDimScrim.animate().cancel();
-                popupDimScrim.animate()
-                        .alpha(0f)
-                        .setDuration(180)
-                        .setInterpolator(new android.view.animation.AccelerateInterpolator())
-                        .withEndAction(() -> {
-                            if (!open) {
-                                popupDimScrim.setVisibility(View.GONE);
-                            }
-                        })
-                        .start();
-            } else {
-                popupDimScrim.setVisibility(View.GONE);
-            }
+            popupDimScrim.animate().cancel();
+            popupDimScrim.animate()
+                    .alpha(0f)
+                    .setDuration(180)
+                    .setInterpolator(new android.view.animation.AccelerateInterpolator())
+                    .withEndAction(() -> {
+                        if (!open) {
+                            popupDimScrim.setVisibility(View.GONE);
+                        }
+                    })
+                    .start();
             panel.animate().cancel();
+            if (panelHalo != null) panelHalo.animate().cancel();
             if (panel.getVisibility() == View.GONE) {
                 popupDimScrim.setVisibility(View.GONE);
+                if (panelHalo != null) panelHalo.setVisibility(View.GONE);
                 return;
             }
             float closedX = -Math.max(panel.getWidth(), dp(360)) - dp(20);
@@ -4610,6 +6246,43 @@ public class RuntimeActivity extends LocalizedActivity {
                          }
                     })
                     .start();
+            if (panelHalo != null) {
+                panelHalo.animate()
+                        .translationX(closedX)
+                        .alpha(0f)
+                        .setDuration(180)
+                        .setInterpolator(new android.view.animation.AccelerateInterpolator())
+                        .withEndAction(() -> {
+                            if (!open) panelHalo.setVisibility(View.GONE);
+                        })
+                        .start();
+            }
+        }
+
+        private void closeMenuImmediately() {
+            if (!open && panel.getVisibility() == View.GONE) return;
+            open = false;
+            updateRuntimePopupSystemBarDim(this, 0f);
+            setClickable(false);
+            panel.setBlurAutoUpdate(false);
+
+            popupDimScrim.animate().cancel();
+            popupDimScrim.setAlpha(0f);
+            popupDimScrim.setVisibility(View.GONE);
+
+            float closedX = -Math.max(panel.getWidth(), dp(360)) - dp(20);
+            panel.animate().cancel();
+            panel.setTranslationX(closedX);
+            panel.setAlpha(0f);
+            panel.setVisibility(View.GONE);
+
+            if (panelHalo != null) {
+                panelHalo.animate().cancel();
+                panelHalo.setTranslationX(closedX);
+                panelHalo.setAlpha(0f);
+                panelHalo.setVisibility(View.GONE);
+            }
+            refreshRuntimeGlassVisibility();
         }
 
         void transferDimToRuntimePopup() {
@@ -4649,6 +6322,7 @@ public class RuntimeActivity extends LocalizedActivity {
                 panelParams.width = nextWidth;
                 panel.setLayoutParams(panelParams);
             }
+            syncPanelHaloBounds();
             int pageWidth = Math.max(dp(1),
                     nextWidth - panelContent.getPaddingLeft() - panelContent.getPaddingRight());
             for (LinearLayout page : new LinearLayout[]{actionRows, logRows}) {
@@ -4703,6 +6377,11 @@ public class RuntimeActivity extends LocalizedActivity {
             });
         }
 
+        private int handleTouchLeftExpansion() {
+            return !isFullScreenModeEnabled() && isLandscapeViewport()
+                    ? contentLeftInset : 0;
+        }
+
         private void updatePosition(int height) {
             int availableHeight = Math.max(0, height - contentTopInset - contentBottomInset);
             int panelHeight = panel.getMeasuredHeight() > 0
@@ -4713,21 +6392,51 @@ public class RuntimeActivity extends LocalizedActivity {
             int top = Math.max(contentTopInset + dp(8), Math.min(desiredTop, maxTop));
             FrameLayout.LayoutParams handleParams =
                     (FrameLayout.LayoutParams) handle.getLayoutParams();
+            int handleTouchExpansion = handleTouchLeftExpansion();
+            handleParams.width = dp(24) + handleTouchExpansion;
             handleParams.topMargin = top;
-            handleParams.leftMargin = contentLeftInset + dp(1);
+            handleParams.leftMargin = (isFullScreenModeEnabled() ? 0 : contentLeftInset)
+                    - handleTouchExpansion + dp(1);
             handle.setLayoutParams(handleParams);
+            handle.invalidate();
             FrameLayout.LayoutParams panelParams =
                     (FrameLayout.LayoutParams) panel.getLayoutParams();
             panelParams.topMargin = top;
             panelParams.leftMargin = contentLeftInset + dp(10);
             panelParams.gravity = Gravity.TOP | Gravity.LEFT;
             panel.setLayoutParams(panelParams);
+            syncPanelHaloBounds();
             if (open) {
                 panel.animate().cancel();
                 panel.setVisibility(View.VISIBLE);
                 panel.setTranslationX(0f);
                 panel.setAlpha(1f);
+                if (panelHalo != null) {
+                    panelHalo.animate().cancel();
+                    panelHalo.setVisibility(View.VISIBLE);
+                    panelHalo.setTranslationX(0f);
+                    panelHalo.setAlpha(1f);
+                }
             }
+        }
+
+        private void syncPanelHaloBounds() {
+            if (panelHalo == null) return;
+            FrameLayout.LayoutParams panelParams =
+                    (FrameLayout.LayoutParams) panel.getLayoutParams();
+            FrameLayout.LayoutParams haloParams =
+                    (FrameLayout.LayoutParams) panelHalo.getLayoutParams();
+            int haloWidth = panelParams.width + panelHaloInset * 2;
+            int haloHeight = panelParams.height + panelHaloInset * 2;
+            int left = panelParams.leftMargin - panelHaloInset;
+            int top = panelParams.topMargin - panelHaloInset;
+            if (haloParams.width == haloWidth && haloParams.height == haloHeight
+                    && haloParams.leftMargin == left && haloParams.topMargin == top) return;
+            haloParams.width = haloWidth;
+            haloParams.height = haloHeight;
+            haloParams.gravity = Gravity.TOP | Gravity.LEFT;
+            haloParams.setMargins(left, top, 0, 0);
+            panelHalo.setLayoutParams(haloParams);
         }
 
         @Override public boolean onTouchEvent(MotionEvent event) {
@@ -4747,6 +6456,7 @@ public class RuntimeActivity extends LocalizedActivity {
         static final int GAMEPAD = 7;
         static final int SCREENSHOT = 8;
         static final int MULTITASK = 9;
+        static final int AUTO_CLICK = 10;
 
         EdgeActionIcon(Context context, int type) {
             super(context);
@@ -4767,6 +6477,7 @@ public class RuntimeActivity extends LocalizedActivity {
                 case GAMEPAD: return R.drawable.edge_gamepad;
                 case SCREENSHOT: return R.drawable.edge_screenshot;
                 case MULTITASK: return R.drawable.edge_multitask;
+                case AUTO_CLICK: return R.drawable.edge_autoclick;
                 default: throw new IllegalArgumentException("Unknown edge icon " + icon);
             }
         }
@@ -4814,7 +6525,7 @@ public class RuntimeActivity extends LocalizedActivity {
                 dp(AppPopupDimensions.PANEL_BOTTOM_PADDING_DP));
         panel.setBackground(roundDrawable(
                 glassEnabled ? Color.TRANSPARENT : EDGE_PANEL_COLOR,
-                dp(24), glassEnabled ? Color.TRANSPARENT : EDGE_PANEL_STROKE_COLOR));
+                dp(24), Color.TRANSPARENT));
 
         TextView title = new TextView(this);
         title.setText(AppLocalization.text(this, "Chọn MIDlet"));
@@ -4822,6 +6533,13 @@ public class RuntimeActivity extends LocalizedActivity {
         styleRuntimePopupTitle(title);
         panel.addView(title);
 
+        ScrollView choicesScroll = new EdgeFadeScrollView(this);
+        choicesScroll.setFillViewport(false);
+        choicesScroll.setVerticalScrollBarEnabled(false);
+        LinearLayout choicesList = new LinearLayout(this);
+        choicesList.setOrientation(LinearLayout.VERTICAL);
+        choicesScroll.addView(choicesList, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         for (int index = 0; index < choices.size(); index++) {
             GameLibrary.MidletDescriptor choice = choices.get(index);
             TextView option = new TextView(this);
@@ -4835,7 +6553,7 @@ public class RuntimeActivity extends LocalizedActivity {
             LinearLayout.LayoutParams optionParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             optionParams.topMargin = dp(index == 0 ? AppPopupDimensions.SPACE_2_DP : 0);
-            panel.addView(option, optionParams);
+            choicesList.addView(option, optionParams);
             option.setOnClickListener(view -> {
                 selectedMidletClass = choice.className;
                 selectedMidletName = choice.name;
@@ -4843,24 +6561,30 @@ public class RuntimeActivity extends LocalizedActivity {
                 startEngineThread();
             });
         }
+        LinearLayout.LayoutParams choicesParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        choicesParams.topMargin = dp(AppPopupDimensions.SPACE_2_DP);
+        panel.addView(choicesScroll, choicesParams);
 
         if (glassEnabled) {
             RuntimeGlassSurface glass = createRuntimeGlassSurface(24,
                     GlassEffectLevels.LEVEL_1, gameplayBlurTarget,
-                    EDGE_PANEL_STROKE_COLOR, Color.TRANSPARENT);
+                    Color.TRANSPARENT, Color.TRANSPARENT);
             glass.setContent(panel);
             dialog.setGlassContentView(glass);
         } else {
             dialog.setContentView(panel);
         }
+        dialog.setDiffuseHaloEnabled(true, 24);
+        dialog.setWindowElevationDp(0);
         dialog.setCancelable(true);
         dialog.setOnCancelListener(ignored -> finish());
         dialog.setDimAmount(0.20f);
         showRuntimeDialog(dialog);
         registerResponsiveDialog(dialog,
                 () -> setDialogWindowSize(dialog,
-                        AppPopupDimensions.PORTRAIT_DIALOG_SIDE_MARGIN_DP,
-                        AppPopupDimensions.COMPACT_DIALOG_MAX_WIDTH_DP,
+                        AppPopupDimensions.RUNTIME_DIALOG_SIDE_MARGIN_DP,
+                        AppPopupDimensions.WIDE_DIALOG_MAX_WIDTH_DP,
                         ViewGroup.LayoutParams.WRAP_CONTENT),
                 null);
     }
@@ -4879,13 +6603,12 @@ public class RuntimeActivity extends LocalizedActivity {
     }
 
     private void launchEngine() {
+        long runtimeEngineThreadStartedUptimeMs = SystemClock.elapsedRealtime();
+        File networkProxyConfig = null;
         try {
             String jarPath = getIntent().getStringExtra("jar");
             File jar = jarPath == null ? null : new File(jarPath);
-            File jarParent = jar == null ? null : jar.getParentFile();
-            File work = jarParent == null
-                    ? new File(getFilesDir(), "failed-launch-data")
-                    : new File(jarParent, "data");
+            File work = runtimeWorkDirectory();
             if (debugLogsEnabled) {
                 String version = "unknown";
                 try {
@@ -4912,8 +6635,15 @@ public class RuntimeActivity extends LocalizedActivity {
                     SessionLog.begin(
                             sessionLogRoot(), work, header, android.os.Process.myPid());
                     sessionLogStarted = true;
+                    appendSessionLog("[startup-timing] phase=runtime-engine-thread-start"
+                            + " requestToThreadMs="
+                            + elapsedSinceLaunchRequest(runtimeEngineThreadStartedUptimeMs)
+                            + " activityToThreadMs="
+                            + elapsedSince(runtimeActivityCreatedUptimeMs,
+                                    runtimeEngineThreadStartedUptimeMs));
                     flushPendingAudioDiagnostics();
                     recordRuntimeState("runtime-start");
+                    appendControllerInputConfiguration();
                     backgroundServiceHandler.removeCallbacks(memoryDiagnosticsRunnable);
                     backgroundServiceHandler.postDelayed(memoryDiagnosticsRunnable, 60_000L);
                 } catch (IOException logError) {
@@ -4936,6 +6666,8 @@ public class RuntimeActivity extends LocalizedActivity {
             File audioCache = new File(
                     new File(getCacheDir(), "freej2me-audio"), sessionId);
             resetAudioCache(audioCache);
+            networkProxyConfig = NetworkProxyLibrary.writeRuntimeConfig(
+                    this, gameSettings.networkProfileId, sessionId);
             File nativeCache = new File(
                     new File(getCacheDir(), "runtime-sessions"), sessionId);
             HostFiles.mkdir(nativeCache);
@@ -4977,6 +6709,8 @@ public class RuntimeActivity extends LocalizedActivity {
                 launchArguments.add("--j2mex-memory-diagnostics=true");
             launchArguments.add("--j2mex-shared-storage="
                     + Environment.getExternalStorageDirectory().getCanonicalPath());
+            launchArguments.add("--j2mex-network-proxy-config="
+                    + networkProxyConfig.getAbsolutePath());
             int viewportWidth = screenView != null && screenView.getWidth() > 0
                     ? screenView.getWidth()
                     : getResources().getDisplayMetrics().widthPixels;
@@ -5000,6 +6734,8 @@ public class RuntimeActivity extends LocalizedActivity {
             launchArguments.add("--j2mex-bitmap-upscale=" + gameSettings.bitmapUpscalingMode);
             launchArguments.add("--j2mex-shared-framebuffer="
                     + (sharedFramebuffer != null));
+            launchArguments.add("--j2mex-separate-physical-keypad-directions="
+                    + BuildConfig.SEPARATE_PHYSICAL_KEYPAD_DIRECTIONS);
             screen.setRenderScale(renderScale);
             android.util.Log.i("J2MEX", "Render resolution requested="
                     + GameSettings.renderResolutionModeName(gameSettings.renderResolutionMode)
@@ -5015,10 +6751,20 @@ public class RuntimeActivity extends LocalizedActivity {
                     + viewportWidth + "x" + viewportHeight);
             int result;
             try {
+                nativeHostStartedUptimeMs = SystemClock.elapsedRealtime();
+                appendSessionLog("[startup-timing] phase=native-host-start"
+                        + " requestToNativeMs="
+                        + elapsedSinceLaunchRequest(nativeHostStartedUptimeMs)
+                        + " activityToNativeMs="
+                        + elapsedSince(runtimeActivityCreatedUptimeMs,
+                                nativeHostStartedUptimeMs));
                 result = NativeHost.launch(runtime.getAbsolutePath(), work.getAbsolutePath(),
                         nativeCache.getAbsolutePath(), cp, nativeLogPath,
                         launchArguments.toArray(new String[0]));
             } finally {
+                if (networkProxyConfig != null && !networkProxyConfig.delete())
+                    android.util.Log.w("J2MEX", "Could not remove temporary network settings");
+                networkProxyConfig = null;
                 Thread reader = frameReaderThread;
                 boolean readerStopped = reader == null;
                 if (reader != null) {
@@ -5046,6 +6792,8 @@ public class RuntimeActivity extends LocalizedActivity {
                     : "Java đã dừng (mã " + result + "). Xuất log để xem chi tiết.");
             clearEndedRuntimeSession();
         } catch (Throwable error) {
+            if (networkProxyConfig != null && !networkProxyConfig.delete())
+                android.util.Log.w("J2MEX", "Could not remove temporary network settings");
             runtimeHostExited = true;
             Thread reader = frameReaderThread;
             if (sharedFramebuffer != null && (reader == null || !reader.isAlive())) {
@@ -5056,6 +6804,24 @@ public class RuntimeActivity extends LocalizedActivity {
             appendError(error);
             clearEndedRuntimeSession();
         }
+    }
+
+    private File runtimeWorkDirectory() {
+        String jarPath = getIntent().getStringExtra("jar");
+        File jar = jarPath == null ? null : new File(jarPath);
+        File jarParent = jar == null ? null : jar.getParentFile();
+        return jarParent == null
+                ? new File(getFilesDir(), "failed-launch-data")
+                : new File(jarParent, "data");
+    }
+
+    private long elapsedSinceLaunchRequest(long finishedAtUptimeMs) {
+        return elapsedSince(launchRequestUptimeMs, finishedAtUptimeMs);
+    }
+
+    private static long elapsedSince(long startedAtUptimeMs, long finishedAtUptimeMs) {
+        return startedAtUptimeMs > 0L
+                ? Math.max(0L, finishedAtUptimeMs - startedAtUptimeMs) : -1L;
     }
 
     private void clearEndedRuntimeSession() {
@@ -5362,6 +7128,8 @@ public class RuntimeActivity extends LocalizedActivity {
                     int type = incoming.readInt();
                     if (type == 1) {
                         int width = incoming.readInt(), height = incoming.readInt();
+                        boolean canvasResolutionChanged =
+                                width != lastFrameWidth || height != lastFrameHeight;
                         long readStarted = System.nanoTime();
                         int frameSequence = sharedPixelBuffer == null ? 0 : incoming.readInt();
                         if (width < 1 || height < 1
@@ -5423,9 +7191,27 @@ public class RuntimeActivity extends LocalizedActivity {
                         }
                         if (canvasDecoration != null)
                             canvasDecoration.setSourceSize(width, height);
+                        if (videoOutput != null
+                                && (frameCount == 0 || canvasResolutionChanged))
+                            runOnUiThread(() -> {
+                                if (videoOutput != null) videoOutput.updateLayout();
+                            });
                         if (sharedPixelBuffer != null)
                             send(FramebufferProtocol.FRAME_ACK_COMMAND, frameSequence);
                         frameCount++;
+                        if (!startupFrameTimingLogged) {
+                            startupFrameTimingLogged = true;
+                            long firstFrameUptimeMs = SystemClock.elapsedRealtime();
+                            appendSessionLog("[startup-timing] phase=android-first-frame"
+                                    + " requestToFrameMs="
+                                    + elapsedSinceLaunchRequest(firstFrameUptimeMs)
+                                    + " activityToFrameMs="
+                                    + elapsedSince(runtimeActivityCreatedUptimeMs,
+                                            firstFrameUptimeMs)
+                                    + " nativeToFrameMs="
+                                    + elapsedSince(nativeHostStartedUptimeMs,
+                                            firstFrameUptimeMs));
+                        }
                         if (!initialDisplayReady && awaitingInitialCanvasFrame
                                 && frameCount > initialCanvasFrameBaseline) {
                             awaitingInitialCanvasFrame = false;
@@ -5585,7 +7371,15 @@ public class RuntimeActivity extends LocalizedActivity {
                                         + " player=" + playerId + " number=" + number + " flags=" + flags);
                             } catch (IOException error) { appendError(error); }
                         }
-                        if (audio != null) audio.handle(action, playerId, text, extra, value, number, flags);
+                        if (action == AudioProtocol.VIDEO_CONTROL) {
+                            if (videoOutput != null)
+                                videoOutput.handle(playerId, text, extra);
+                        } else {
+                            if (action == AudioProtocol.RELEASE && videoOutput != null)
+                                videoOutput.hidePlayer(playerId);
+                            if (audio != null)
+                                audio.handle(action, playerId, text, extra, value, number, flags);
+                        }
                     } else if (type == RuntimeHostProtocol.HOTSPOT_MEMORY_RESPONSE) {
                         long usedBytes = Math.max(0L, incoming.readLong());
                         long maxBytes = Math.max(0L, incoming.readLong());
@@ -5745,6 +7539,207 @@ public class RuntimeActivity extends LocalizedActivity {
             SessionLog.append(sessionLogRoot(), line);
         } catch (IOException error) {
             android.util.Log.w("FreeJ2ME", "Cannot append runtime diagnostic log", error);
+        }
+    }
+
+    private void appendControllerInputConfiguration() {
+        if (!debugLogsEnabled || !sessionLogStarted) return;
+        StringBuilder mappings = new StringBuilder();
+        for (int index = 0; physicalKeyMappings != null
+                && index < physicalKeyMappings.size(); index++) {
+            int input = physicalKeyMappings.keyAt(index);
+            if (!isDpadKeyCode(input) && !GamepadAxisInput.isAxisKeyCode(input)) continue;
+            if (mappings.length() > 0) mappings.append(", ");
+            int target = physicalKeyMappings.valueAt(index);
+            mappings.append(controllerInputName(input)).append("->")
+                    .append(PhysicalKeyMapping.targetLabel(this, target))
+                    .append('(').append(target).append(')');
+        }
+        appendSessionLog("[controller-input-config] capture=enabled eventClock=uptimeMillis"
+                + " startWallMs=" + System.currentTimeMillis()
+                + " startUptimeMs=" + SystemClock.uptimeMillis()
+                + " numericSeparation="
+                + BuildConfig.SEPARATE_PHYSICAL_KEYPAD_DIRECTIONS
+                + " duplicateDpadFilter=" + BuildConfig.SUPPRESS_ANALOG_DPAD_DUPLICATES
+                + " duplicateDpadGraceMs="
+                + AnalogDpadDuplicatePolicy.RELEASE_GRACE_MS
+                + " mappings={" + mappings + "}");
+    }
+
+    private boolean isDpadKeyCode(int keyCode) {
+        return keyCode == KeyEvent.KEYCODE_DPAD_UP
+                || keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+                || keyCode == KeyEvent.KEYCODE_DPAD_LEFT
+                || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
+                || keyCode == KeyEvent.KEYCODE_DPAD_CENTER;
+    }
+
+    private boolean isControllerKeyEvent(KeyEvent event) {
+        if (event == null) return false;
+        InputDevice device = event.getDevice();
+        int sources = device == null ? event.getSource() : device.getSources();
+        return event.isFromSource(InputDevice.SOURCE_GAMEPAD)
+                || event.isFromSource(InputDevice.SOURCE_DPAD)
+                || (sources & InputDevice.SOURCE_CLASS_JOYSTICK)
+                        == InputDevice.SOURCE_CLASS_JOYSTICK
+                || (sources & InputDevice.SOURCE_GAMEPAD)
+                        == InputDevice.SOURCE_GAMEPAD;
+    }
+
+    private String controllerInputName(int inputCode) {
+        switch (inputCode) {
+            case HAT_UP_INPUT: return "HAT_UP";
+            case HAT_DOWN_INPUT: return "HAT_DOWN";
+            case HAT_LEFT_INPUT: return "HAT_LEFT";
+            case HAT_RIGHT_INPUT: return "HAT_RIGHT";
+            default:
+                String axisName = GamepadAxisInput.keyLabel(this, inputCode);
+                if (axisName != null) return axisName;
+                if (inputCode >= 0) return KeyEvent.keyCodeToString(inputCode);
+                return Integer.toString(inputCode);
+        }
+    }
+
+    private String formatControllerInputStates(Set<Integer> inputs) {
+        if (inputs == null || inputs.isEmpty()) return "none";
+        ArrayList<Integer> ordered = new ArrayList<>(inputs);
+        Collections.sort(ordered);
+        StringBuilder text = new StringBuilder();
+        for (int input : ordered) {
+            if (text.length() > 0) text.append(',');
+            int target = targetForControllerAxisInput(input);
+            text.append(controllerInputName(input)).append('[').append(input).append("]->")
+                    .append(target == 0 ? "unmapped"
+                            : PhysicalKeyMapping.targetLabel(this, target) + "(" + target + ")");
+        }
+        return text.toString();
+    }
+
+    private String formatControllerAxisValues(MotionEvent event) {
+        InputDevice device = event.getDevice();
+        if (device == null) return "unavailable";
+        StringBuilder values = new StringBuilder();
+        HashSet<Integer> seenAxes = new HashSet<>();
+        for (InputDevice.MotionRange range : device.getMotionRanges()) {
+            int axis = range.getAxis();
+            if (!seenAxes.add(axis)) continue;
+            if (values.length() > 0) values.append(',');
+            values.append(MotionEvent.axisToString(axis)).append('=')
+                    .append(String.format(Locale.US, "%.3f", event.getAxisValue(axis)));
+        }
+        return values.length() == 0 ? "no-motion-ranges" : values.toString();
+    }
+
+    private void recordControllerDeviceInfo(InputDevice device, int source, long eventTime) {
+        if (!debugLogsEnabled || !sessionLogStarted || device == null) return;
+        synchronized (controllerInputTraceLock) {
+            if (!controllerTraceDevicesLogged.add(device.getId())) return;
+        }
+        StringBuilder ranges = new StringBuilder();
+        HashSet<Integer> seenAxes = new HashSet<>();
+        for (InputDevice.MotionRange range : device.getMotionRanges()) {
+            if (!seenAxes.add(range.getAxis())) continue;
+            if (ranges.length() > 0) ranges.append(',');
+            ranges.append(MotionEvent.axisToString(range.getAxis()))
+                    .append("[min=").append(String.format(Locale.US, "%.3f", range.getMin()))
+                    .append(",max=").append(String.format(Locale.US, "%.3f", range.getMax()))
+                    .append(",flat=").append(String.format(Locale.US, "%.3f", range.getFlat()))
+                    .append(']');
+        }
+        appendControllerInputTrace("[controller-device] t=" + eventTime
+                + " id=" + device.getId()
+                + " name=" + device.getName()
+                + " vendor=" + device.getVendorId()
+                + " product=" + device.getProductId()
+                + " deviceSources=0x" + Integer.toHexString(device.getSources())
+                + " eventSource=0x" + Integer.toHexString(source)
+                + " ranges={" + ranges + "}");
+    }
+
+    private void appendControllerInputTrace(String line) {
+        if (!debugLogsEnabled || !sessionLogStarted || line == null) return;
+        synchronized (controllerInputTraceLock) {
+            controllerInputTrace.addLast(line);
+            while (controllerInputTrace.size() > MAX_CONTROLLER_INPUT_TRACE_EVENTS)
+                controllerInputTrace.removeFirst();
+        }
+    }
+
+    private void recordControllerMotionTrace(
+            MotionEvent event, Set<Integer> before, Set<Integer> after, boolean handled) {
+        if (!debugLogsEnabled || !sessionLogStarted || event == null
+                || !GamepadAxisInput.isGamepadEvent(event)) return;
+        InputDevice device = event.getDevice();
+        if (device == null) return;
+        recordControllerDeviceInfo(device, event.getSource(), event.getEventTime());
+        appendControllerInputTrace("[controller-motion] t=" + event.getEventTime()
+                + " action=" + MotionEvent.actionToString(event.getActionMasked())
+                + " device=" + device.getId()
+                + " source=0x" + Integer.toHexString(event.getSource())
+                + " axes={" + formatControllerAxisValues(event) + "}"
+                + " trackedBefore={" + formatControllerInputStates(before) + "}"
+                + " trackedAfter={" + formatControllerInputStates(after) + "}"
+                + " handled=" + handled);
+    }
+
+    private void recordControllerKeyTrace(
+            KeyEvent event, String action, boolean suppressed, int mappedCode) {
+        if (!debugLogsEnabled || !sessionLogStarted || !isControllerKeyEvent(event)) return;
+        InputDevice device = event.getDevice();
+        recordControllerDeviceInfo(device, event.getSource(), event.getEventTime());
+        Set<Integer> active = device == null ? null : controllerAxisInputs.get(device.getId());
+        String mapped = mappedCode == 0 ? "unmapped"
+                : PhysicalKeyMapping.targetLabel(this, mappedCode) + "(" + mappedCode + ")";
+        appendControllerInputTrace("[controller-key] t=" + event.getEventTime()
+                + " action=" + action
+                + " device=" + event.getDeviceId()
+                + " source=0x" + Integer.toHexString(event.getSource())
+                + " key=" + KeyEvent.keyCodeToString(event.getKeyCode())
+                + "(" + event.getKeyCode() + ")"
+                + " scanCode=" + event.getScanCode()
+                + " repeat=" + event.getRepeatCount()
+                + " mapped=" + mapped
+                + " suppressed=" + suppressed
+                + " trackedAxes={" + formatControllerInputStates(active) + "}");
+        if (event.getRepeatCount() == 0 || event.getAction() == KeyEvent.ACTION_UP)
+            flushControllerInputTraceToSessionLog();
+    }
+
+    private void flushControllerInputTraceToSessionLog() {
+        if (!debugLogsEnabled || !sessionLogStarted) return;
+        ArrayList<String> lines = new ArrayList<>();
+        synchronized (controllerInputTraceLock) {
+            while (!controllerInputTrace.isEmpty())
+                lines.add(controllerInputTrace.removeFirst());
+        }
+        if (lines.isEmpty()) return;
+        File logRoot = sessionLogRoot();
+        try {
+            lastControllerInputTraceWrite = controllerInputLogWriter.submit(() -> {
+                try {
+                    SessionLog.appendBatch(logRoot, lines);
+                } catch (IOException error) {
+                    android.util.Log.w("FreeJ2ME",
+                            "Cannot append controller input trace", error);
+                }
+            });
+        } catch (RejectedExecutionException error) {
+            android.util.Log.w("FreeJ2ME",
+                    "Controller input trace writer is no longer available", error);
+        }
+    }
+
+    private void flushAndWaitForControllerInputTrace() {
+        flushControllerInputTraceToSessionLog();
+        Future<?> write = lastControllerInputTraceWrite;
+        if (write == null) return;
+        try {
+            write.get(2, TimeUnit.SECONDS);
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException | TimeoutException error) {
+            android.util.Log.w("FreeJ2ME",
+                    "Controller input trace did not finish before log export", error);
         }
     }
 
@@ -6442,9 +8437,80 @@ public class RuntimeActivity extends LocalizedActivity {
         });
     }
     private void key(int code, boolean down) {
+        key(code, down, false);
+    }
+
+    private void key(int code, boolean down, boolean physical) {
         if (overlays != null && overlays.key(code, down)) return;
-        if (down) { if (heldKeys.add(code)) send(1, code); }
-        else if (heldKeys.remove(code)) send(2, code);
+        dispatchKey(code, down, physical ? heldPhysicalKeys : heldVirtualKeys,
+                physical ? RuntimeHostProtocol.PHYSICAL_KEY_PRESSED : 1);
+    }
+
+    private void dispatchKey(int code, boolean down, Set<Integer> sourceKeys, int command) {
+        synchronized (heldKeyLock) {
+            if (down) {
+                if (!sourceKeys.add(code)) return;
+                if (heldKeys.add(code)) {
+                    heldKeyPressCommands.put(code, command);
+                    send(command, code);
+                }
+                return;
+            }
+            if (!sourceKeys.remove(code)
+                    || heldPhysicalKeys.contains(code) || heldVirtualKeys.contains(code)
+                    || heldAutoKeys.contains(code)
+                    || !heldKeys.remove(code)) return;
+            Integer pressCommand = heldKeyPressCommands.remove(code);
+            int releaseCommand = pressCommand == null ? 2
+                    : pressCommand == RuntimeHostProtocol.PHYSICAL_KEY_PRESSED
+                            ? RuntimeHostProtocol.PHYSICAL_KEY_RELEASED : 2;
+            send(releaseCommand, code);
+        }
+    }
+
+    private void releaseForegroundHeldKeys() {
+        synchronized (heldKeyLock) {
+            Set<Integer> foregroundKeys = new HashSet<>(heldPhysicalKeys);
+            foregroundKeys.addAll(heldVirtualKeys);
+            for (int code : foregroundKeys) {
+                if (heldAutoKeys.contains(code)) continue;
+                if (!heldKeys.remove(code)) continue;
+                Integer pressCommand = heldKeyPressCommands.remove(code);
+                int releaseCommand = pressCommand == null ? 2
+                        : pressCommand == RuntimeHostProtocol.PHYSICAL_KEY_PRESSED
+                                ? RuntimeHostProtocol.PHYSICAL_KEY_RELEASED : 2;
+                send(releaseCommand, code);
+            }
+            heldPhysicalKeys.clear();
+            heldVirtualKeys.clear();
+        }
+        physicalInputEvents.clear();
+        physicalInputCounts.clear();
+        controllerAxisInputs.clear();
+        controllerAxisReleaseTimes.clear();
+        suppressedControllerKeyEvents.clear();
+    }
+
+    private void releaseAllHeldKeys() {
+        synchronized (heldKeyLock) {
+            for (int code : new HashSet<>(heldKeys)) {
+                Integer pressCommand = heldKeyPressCommands.remove(code);
+                int releaseCommand = pressCommand == null ? 2
+                        : pressCommand == RuntimeHostProtocol.PHYSICAL_KEY_PRESSED
+                                ? RuntimeHostProtocol.PHYSICAL_KEY_RELEASED : 2;
+                send(releaseCommand, code);
+            }
+            heldKeys.clear();
+            heldPhysicalKeys.clear();
+            heldVirtualKeys.clear();
+            heldAutoKeys.clear();
+            heldKeyPressCommands.clear();
+        }
+        physicalInputEvents.clear();
+        physicalInputCounts.clear();
+        controllerAxisInputs.clear();
+        controllerAxisReleaseTimes.clear();
+        suppressedControllerKeyEvents.clear();
     }
     private void showNativeScreen(NativeScreen snapshot) {
         if (stopping || isDestroyed()) return;
@@ -6454,10 +8520,7 @@ public class RuntimeActivity extends LocalizedActivity {
             boolean gameplayVisible = gamePane.getVisibility() == View.VISIBLE;
             runtimeCommandPopupPriming = gameplayVisible;
             boolean sourcePrimed = gameplayVisible && primeRuntimeGlassFrameSource();
-            for (int code : new HashSet<>(heldKeys)) {
-                heldKeys.remove(code); send(2, code);
-            }
-            physicalKeyEvents.clear();
+            releaseAllHeldKeys();
             View commandAnchor = leftSoftKeyAnchor != null && leftSoftKeyAnchor.isShown()
                     ? leftSoftKeyAnchor : root;
             showCommandPopupAfterSourceFrame(snapshot, commandAnchor,
@@ -6474,8 +8537,7 @@ public class RuntimeActivity extends LocalizedActivity {
         updateNativeGlassVisibility(nativeMode || textInputPanel != null);
         if (nativeMode) {
             if (gamepadControls != null) gamepadControls.cancelActiveTouches();
-            for (int code : new HashSet<>(heldKeys)) key(code, false);
-            physicalKeyEvents.clear();
+            releaseAllHeldKeys();
             dismissTextInput();
             gamePane.setVisibility(View.GONE);
             nativeScreen.setVisibility(View.VISIBLE);
@@ -6509,6 +8571,7 @@ public class RuntimeActivity extends LocalizedActivity {
                 case AudioProtocol.COMPLETED: state = "completed"; break;
                 case AudioProtocol.ERROR: state = "decoder error"; break;
                 case AudioProtocol.SEEK_COMPLETE: state = "seek-complete"; break;
+                case AudioProtocol.VIDEO_SIZE: state = "video-size"; break;
                 default: state = "event-" + event;
             }
             try {
@@ -6595,10 +8658,19 @@ public class RuntimeActivity extends LocalizedActivity {
                     sendTextInputResult(requestId, text, commandIndex);
                     dismissTextInput();
                 }
+
+                public void cancel() {
+                    if (textInputRequestId != requestId) return;
+                    sendTextInputCancel(requestId);
+                    dismissTextInput();
+                }
             }, root);
+            textInputPanel.setCommandPopupDimHost(root,
+                    (source, amount) -> updateRuntimePopupSystemBarDim(source, amount));
             applyStatusBarPreference();
             FrameLayout.LayoutParams inputParams = new FrameLayout.LayoutParams(-1, -1);
-            inputParams.topMargin = 0;
+            inputParams.topMargin =
+                    Math.max(visibleStatusBarInsetTop, cutoutSafeInsetTop);
             root.addView(textInputPanel, inputParams);
             root.requestApplyInsets();
             updateFpsOverlayVisibility();
@@ -6636,27 +8708,262 @@ public class RuntimeActivity extends LocalizedActivity {
         updateFpsOverlayVisibility();
         updateCanvasLayout();
     }
+
+    private void sendTextInputCancel(int requestId) {
+        if (commands == null || sender.isShutdown()) return;
+        sender.execute(() -> {
+            try {
+                DataOutputStream stream = commands;
+                if (stream == null) return;
+                stream.writeByte(8);
+                stream.writeInt(requestId);
+                stream.flush();
+            } catch (IOException error) {
+                if (!stopping) update("Không hủy được nội dung nhập: " + error);
+            }
+        });
+    }
     private int code(KeyEvent event) {
         return PhysicalKeyMapping.codeForEvent(physicalKeyMappings, event);
     }
+
     private long physicalKeyIdentity(KeyEvent event) {
         return ((long) event.getDeviceId() << 32) | (event.getKeyCode() & 0xffffffffL);
     }
+
+    private void pressPhysicalInput(long identity, int code) {
+        if (code == 0 || physicalInputEvents.containsKey(identity)) return;
+        physicalInputEvents.put(identity, code);
+        int count = physicalInputCounts.getOrDefault(code, 0);
+        physicalInputCounts.put(code, count + 1);
+        if (count == 0) key(code, true, true);
+    }
+
+    private boolean releasePhysicalInput(long identity) {
+        Integer code = physicalInputEvents.remove(identity);
+        if (code == null) return false;
+        int count = physicalInputCounts.getOrDefault(code, 0);
+        if (count <= 1) {
+            physicalInputCounts.remove(code);
+            key(code, false, true);
+        } else {
+            physicalInputCounts.put(code, count - 1);
+        }
+        return true;
+    }
+
+    private static final int HAT_UP_INPUT = -201;
+    private static final int HAT_DOWN_INPUT = -202;
+    private static final int HAT_LEFT_INPUT = -203;
+    private static final int HAT_RIGHT_INPUT = -204;
+
+    private long controllerAxisIdentity(int deviceId, int inputCode) {
+        long input = 0x40000000L + (inputCode & 0x3fffffffL);
+        return ((long) deviceId << 32) | input;
+    }
+
+    private int targetForControllerAxisInput(int inputCode) {
+        switch (inputCode) {
+            case HAT_UP_INPUT: return physicalKeyMappings.get(KeyEvent.KEYCODE_DPAD_UP, 0);
+            case HAT_DOWN_INPUT:
+                return physicalKeyMappings.get(KeyEvent.KEYCODE_DPAD_DOWN, 0);
+            case HAT_LEFT_INPUT:
+                return physicalKeyMappings.get(KeyEvent.KEYCODE_DPAD_LEFT, 0);
+            case HAT_RIGHT_INPUT:
+                return physicalKeyMappings.get(KeyEvent.KEYCODE_DPAD_RIGHT, 0);
+            default: return physicalKeyMappings.get(inputCode, 0);
+        }
+    }
+
+    private boolean updateControllerAxisInputs(MotionEvent event) {
+        if (event.getActionMasked() != MotionEvent.ACTION_MOVE
+                && event.getActionMasked() != MotionEvent.ACTION_CANCEL)
+            return false;
+        if (!GamepadAxisInput.isGamepadEvent(event)) return false;
+        InputDevice device = event.getDevice();
+        if (device == null) return false;
+
+        Set<Integer> active = new HashSet<>();
+        for (int inputCode : GamepadAxisInput.activeKeyCodes(event))
+            active.add(inputCode);
+        if (event.getActionMasked() != MotionEvent.ACTION_CANCEL) {
+            float hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X);
+            float hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y);
+            if (hatY <= -0.5f) active.add(HAT_UP_INPUT);
+            if (hatY >= 0.5f) active.add(HAT_DOWN_INPUT);
+            if (hatX <= -0.5f) active.add(HAT_LEFT_INPUT);
+            if (hatX >= 0.5f) active.add(HAT_RIGHT_INPUT);
+        }
+
+        int deviceId = device.getId();
+        Set<Integer> previous = controllerAxisInputs.get(deviceId);
+        if (previous == null) previous = new HashSet<>();
+        boolean handled = false;
+        for (int inputCode : previous) {
+            if (active.contains(inputCode)) continue;
+            if (isAnalogStickDirectionInput(inputCode)) {
+                controllerAxisReleaseTimes
+                        .computeIfAbsent(deviceId, ignored -> new HashMap<>())
+                        .put(inputCode, event.getEventTime());
+            }
+            long identity = controllerAxisIdentity(deviceId, inputCode);
+            handled |= releasePhysicalInput(identity);
+        }
+        for (int inputCode : active) {
+            if (previous.contains(inputCode)) continue;
+            int target = targetForControllerAxisInput(inputCode);
+            if (target == 0) continue;
+            long identity = controllerAxisIdentity(deviceId, inputCode);
+            pressPhysicalInput(identity, target);
+            handled = true;
+        }
+        if (active.isEmpty()) controllerAxisInputs.remove(deviceId);
+        else controllerAxisInputs.put(deviceId, active);
+        return handled;
+    }
+
+    private boolean isAnalogStickDirectionInput(int inputCode) {
+        return inputCode == GamepadAxisInput.LEFT_STICK_UP
+                || inputCode == GamepadAxisInput.LEFT_STICK_DOWN
+                || inputCode == GamepadAxisInput.LEFT_STICK_LEFT
+                || inputCode == GamepadAxisInput.LEFT_STICK_RIGHT
+                || inputCode == GamepadAxisInput.RIGHT_STICK_UP
+                || inputCode == GamepadAxisInput.RIGHT_STICK_DOWN
+                || inputCode == GamepadAxisInput.RIGHT_STICK_LEFT
+                || inputCode == GamepadAxisInput.RIGHT_STICK_RIGHT;
+    }
+
+    private int analogInputForDpadKey(int keyCode) {
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_DPAD_UP: return GamepadAxisInput.LEFT_STICK_UP;
+            case KeyEvent.KEYCODE_DPAD_DOWN: return GamepadAxisInput.LEFT_STICK_DOWN;
+            case KeyEvent.KEYCODE_DPAD_LEFT: return GamepadAxisInput.LEFT_STICK_LEFT;
+            case KeyEvent.KEYCODE_DPAD_RIGHT: return GamepadAxisInput.LEFT_STICK_RIGHT;
+            default: return 0;
+        }
+    }
+
+    private int rightAnalogInputForDpadKey(int keyCode) {
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_DPAD_UP: return GamepadAxisInput.RIGHT_STICK_UP;
+            case KeyEvent.KEYCODE_DPAD_DOWN: return GamepadAxisInput.RIGHT_STICK_DOWN;
+            case KeyEvent.KEYCODE_DPAD_LEFT: return GamepadAxisInput.RIGHT_STICK_LEFT;
+            case KeyEvent.KEYCODE_DPAD_RIGHT: return GamepadAxisInput.RIGHT_STICK_RIGHT;
+            default: return 0;
+        }
+    }
+
+    private int movementTargetForDpadKey(int keyCode) {
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_DPAD_UP: return PhysicalKeyMapping.UP;
+            case KeyEvent.KEYCODE_DPAD_DOWN: return PhysicalKeyMapping.DOWN;
+            case KeyEvent.KEYCODE_DPAD_LEFT: return PhysicalKeyMapping.LEFT;
+            case KeyEvent.KEYCODE_DPAD_RIGHT: return PhysicalKeyMapping.RIGHT;
+            default: return 0;
+        }
+    }
+
+    private int keypadTargetForDpadKey(int keyCode) {
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_DPAD_UP: return '2';
+            case KeyEvent.KEYCODE_DPAD_DOWN: return '8';
+            case KeyEvent.KEYCODE_DPAD_LEFT: return '4';
+            case KeyEvent.KEYCODE_DPAD_RIGHT: return '6';
+            default: return 0;
+        }
+    }
+
+    private boolean shouldSuppressAnalogDpadDuplicate(KeyEvent event) {
+        if (!BuildConfig.SUPPRESS_ANALOG_DPAD_DUPLICATES
+                || event == null || event.getDevice() == null) return false;
+        InputDevice device = event.getDevice();
+        if (device.getId() < 0) return false;
+        boolean controllerKey = event.isFromSource(InputDevice.SOURCE_GAMEPAD)
+                || event.isFromSource(InputDevice.SOURCE_DPAD)
+                || (device.getSources() & InputDevice.SOURCE_CLASS_JOYSTICK)
+                        == InputDevice.SOURCE_CLASS_JOYSTICK;
+        if (!controllerKey) return false;
+
+        int movementTarget = movementTargetForDpadKey(event.getKeyCode());
+        int keypadTarget = keypadTargetForDpadKey(event.getKeyCode());
+        int dpadTarget = physicalKeyMappings.get(event.getKeyCode(), 0);
+        Set<Integer> active = controllerAxisInputs.get(device.getId());
+        int leftStickInput = analogInputForDpadKey(event.getKeyCode());
+        int rightStickInput = rightAnalogInputForDpadKey(event.getKeyCode());
+        Map<Integer, Long> releaseTimes =
+                controllerAxisReleaseTimes.get(device.getId());
+        return isConflictingAnalogDpadPair(
+                        dpadTarget, leftStickInput, movementTarget, keypadTarget,
+                        active, releaseTimes, event.getEventTime())
+                || isConflictingAnalogDpadPair(
+                        dpadTarget, rightStickInput, movementTarget, keypadTarget,
+                        active, releaseTimes, event.getEventTime());
+    }
+
+    private boolean isConflictingAnalogDpadPair(
+            int dpadTarget,
+            int analogInput,
+            int movementTarget,
+            int keypadTarget,
+            Set<Integer> active,
+            Map<Integer, Long> releaseTimes,
+            long eventTime) {
+        if (movementTarget == 0 || keypadTarget == 0 || analogInput == 0) return false;
+        int analogTarget = physicalKeyMappings.get(analogInput, 0);
+        boolean analogActive = active != null && active.contains(analogInput);
+        Long releasedAt = releaseTimes == null ? null : releaseTimes.get(analogInput);
+        return AnalogDpadDuplicatePolicy.shouldSuppress(
+                dpadTarget, analogTarget, movementTarget, keypadTarget,
+                analogActive,
+                releasedAt == null ? Long.MIN_VALUE : releasedAt,
+                eventTime);
+    }
+
+    @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (!nativeVisible && gameSettings != null
+                && GamepadAxisInput.isGamepadEvent(event)
+                && (event.getActionMasked() == MotionEvent.ACTION_MOVE
+                        || event.getActionMasked() == MotionEvent.ACTION_CANCEL)) {
+            InputDevice device = event.getDevice();
+            Set<Integer> before = device == null ? new HashSet<>()
+                    : new HashSet<>(controllerAxisInputs.getOrDefault(
+                            device.getId(), Collections.emptySet()));
+            boolean handled = updateControllerAxisInputs(event);
+            Set<Integer> after = device == null ? Collections.emptySet()
+                    : new HashSet<>(controllerAxisInputs.getOrDefault(
+                            device.getId(), Collections.emptySet()));
+            recordControllerMotionTrace(event, before, after, handled);
+            if (handled) return true;
+        }
+        return super.dispatchGenericMotionEvent(event);
+    }
+
     @Override public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (nativeVisible) return super.onKeyDown(keyCode, event);
         long identity = physicalKeyIdentity(event);
-        Integer held = physicalKeyEvents.get(identity);
-        int code = held == null ? code(event) : held;
-        if (code == 0) return super.onKeyDown(keyCode, event);
-        if (held == null) physicalKeyEvents.put(identity, code);
-        key(code, true); return true;
+        boolean alreadySuppressed = suppressedControllerKeyEvents.contains(identity);
+        boolean suppress = !alreadySuppressed && shouldSuppressAnalogDpadDuplicate(event);
+        int mappedCode = code(event);
+        recordControllerKeyTrace(event, "down", alreadySuppressed || suppress, mappedCode);
+        if (alreadySuppressed) return true;
+        if (suppress) {
+            suppressedControllerKeyEvents.add(identity);
+            return true;
+        }
+        if (physicalInputEvents.containsKey(identity)) return true;
+        if (mappedCode == 0) return super.onKeyDown(keyCode, event);
+        pressPhysicalInput(identity, mappedCode);
+        return true;
     }
+
     @Override public boolean onKeyUp(int keyCode, KeyEvent event) {
         if (nativeVisible) return super.onKeyUp(keyCode, event);
-        Integer held = physicalKeyEvents.remove(physicalKeyIdentity(event));
-        int code = held == null ? code(event) : held;
-        if (code == 0) return super.onKeyUp(keyCode, event);
-        key(code, false); return true;
+        long identity = physicalKeyIdentity(event);
+        boolean wasSuppressed = suppressedControllerKeyEvents.contains(identity);
+        recordControllerKeyTrace(event, "up", wasSuppressed, code(event));
+        if (suppressedControllerKeyEvents.remove(identity)) return true;
+        return releasePhysicalInput(identity)
+                || super.onKeyUp(keyCode, event);
     }
     @Override protected void onResume() {
         super.onResume();
@@ -6667,6 +8974,10 @@ public class RuntimeActivity extends LocalizedActivity {
         sessionOverviewOpening = false;
         sessionOverviewLaunched = false;
         sessionOverviewTimeout = null;
+        if (autoClickHiddenForOverview && autoClickOverlay != null) {
+            autoClickHiddenForOverview = false;
+            autoClickOverlay.setVisibility(View.VISIBLE);
+        }
         backgroundTransitionPending = false;
         sessionVisible = !stopping;
         PowerManager powerManager =
@@ -6817,6 +9128,12 @@ public class RuntimeActivity extends LocalizedActivity {
                 updateCanvasLayout();
                 if (edgeMenu != null) edgeMenu.refreshForCurrentViewport();
                 resizeResponsiveDialogs();
+                // An open keyboard keeps the previous orientation until input restarts.
+                View focused = getCurrentFocus();
+                InputMethodManager inputManager =
+                        (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                if (focused instanceof EditText && focused != keyboardInput
+                        && inputManager != null) inputManager.restartInput(focused);
                 root.postOnAnimation(() -> {
                     if (overlays == null) return;
                     View commandAnchor = leftSoftKeyAnchor != null
@@ -6824,8 +9141,7 @@ public class RuntimeActivity extends LocalizedActivity {
                     overlays.refreshForCurrentViewport(commandAnchor,
                             commandPopupBottomInset(),
                             gamePane.getVisibility() == View.VISIBLE,
-                            Math.max(cutoutSafeInsetLeft, navigationBarInsetLeft),
-                            CutoutSafeArea.isDisplayWiderThan16By9(this));
+                            Math.max(cutoutSafeInsetLeft, navigationBarInsetLeft));
                     if (nativeScreen != null)
                         nativeScreen.refreshCommandMenuForCurrentViewport();
                 });
@@ -6848,12 +9164,18 @@ public class RuntimeActivity extends LocalizedActivity {
         if (textInputPanel == null) hideGameKeyboard();
         if (screen instanceof ShaderFrameView) ((ShaderFrameView)screen).onPause();
         if (gamepadControls != null) gamepadControls.cancelActiveTouches();
+        if (!shouldKeepRuntimeInBackground()) stopAutoClick();
+        else if (autoClickOverlay != null
+                && autoClickOverlay.getVisibility() == View.VISIBLE) {
+            autoClickHiddenForOverview = true;
+            autoClickOverlay.setVisibility(View.GONE);
+        }
+        userTouchingCanvas = false;
         if (displayManager != null && displayListenerRegistered) {
             displayManager.unregisterDisplayListener(displayListener);
             displayListenerRegistered = false;
         }
-        for (int code : new HashSet<>(heldKeys)) key(code, false);
-        physicalKeyEvents.clear();
+        releaseForegroundHeldKeys();
         super.onPause();
     }
 
@@ -6927,6 +9249,11 @@ public class RuntimeActivity extends LocalizedActivity {
     private void openSessionManager() {
         if (sessionOverviewOpening) return;
         sessionOverviewOpening = true;
+        // Keep the automation alive for this session, but hide its button from the preview.
+        if (autoClickOverlay != null && autoClickOverlay.getVisibility() == View.VISIBLE) {
+            autoClickHiddenForOverview = true;
+            autoClickOverlay.setVisibility(View.GONE);
+        }
         if (edgeMenu != null) {
             edgeMenu.closeMenu();
             edgeMenu.setVisibility(View.GONE);
@@ -7051,7 +9378,7 @@ public class RuntimeActivity extends LocalizedActivity {
                 dp(AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP),
                 dp(AppPopupDimensions.PANEL_BOTTOM_PADDING_DP));
         panel.setBackground(roundDrawable(EDGE_PANEL_COLOR, dp(24),
-                EDGE_PANEL_STROKE_COLOR));
+                Color.TRANSPARENT));
 
         TextView title = runtimeSettingsText("Thoát game?", 18, UI_TEXT);
         styleRuntimePopupTitle(title);
@@ -7062,19 +9389,11 @@ public class RuntimeActivity extends LocalizedActivity {
                 AppPopupDimensions.POPUP_DESCRIPTION_TEXT_SIZE_SP, UI_MUTED);
         addRuntimePopupDescription(panel, message);
 
-        LinearLayout actions = new LinearLayout(this);
-        actions.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams actionsParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        actionsParams.topMargin = dp(AppPopupDimensions.SECTION_GAP_DP);
-        panel.addView(actions, actionsParams);
         TextView cancel = dialogAction(AppLocalization.text(this, "Hủy"));
         TextView confirm = primaryDialogAction(AppLocalization.text(this, "Thoát"));
         cancel.setTextColor(UI_MUTED);
         confirm.setTextColor(UI_ACCENT);
-        actions.addView(cancel);
-        actions.addView(new View(this), new LinearLayout.LayoutParams(0, dp(1), 1f));
-        actions.addView(confirm);
+        addEdgeSwipePopupFooter(panel, null, cancel, confirm);
 
         dialog.setContentView(panel);
         dialog.setCancelable(true);
@@ -7083,8 +9402,8 @@ public class RuntimeActivity extends LocalizedActivity {
         showRuntimeDialog(dialog);
         registerResponsiveDialog(dialog,
                 () -> setDialogWindowSize(dialog,
-                        AppPopupDimensions.PORTRAIT_DIALOG_SIDE_MARGIN_DP,
-                        AppPopupDimensions.COMPACT_DIALOG_MAX_WIDTH_DP,
+                        AppPopupDimensions.RUNTIME_DIALOG_SIDE_MARGIN_DP,
+                        AppPopupDimensions.WIDE_DIALOG_MAX_WIDTH_DP,
                         ViewGroup.LayoutParams.WRAP_CONTENT),
                 null);
         cancel.setOnClickListener(view -> dialog.dismiss());
@@ -7096,10 +9415,15 @@ public class RuntimeActivity extends LocalizedActivity {
 
     private void stopGame() {
         if (stopping) return;
+        appendSessionLog("[runtime-stop] user-confirmed at=" + System.currentTimeMillis());
         send(9); stopping = true; update("Đang dừng MIDlet…");
         new Handler(Looper.getMainLooper()).postDelayed(this::finish, 350);
     }
     @Override public void onBackPressed() {
+        if (textInputPanel != null) {
+            textInputPanel.handleSystemBack();
+            return;
+        }
         if (edgeMenu != null) {
             edgeMenu.toggleMenu();
             return;
@@ -7137,7 +9461,11 @@ public class RuntimeActivity extends LocalizedActivity {
             return;
         }
         if (request == HostFiles.EXPORT_LOG && result == RESULT_OK && data != null && data.getData() != null) {
-            try { HostFiles.exportLog(this, data.getData()); update("Đã lưu log."); }
+            try {
+                flushAndWaitForControllerInputTrace();
+                HostFiles.exportLog(this, data.getData());
+                update("Đã lưu log.");
+            }
             catch (IOException error) { update("Không xuất được log: " + error); }
         }
     }
@@ -7166,7 +9494,18 @@ public class RuntimeActivity extends LocalizedActivity {
     }
     @Override protected void onDestroy() {
         backgroundServiceHandler.removeCallbacks(memoryDiagnosticsRunnable);
+        stopAutoClick();
+        if (autoClickThread != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR2)
+                autoClickThread.quitSafely();
+            else
+                autoClickThread.quit();
+            autoClickThread = null;
+            autoClickHandler = null;
+        }
         recordRuntimeState("onDestroy");
+        flushAndWaitForControllerInputTrace();
+        controllerInputLogWriter.shutdown();
         restoreDiagnosticCrashHandler();
         if (gameplayBackdropView != null) gameplayBackdropView.clear();
         gameplayBackdropWorker.shutdownNow();
@@ -7215,6 +9554,7 @@ public class RuntimeActivity extends LocalizedActivity {
         }
         super.onDestroy();
         if (overlays != null) overlays.clear();
+        if (videoOutput != null) videoOutput.close();
         if (audio != null) audio.close();
         if (isFinishing()) {
             if (!runtimeHostExited) {

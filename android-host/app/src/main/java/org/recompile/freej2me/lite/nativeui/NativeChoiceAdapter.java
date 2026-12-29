@@ -59,6 +59,9 @@ final class NativeChoiceAdapter extends BaseAdapter {
         focusedRowId = rowId;
         notifyDataSetChanged();
     }
+    static boolean shouldHighlightFocusedRow(int choiceType) {
+        return choiceType == NativeScreen.IMPLICIT;
+    }
     @Override public int getCount() { return items.size(); }
     @Override public NativeScreen.Entry getItem(int position) { return items.get(position); }
     @Override public long getItemId(int position) { return getItem(position).id; }
@@ -114,8 +117,9 @@ final class NativeChoiceAdapter extends BaseAdapter {
         text.setCompoundDrawables(icon(parent.getContext(), item.image, 32), null, null, null);
         text.setTextColor(NativeUiStyle.primaryText(parent.getContext()));
         text.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
-        if (item.id == focusedRowId || item.id == contextMenuRowId) {
-            text.setBackground(NativeUiStyle.activeListRow(parent.getContext()));
+        if (shouldHighlightFocusedRow(type)
+                && (item.id == focusedRowId || item.id == contextMenuRowId)) {
+            text.setBackground(NativeUiStyle.focusedListRow(parent.getContext()));
         } else {
             text.setBackgroundColor(Color.TRANSPARENT);
         }

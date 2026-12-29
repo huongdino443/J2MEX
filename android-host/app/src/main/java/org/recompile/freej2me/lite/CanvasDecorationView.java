@@ -8,7 +8,7 @@ import android.graphics.Path;
 import android.graphics.RectF;
 import android.view.View;
 
-/** Masks the letterbox area with the selected wallpaper and draws the optional outline. */
+/** Fills the letterbox area with the app background or wallpaper and draws the optional outline. */
 final class CanvasDecorationView extends View {
     private static final int FALLBACK_BACKGROUND = Color.rgb(14, 24, 38);
 
@@ -63,9 +63,7 @@ final class CanvasDecorationView extends View {
     }
 
     void refreshBackdropVisibility() {
-        boolean hasWallpaper = wallpaperBackdrop != null
-                && wallpaperBackdrop.hasLoadedWallpaper();
-        setVisibility(enabled || hasWallpaper ? View.VISIBLE : View.GONE);
+        setVisibility(View.VISIBLE);
         invalidate();
     }
 
@@ -73,7 +71,6 @@ final class CanvasDecorationView extends View {
         super.onDraw(canvas);
         LauncherWallpaperView backdrop = wallpaperBackdrop;
         boolean hasWallpaper = backdrop != null && backdrop.hasLoadedWallpaper();
-        if (!enabled && !hasWallpaper) return;
         int width = sourceWidth;
         int height = sourceHeight;
         int viewportWidth = getWidth();

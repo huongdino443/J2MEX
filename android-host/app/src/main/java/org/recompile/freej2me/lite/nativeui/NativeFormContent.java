@@ -15,6 +15,7 @@
 package org.recompile.freej2me.lite.nativeui;
 
 import org.recompile.freej2me.lite.AppLocalization;
+import org.recompile.freej2me.lite.AppPopupDimLayer;
 import android.content.Context;
 import android.app.DatePickerDialog;
 import android.app.TimePickerDialog;
@@ -39,6 +40,8 @@ final class NativeFormContent extends ScrollView {
     private final ItemActions itemAction;
     private final NativeLcdUiView.TextFieldFocusListener textFieldFocusListener;
     private final BlurTarget popupBlurTarget;
+    private FrameLayout choicePopupDimHost;
+    private NativeCommandBar.PopupDimListener choicePopupDimListener;
     private boolean updating;
 
     NativeFormContent(Context context, Runnable changed, ItemActions itemAction,
@@ -73,6 +76,13 @@ final class NativeFormContent extends ScrollView {
         surface.setBackgroundColor(background);
         for (Binding binding : bindings) binding.refreshGlassStyle();
     }
+
+    void setChoicePopupDimHost(FrameLayout host,
+            NativeCommandBar.PopupDimListener listener) {
+        choicePopupDimHost = host;
+        choicePopupDimListener = listener;
+    }
+
     void update(List<NativeScreen.Entry> entries, boolean preserveInput) {
         updating = true;
         try {
@@ -278,10 +288,10 @@ final class NativeFormContent extends ScrollView {
             int verticalInset = NativeUiStyle.dp(getContext(),
                     isButtonItem(entry) || isImageButton(entry) ? 2 : 4);
             container.setPadding(horizontalInset, verticalInset, horizontalInset, verticalInset);
-            label = text("", 12);
+            label = text("", 13);
             label.setTextColor(NativeUiStyle.ACCENT);
-            label.setTypeface(Typeface.MONOSPACE);
-            label.setPadding(0, 0, 0,
+            label.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            label.setPaddingRelative(NativeUiStyle.dp(getContext(), 2), 0, 0,
                     NativeUiStyle.dp(getContext(), 4));
             container.addView(label);
             switch (entry.kind) {
@@ -661,7 +671,7 @@ final class NativeFormContent extends ScrollView {
             if (NativeUiStyle.isFrostedGlassEnabled() && popupBlurTarget != null)
                 options.setBackgroundColor(Color.TRANSPARENT);
             else
-                options.setBackground(NativeUiStyle.menuSurface(getContext()));
+                options.setBackground(NativeUiStyle.commandMenuSurface(getContext()));
             options.setClipToOutline(true);
             options.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
             options.setPadding(NativeUiStyle.dp(getContext(), 1),
@@ -744,7 +754,8 @@ final class NativeFormContent extends ScrollView {
             NativeGlassPopupSurface glass = NativeUiStyle.isFrostedGlassEnabled()
                     && popupBlurTarget != null
                     ? new NativeGlassPopupSurface(getContext(), popupBlurTarget, options,
-                            NativeUiStyle.MENU_RADIUS_DP) : null;
+                            NativeUiStyle.MENU_RADIUS_DP, true,
+                            org.recompile.freej2me.lite.GlassEffectLevels.LEVEL_2, false) : null;
             PopupWindow window = new PopupWindow(glass == null ? options : glass,
                     width, height, true);
             choicePopup = window;
@@ -753,17 +764,36 @@ final class NativeFormContent extends ScrollView {
             window.setAnimationStyle(openAbove
                     ? R.style.NativeChoiceDropdownAnimationUp
                     : R.style.NativeChoiceDropdownAnimationDown);
-            window.setElevation(NativeUiStyle.dp(getContext(), 8));
+            window.setElevation(0);
             window.setOutsideTouchable(true);
             window.setInputMethodMode(PopupWindow.INPUT_METHOD_NOT_NEEDED);
             window.setClippingEnabled(true);
+            AppPopupDimLayer choiceDim = choicePopupDimHost == null ? null
+                    : new AppPopupDimLayer(getContext(), 0x94000000,
+                            NativeUiStyle.MENU_RADIUS_DP);
             window.setOnDismissListener(() -> {
+                if (choiceDim != null) {
+                    choiceDim.detach();
+                    if (choiceDim.getParent() instanceof ViewGroup)
+                        ((ViewGroup) choiceDim.getParent()).removeView(choiceDim);
+                }
+                if (choicePopupDimListener != null)
+                    choicePopupDimListener.onDimChanged(window, 0f);
                 if (glass != null) glass.stopBlur();
                 if (choicePopup == window) choicePopup = null;
             });
             options.setSelection(focus[0]);
+            if (choiceDim != null) {
+                choiceDim.setOnClickListener(view -> window.dismiss());
+                choicePopupDimHost.addView(choiceDim, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+            }
             window.showAtLocation(popup, Gravity.TOP | Gravity.LEFT,
                     popupWindowLeft, popupWindowTop);
+            if (choiceDim != null) choiceDim.attach(window, choicePopupDimHost);
+            if (choicePopupDimListener != null)
+                choicePopupDimListener.onDimChanged(window, 0.58f);
             options.requestFocus();
             options.setSelection(focus[0]);
         }

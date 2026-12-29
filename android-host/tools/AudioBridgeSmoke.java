@@ -18,8 +18,13 @@ import javax.microedition.media.PlayerListener;
 import javax.microedition.media.control.MIDIControl;
 import javax.microedition.media.control.ToneControl;
 import javax.microedition.media.control.VolumeControl;
+import javax.microedition.media.control.VideoControl;
+import javax.microedition.lcdui.Canvas;
+import javax.microedition.lcdui.Graphics;
 import org.recompile.mobile.AudioBridge;
 import org.recompile.mobile.MIDletLoader;
+import org.recompile.mobile.Mobile;
+import org.recompile.mobile.MobilePlatform;
 import org.recompile.freej2me.protocol.AudioCachePaths;
 
 /** Exercises MMAPI-to-Android audio transport and asynchronous state transitions without device audio. */
@@ -54,6 +59,9 @@ public final class AudioBridgeSmoke {
         require(java.util.Arrays.asList(Manager.getSupportedProtocols("audio/mpeg"))
                         .contains("file"),
                 "advertise local file playback to MIDlets");
+        require(java.util.Arrays.asList(Manager.getSupportedContentTypes("file"))
+                        .contains("video/mp4"),
+                "advertise Android MP4 video playback to MIDlets");
 
         byte[] wav = wave();
         Player player = Manager.createPlayer(new ByteArrayInputStream(wav), "audio/x-wav");
@@ -98,6 +106,36 @@ public final class AudioBridgeSmoke {
         require(lastAction(AudioBridge.LOOP).number == 2, "loop count forwarded");
         require(lastAction(AudioBridge.VOLUME).number == 37 && lastAction(AudioBridge.VOLUME).flags == 1,
                 "volume level and mute forwarded");
+
+        Player videoPlayer = Manager.createPlayer(
+                "file:///freej2me/MediaPlayerPlus/Videos/sample.mp4");
+        VideoControl video = (VideoControl)videoPlayer.getControl("VideoControl");
+        require(video != null, "MP4 locator exposes VideoControl");
+        Mobile.setPlatform(new MobilePlatform(240, 320));
+        video.initDisplayMode(VideoControl.USE_DIRECT_VIDEO, new Canvas() {
+            @Override public int getWidth() { return 240; }
+            @Override public int getHeight() { return 320; }
+            @Override protected void paint(Graphics graphics) { }
+        });
+        video.setDisplayLocation(2, 2);
+        video.setDisplaySize(236, 246);
+        video.setVisible(true);
+        Record videoState = lastAction(AudioBridge.VIDEO_CONTROL);
+        require(videoState != null && "direct".equals(videoState.text),
+                "direct video display state reaches Android host");
+        require(videoState.extra.endsWith("240,320,false,true"),
+                "video control forwards canvas dimensions and visibility");
+        int videoId = lastAction(AudioBridge.CREATE_LOCATOR).id;
+        AudioBridge.dispatchEvent(AudioBridge.VIDEO_SIZE, videoId,
+                (640L << 32) | 360L, "");
+        long videoSizeDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+        while (video.getSourceWidth() != 640 && System.nanoTime() < videoSizeDeadline)
+            Thread.sleep(5L);
+        require(video.getSourceWidth() == 640 && video.getSourceHeight() == 360,
+                "Android video dimensions reach VideoControl");
+        videoPlayer.close();
+        require("none".equals(lastAction(AudioBridge.VIDEO_CONTROL).text),
+                "closing a video player removes its Android surface");
 
         AudioBridge.dispatchEvent(AudioBridge.STARTED, id, 0L, "");
         awaitState(player, Player.STARTED, "started callback completes");

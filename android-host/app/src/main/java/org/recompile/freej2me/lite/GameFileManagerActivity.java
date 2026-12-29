@@ -68,6 +68,9 @@ public final class GameFileManagerActivity extends LocalizedActivity {
     private static final int COLOR_CONTROL_MUTED = 0xFF9DAABB;
     private static final int COLOR_ACCENT = 0xFFB9C3FF;
     private static final int COLOR_BORDER = 0xFF34465A;
+    private static final int COLOR_MORE_CARD = 0xFF172235;
+    private static final int COLOR_MORE_CARD_LIGHT = 0xFF263144;
+    private static final int COLOR_MORE_CARD_DARK = 0xFF070C13;
     private static final int BACKDROP_DIM_COLOR = 0x1A000000;
     private static final int GLASS_DIVIDER_COLOR = 0x33FFFFFF;
     private File storageRoot;
@@ -88,6 +91,7 @@ public final class GameFileManagerActivity extends LocalizedActivity {
     private LinearLayout rows;
     private LinearLayout[] landscapeColumns;
     private FrameLayout searchPanelSurface;
+    private View searchShadow;
     private TextView pathView;
     private FrameLayout selectAllButton;
     private TextView sortButton;
@@ -102,6 +106,8 @@ public final class GameFileManagerActivity extends LocalizedActivity {
     private boolean folderPicker;
     private boolean storagePicker;
     private TextView addButton;
+    private View addButtonSurface;
+    private SoftShadowCardDrawable addButtonShadowDrawable;
     private TextView selectionCount;
     private TextView emptyView;
     private TextView backCancelButton;
@@ -189,6 +195,7 @@ public final class GameFileManagerActivity extends LocalizedActivity {
             heading.setVisibility(View.GONE);
             searchPanel.setVisibility(View.VISIBLE);
             searchPanelSurface.setVisibility(View.VISIBLE);
+            if (searchShadow != null) searchShadow.setVisibility(View.VISIBLE);
             searchField.setText(restoredSearchQuery);
         }
         refreshDirectory();
@@ -209,6 +216,7 @@ public final class GameFileManagerActivity extends LocalizedActivity {
 
     private void buildInterface(boolean customWallpaper) {
         FrameLayout screenRoot = new FrameLayout(this);
+        if (!frostedGlassActive) screenRoot.setClipChildren(false);
         if (frostedGlassActive) {
             backdropTarget = new BlurTarget(this);
             backdropTarget.setBackgroundColor(Color.TRANSPARENT);
@@ -236,11 +244,16 @@ public final class GameFileManagerActivity extends LocalizedActivity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(frostedGlassActive ? Color.TRANSPARENT : COLOR_BACKGROUND);
         root.setPadding(dp(16), dp(8), dp(16), dp(12));
+        if (!frostedGlassActive) {
+            root.setClipChildren(false);
+            root.setClipToPadding(false);
+        }
         CutoutSafeArea.install(root, true);
         screenRoot.addView(root, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         FrameLayout headerContainer = new FrameLayout(this);
+        if (!frostedGlassActive) headerContainer.setClipChildren(false);
         root.addView(headerContainer, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(66)));
 
@@ -312,7 +325,7 @@ public final class GameFileManagerActivity extends LocalizedActivity {
             refreshDirectory();
         });
 
-        searchButton = createHeaderButton("Tìm tệp", true);
+        searchButton = createHeaderButton("Tìm tệp", false);
         MainActivity.IconView searchGlyph =
                 new MainActivity.IconView(this, MainActivity.IconView.SEARCH);
         searchButton.addView(searchGlyph, centeredIconParams());
@@ -323,10 +336,50 @@ public final class GameFileManagerActivity extends LocalizedActivity {
         searchButton.setOnClickListener(view -> openSearch());
 
         searchPanelSurface = new FrameLayout(this);
-        searchPanelSurface.setBackground(rounded(Color.TRANSPARENT, 30, 0));
+        int searchHeight = dp(frostedGlassActive ? 50 : 46);
+        int searchShadowDepth = dp(6);
+        int searchShadowPadding = Math.round(searchShadowDepth * 1.7f);
+        searchPanelSurface.setBackground(frostedGlassActive
+                ? rounded(Color.TRANSPARENT, 30, 0)
+                : rounded(Color.TRANSPARENT, 24, 0));
         searchPanelSurface.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
-        searchPanelSurface.setClipToOutline(true);
-        addGlassLayer(searchPanelSurface, 30, GlassEffectLevels.HEADER_CONTROLS, false);
+        searchPanelSurface.setClipToOutline(frostedGlassActive);
+        if (!frostedGlassActive) {
+            searchShadow = new View(this);
+            searchShadow.setBackground(new NeumorphicCardDrawable(Color.TRANSPARENT,
+                    COLOR_MORE_CARD_LIGHT, COLOR_MORE_CARD_DARK, dp(24),
+                    searchShadowDepth, searchShadowDepth));
+            searchShadow.setClickable(false);
+            searchShadow.setFocusable(false);
+            searchShadow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            FrameLayout.LayoutParams shadowParams = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    searchHeight + searchShadowPadding * 2, Gravity.CENTER);
+            headerContainer.addView(searchShadow, shadowParams);
+            headerContainer.addOnLayoutChangeListener((view, left, top, right, bottom,
+                    oldLeft, oldTop, oldRight, oldBottom) -> {
+                        int expandedWidth = right - left + searchShadowPadding * 2;
+                        int expandedHeight = searchHeight + searchShadowPadding * 2;
+                        ViewGroup.LayoutParams params = searchShadow.getLayoutParams();
+                        if (params.width != expandedWidth || params.height != expandedHeight) {
+                            params.width = expandedWidth;
+                            params.height = expandedHeight;
+                            searchShadow.setLayoutParams(params);
+                        }
+                    });
+            searchShadow.setVisibility(View.GONE);
+        }
+        BlurView searchGlass = addGlassLayer(
+                searchPanelSurface, 30, GlassEffectLevels.LEVEL_2, false);
+        if (searchGlass != null) {
+            NavigationGlassEdgeView edge = new NavigationGlassEdgeView(this, 30);
+            edge.setClickable(false);
+            edge.setFocusable(false);
+            edge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            searchGlass.addView(edge, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+        }
 
         searchPanel = new LinearLayout(this);
         searchPanel.setOrientation(LinearLayout.HORIZONTAL);
@@ -334,18 +387,15 @@ public final class GameFileManagerActivity extends LocalizedActivity {
         searchPanel.setPadding(dp(14), 0, dp(8), 0);
         searchPanel.setBackground(frostedGlassActive
                 ? rounded(Color.TRANSPARENT, 30, 0)
-                : rounded(COLOR_SURFACE_SELECTED, 24, COLOR_BORDER));
+                : rounded(COLOR_MORE_CARD, 24, 0));
         FrameLayout.LayoutParams searchPanelParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(frostedGlassActive ? 50 : 46), Gravity.CENTER_VERTICAL);
+                searchHeight, Gravity.CENTER);
         searchPanelSurface.addView(searchPanel, searchPanelParams);
         searchPanelSurface.setVisibility(View.GONE);
         FrameLayout.LayoutParams searchSurfaceParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(frostedGlassActive ? 50 : 46), Gravity.CENTER);
-        if (frostedGlassActive) {
-            searchSurfaceParams.setMargins(dp(10), 0, dp(10), 0);
-        }
+                searchHeight, Gravity.CENTER);
         headerContainer.addView(searchPanelSurface, searchSurfaceParams);
 
         MainActivity.IconView inputSearchGlyph =
@@ -357,6 +407,7 @@ public final class GameFileManagerActivity extends LocalizedActivity {
         searchField.setTextColor(COLOR_TEXT);
         searchField.setHintTextColor(COLOR_MUTED);
         searchField.setHint(AppLocalization.text(this, "Tìm tệp..."));
+        AppInputHintStyle.apply(searchField);
         searchField.setBackgroundColor(Color.TRANSPARENT);
         searchField.setPadding(dp(10), 0, dp(4), 0);
         searchField.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
@@ -424,8 +475,19 @@ public final class GameFileManagerActivity extends LocalizedActivity {
         root.addView(selectionCount, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(28)));
 
-        LinearLayout actions = new LinearLayout(this);
-        actions.setGravity(Gravity.CENTER_VERTICAL);
+        final LinearLayout glassActions;
+        final FrameLayout neumorphicActions;
+        if (frostedGlassActive) {
+            glassActions = new LinearLayout(this);
+            glassActions.setGravity(Gravity.CENTER_VERTICAL);
+            neumorphicActions = null;
+        } else {
+            glassActions = null;
+            neumorphicActions = new FrameLayout(this);
+            neumorphicActions.setClipChildren(false);
+            neumorphicActions.setClipToPadding(false);
+        }
+        ViewGroup actions = frostedGlassActive ? glassActions : neumorphicActions;
         root.addView(actions, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
 
@@ -436,11 +498,28 @@ public final class GameFileManagerActivity extends LocalizedActivity {
         addButton.setTypeface(android.graphics.Typeface.create(
                 "sans-serif-medium", android.graphics.Typeface.NORMAL));
         addButton.setGravity(Gravity.CENTER);
-        addButton.setBackground(rounded(COLOR_ACCENT, 28, 0));
         addButton.setFocusable(true);
         addButton.setClickable(true);
-        actions.addView(addButton, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        if (frostedGlassActive) {
+            addButton.setBackground(rounded(COLOR_ACCENT, 28, 0));
+            FrameLayout addSurface = new FrameLayout(this);
+            addSurface.setBackground(rounded(Color.TRANSPARENT, 28, Color.TRANSPARENT));
+            addSurface.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+            addSurface.setClipToOutline(true);
+            addSurface.addView(addButton, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+            addGlassRim(addSurface, 28);
+            addButtonSurface = addSurface;
+            glassActions.addView(addSurface, new LinearLayout.LayoutParams(0, dp(48), 1f));
+        } else {
+            addButton.setBackgroundColor(Color.TRANSPARENT);
+            addButtonSurface = createSoftShadowActionSurface(addButton, 28, COLOR_ACCENT);
+            addButtonShadowDrawable =
+                    (SoftShadowCardDrawable) addButtonSurface.getBackground();
+            neumorphicActions.addView(addButtonSurface,
+                    new FrameLayout.LayoutParams(0, 0, Gravity.TOP | Gravity.LEFT));
+        }
         addButton.setOnClickListener(view -> {
             if (folderPicker) finishWithDirectory();
             else finishWithSelection();
@@ -451,15 +530,26 @@ public final class GameFileManagerActivity extends LocalizedActivity {
         backCancelButton.setTextColor(COLOR_TEXT);
         backCancelButton.setTextSize(15);
         backCancelButton.setGravity(Gravity.CENTER);
-        backCancelButton.setBackground(frostedGlassActive
-                ? glassControlOutline(28) : rounded(COLOR_SURFACE, 28, COLOR_BORDER));
         backCancelButton.setFocusable(true);
         backCancelButton.setClickable(true);
-        LinearLayout.LayoutParams backCancelParams = new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-        backCancelParams.leftMargin = dp(10);
-        actions.addView(wrapGlassControl(backCancelButton, 28, GlassEffectLevels.LEVEL_2),
-                backCancelParams);
+        final View backCancelSurface;
+        if (frostedGlassActive) {
+            backCancelButton.setBackground(glassControlOutline(28));
+            backCancelSurface = wrapGlassControl(
+                    backCancelButton, 28, GlassEffectLevels.LEVEL_2);
+            LinearLayout.LayoutParams backCancelParams = new LinearLayout.LayoutParams(
+                    0, dp(48), 1f);
+            backCancelParams.leftMargin = dp(10);
+            glassActions.addView(backCancelSurface, backCancelParams);
+        } else {
+            backCancelButton.setBackgroundColor(Color.TRANSPARENT);
+            backCancelSurface = createSoftShadowActionSurface(
+                    backCancelButton, 28, COLOR_MORE_CARD);
+            neumorphicActions.addView(backCancelSurface,
+                    new FrameLayout.LayoutParams(0, 0, Gravity.TOP | Gravity.LEFT));
+            layoutSoftShadowFooterActions(
+                    neumorphicActions, addButtonSurface, backCancelSurface);
+        }
         backCancelButton.setOnClickListener(view -> handleBackCancel());
 
         setContentView(screenRoot);
@@ -476,9 +566,9 @@ public final class GameFileManagerActivity extends LocalizedActivity {
         return button;
     }
 
-    private void addGlassLayer(FrameLayout surface, int cornerRadius, int glassLevel,
+    private BlurView addGlassLayer(FrameLayout surface, int cornerRadius, int glassLevel,
             boolean rim) {
-        if (!frostedGlassActive || backdropTarget == null) return;
+        if (!frostedGlassActive || backdropTarget == null) return null;
         surface.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
         surface.setClipToOutline(true);
         BlurView glass = new BlurView(this);
@@ -500,10 +590,12 @@ public final class GameFileManagerActivity extends LocalizedActivity {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT));
             blurControllers.add(controller);
+            return glass;
         } catch (RuntimeException error) {
             android.util.Log.e("GameFileManagerActivity",
                     "Could not initialize a glass surface.", error);
             surface.setBackground(rounded(0xD9192434, cornerRadius, COLOR_BORDER));
+            return null;
         }
     }
 
@@ -517,19 +609,84 @@ public final class GameFileManagerActivity extends LocalizedActivity {
         addGlassLayer(surface, cornerRadius, glassLevel, false);
         surface.addView(content, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        addGlassRim(surface, cornerRadius);
         return surface;
+    }
+
+    private void addGlassRim(FrameLayout surface, int cornerRadius) {
+        NavigationGlassEdgeView edge =
+                new NavigationGlassEdgeView(this, cornerRadius, false);
+        edge.setClickable(false);
+        edge.setFocusable(false);
+        edge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        surface.addView(edge, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private View createSoftShadowActionSurface(View content, int cornerRadius, int fillColor) {
+        FrameLayout surface = new FrameLayout(this);
+        surface.setClipChildren(false);
+        surface.setClipToPadding(false);
+        int blurRadius = dp(7);
+        int yOffset = dp(2);
+        int shadowPadding = SoftShadowCardDrawable.paddingFor(blurRadius, yOffset);
+        surface.setBackground(new SoftShadowCardDrawable(fillColor,
+                SoftShadowCardDrawable.DEFAULT_SHADOW_COLOR,
+                dp(cornerRadius), blurRadius, yOffset));
+        FrameLayout.LayoutParams contentParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT);
+        contentParams.setMargins(shadowPadding, shadowPadding,
+                shadowPadding, shadowPadding);
+        surface.addView(content, contentParams);
+        return surface;
+    }
+
+    private void layoutSoftShadowFooterActions(FrameLayout actions,
+            View primarySurface, View secondarySurface) {
+        final int buttonHeight = dp(48);
+        final int gap = dp(10);
+        final int shadowInset = SoftShadowCardDrawable.paddingFor(dp(7), dp(2));
+        actions.addOnLayoutChangeListener((view, left, top, right, bottom,
+                oldLeft, oldTop, oldRight, oldBottom) -> {
+                    int availableWidth = actions.getWidth();
+                    int availableHeight = actions.getHeight();
+                    if (availableWidth <= gap || availableHeight <= 0) return;
+
+                    int faceWidth = (availableWidth - gap) / 2;
+                    int outerWidth = faceWidth + shadowInset * 2;
+                    int outerHeight = buttonHeight + shadowInset * 2;
+                    int outerTop = (availableHeight - outerHeight) / 2;
+                    setNeumorphicActionBounds(primarySurface, outerWidth, outerHeight,
+                            -shadowInset, outerTop);
+                    setNeumorphicActionBounds(secondarySurface, outerWidth, outerHeight,
+                            faceWidth + gap - shadowInset, outerTop);
+                });
+    }
+
+    private void setNeumorphicActionBounds(View surface, int width,
+            int height, int left, int top) {
+        FrameLayout.LayoutParams params =
+                (FrameLayout.LayoutParams) surface.getLayoutParams();
+        if (params.width == width && params.height == height
+                && params.leftMargin == left && params.topMargin == top) return;
+        params.width = width;
+        params.height = height;
+        params.gravity = Gravity.TOP | Gravity.LEFT;
+        params.setMargins(left, top, 0, 0);
+        surface.setLayoutParams(params);
     }
 
     private StateListDrawable glassControlOutline(int cornerRadius) {
         StateListDrawable states = new StateListDrawable();
         states.addState(new int[]{-android.R.attr.state_enabled},
-                new GlassEdgeDrawable(dp(cornerRadius), dp(1)));
+                rounded(Color.TRANSPARENT, cornerRadius, Color.TRANSPARENT));
         states.addState(new int[]{android.R.attr.state_focused},
                 rounded(Color.TRANSPARENT, cornerRadius, COLOR_ACCENT));
         states.addState(new int[]{android.R.attr.state_pressed},
-                new GlassEdgeDrawable(dp(cornerRadius), dp(1)));
+                rounded(Color.TRANSPARENT, cornerRadius, Color.TRANSPARENT));
         states.addState(new int[0],
-                new GlassEdgeDrawable(dp(cornerRadius), dp(1)));
+                rounded(Color.TRANSPARENT, cornerRadius, Color.TRANSPARENT));
         return states;
     }
 
@@ -560,6 +717,17 @@ public final class GameFileManagerActivity extends LocalizedActivity {
         searchPanelSurface.setAlpha(0f);
         searchPanelSurface.setTranslationY(-dp(12));
         searchPanelSurface.animate().cancel();
+        if (searchShadow != null) {
+            searchShadow.setVisibility(View.VISIBLE);
+            searchShadow.setAlpha(0f);
+            searchShadow.setTranslationY(-dp(12));
+            searchShadow.animate().cancel();
+            searchShadow.animate().alpha(1f).translationY(0f)
+                    .setDuration(280)
+                    .setStartDelay(24)
+                    .setInterpolator(new DecelerateInterpolator())
+                    .start();
+        }
         searchPanelSurface.animate().alpha(1f).translationY(0f)
                 .setDuration(280)
                 .setStartDelay(24)
@@ -569,7 +737,6 @@ public final class GameFileManagerActivity extends LocalizedActivity {
                     showSearchKeyboard();
                 })
                 .start();
-        refreshDirectory();
     }
 
     private void closeSearch() {
@@ -581,6 +748,18 @@ public final class GameFileManagerActivity extends LocalizedActivity {
         searchField.setText("");
         searchVisible = false;
         searchPanelSurface.animate().cancel();
+        if (searchShadow != null) {
+            searchShadow.animate().cancel();
+            searchShadow.animate().alpha(0f).translationY(-dp(12))
+                    .setDuration(220)
+                    .setInterpolator(new DecelerateInterpolator())
+                    .withEndAction(() -> {
+                        searchShadow.setVisibility(View.GONE);
+                        searchShadow.setAlpha(1f);
+                        searchShadow.setTranslationY(0f);
+                    })
+                    .start();
+        }
         searchPanelSurface.animate().alpha(0f).translationY(-dp(12))
                 .setDuration(220)
                 .setInterpolator(new DecelerateInterpolator())
@@ -599,7 +778,6 @@ public final class GameFileManagerActivity extends LocalizedActivity {
                 .setStartDelay(24)
                 .setInterpolator(new DecelerateInterpolator())
                 .start();
-        refreshDirectory();
     }
 
     private void showSearchKeyboard() {
@@ -860,7 +1038,7 @@ public final class GameFileManagerActivity extends LocalizedActivity {
             boolean canChoose = !loadingDirectory && currentDirectory.isDirectory()
                     && currentDirectory.canRead();
             addButton.setEnabled(canChoose);
-            addButton.setAlpha(canChoose ? 1f : 0.55f);
+            updateAddButtonAppearance(canChoose);
             backCancelButton.setText(AppLocalization.text(this, "Trở về"));
             backCancelButton.setContentDescription(currentDirectory.equals(storageRoot)
                     ? "Quay lại trang trước" : "Trở về thư mục cha");
@@ -870,7 +1048,7 @@ public final class GameFileManagerActivity extends LocalizedActivity {
         selectionCount.setVisibility(View.VISIBLE);
         addButton.setText(AppLocalization.text(this, "Thêm (" + count + ")"));
         addButton.setEnabled(count > 0);
-        addButton.setAlpha(count > 0 ? 1f : 0.55f);
+        updateAddButtonAppearance(count > 0);
         selectionCount.setText(AppLocalization.text(this, count == 0 ? "Chưa chọn tệp nào"
                 : "Đã chọn " + count + " tệp"));
         backCancelButton.setText(AppLocalization.text(this, count > 0 ? "Hủy" : "Trở về"));
@@ -885,6 +1063,19 @@ public final class GameFileManagerActivity extends LocalizedActivity {
         selectAllButton.setContentDescription(allVisibleSelected
                 ? "Bỏ chọn tất cả tệp đang hiển thị" : "Chọn tất cả tệp đang hiển thị");
         selectAllGlyph.setActive(allVisibleSelected);
+    }
+
+    private void updateAddButtonAppearance(boolean enabled) {
+        float alpha = enabled ? 1f : 0.55f;
+        if (addButtonShadowDrawable != null) {
+            // Keep the shadow fully visible; fade only the face and label.
+            addButtonShadowDrawable.setFaceAlpha(Math.round(alpha * 255));
+            addButtonSurface.setAlpha(1f);
+            addButton.setAlpha(alpha);
+            return;
+        }
+        // Preserve the existing disabled appearance in frosted-glass mode.
+        addButtonSurface.setAlpha(alpha);
     }
 
     private void updateRenderedChecks() {

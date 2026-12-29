@@ -71,6 +71,7 @@ private static final int LARGE_RECORD_REFERENCE_SIZE = 8 + 4 + 32;
 
 	private RecordStore(String recordStoreName, boolean createIfNecessary) throws RecordStoreException, RecordStoreNotFoundException
 	{
+		long rmsOpenStartedNanos = System.nanoTime();
 		//System.out.println("> RecordStore "+recordStoreName);
 
 		records = new Vector<byte[]>();
@@ -185,6 +186,7 @@ records.set(i, new byte[0]);
 				+ " live=" + getNumRecords()
 				+ " record1=" + firstRecord);
 		}
+		logRmsTiming("open", rmsOpenStartedNanos);
 	}
 
 	private boolean isCityBloxxCityStore()
@@ -202,6 +204,7 @@ records.set(i, new byte[0]);
 
 private void save() throws RecordStoreException
 	{
+		long rmsSaveStartedNanos = System.nanoTime();
 		byte[] temp = new byte[2];
 Path pending = null;
 		try
@@ -252,7 +255,21 @@ throw new RecordStoreException("Problem Saving RecordStore " + name + ": " + e);
 finally {
 if (pending != null) try { Files.deleteIfExists(pending); }
 catch (IOException cleanup) { System.out.println("Cannot remove temporary RMS file: " + cleanup); }
+			logRmsTiming("save", rmsSaveStartedNanos);
 		}
+	}
+
+	private void logRmsTiming(String operation, long startedAtNanos)
+	{
+		long elapsedMs = (System.nanoTime() - startedAtNanos) / 1_000_000L;
+		if (elapsedMs < 15L) return;
+		String safeStoreName = name == null ? "unknown"
+				: name.replace('\r', '_').replace('\n', '_').replace('\t', '_');
+		System.out.println("[rms-timing] operation=" + operation
+				+ " store=" + safeStoreName
+				+ " fileBytes=" + (file == null ? -1L : file.length())
+				+ " slots=" + Math.max(0, records.size() - 1)
+				+ " elapsedMs=" + elapsedMs);
 	}
 
 	private void loadRecord(byte[] data, int offset, int numBytes, int recordId) throws IOException

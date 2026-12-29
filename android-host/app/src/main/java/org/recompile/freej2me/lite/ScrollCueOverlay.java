@@ -10,6 +10,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.view.ViewOutlineProvider;
 import android.widget.FrameLayout;
 import android.widget.ScrollView;
@@ -132,6 +133,135 @@ final class ScrollCueOverlay {
             @Override public void onViewDetachedFromWindow(View view) { }
         });
         scrollView.post(updateCue);
+    }
+
+    static void installAtFooterSeam(Activity activity, ViewGroup panel,
+            ScrollView scrollView, int footerGapDp, BlurTarget blurTarget) {
+        if (panel == null || scrollView == null) return;
+        int cueWidth = dp(activity, 42);
+        int cueHeight = dp(activity, 34);
+        FrameLayout cue = new FrameLayout(activity);
+        cue.setVisibility(View.GONE);
+        cue.setAlpha(0f);
+        cue.setElevation(dp(activity, 4));
+        cue.setContentDescription("Cuộn xuống để xem thêm");
+        final BlurViewFacade[] blurController = {null};
+        if (blurTarget != null) {
+            BlurView glass = new BlurView(activity);
+            GradientDrawable glassShape = new GradientDrawable();
+            glassShape.setColor(Color.TRANSPARENT);
+            glassShape.setCornerRadius(cueHeight * 0.5f);
+            glass.setBackground(glassShape);
+            glass.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+            glass.setClipToOutline(true);
+            glass.setClickable(false);
+            glass.setFocusable(false);
+            glass.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            try {
+                blurController[0] = glass.setupWith(blurTarget)
+                        .setFrameClearDrawable(new ColorDrawable(Color.TRANSPARENT))
+                        .setBlurRadius(GlassEffectLevels.blurRadius(GlassEffectLevels.LEVEL_2))
+                        .setOverlayColor(
+                                GlassEffectLevels.overlayColor(GlassEffectLevels.LEVEL_2))
+                        .setBlurAutoUpdate(false);
+                cue.addView(glass, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+            } catch (RuntimeException ignored) {
+                blurController[0] = null;
+            }
+        }
+        cue.addView(new CueView(activity, blurController[0] == null),
+                new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+        cue.measure(View.MeasureSpec.makeMeasureSpec(cueWidth, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(cueHeight, View.MeasureSpec.EXACTLY));
+
+        final boolean[] cueVisible = {false};
+        final boolean[] listenersAttached = {false};
+        Runnable updateCue = () -> {
+            if (!panel.isAttachedToWindow()) return;
+            boolean shouldShow = scrollView.getHeight() > 0
+                    && scrollView.canScrollVertically(1);
+            if (shouldShow) {
+                int[] panelLocation = new int[2];
+                int[] scrollLocation = new int[2];
+                panel.getLocationOnScreen(panelLocation);
+                scrollView.getLocationOnScreen(scrollLocation);
+                float left = scrollLocation[0] - panelLocation[0]
+                        + (scrollView.getWidth() - cueWidth) * 0.5f;
+                float scrollBottom = scrollLocation[1] - panelLocation[1]
+                        + scrollView.getHeight();
+                float top = scrollBottom + dp(activity, Math.max(0, footerGapDp)) * 0.5f
+                        - cueHeight * 0.5f
+                        - dp(activity, AppPopupDimensions.SCROLL_CUE_FOOTER_SEAM_RAISE_DP);
+                cue.layout(Math.round(left), Math.round(top),
+                        Math.round(left) + cueWidth, Math.round(top) + cueHeight);
+            }
+            if (shouldShow == cueVisible[0]) return;
+            cueVisible[0] = shouldShow;
+            cue.animate().cancel();
+            if (shouldShow) {
+                cue.setVisibility(View.VISIBLE);
+                cue.setAlpha(0f);
+                if (blurController[0] != null)
+                    blurController[0].setBlurAutoUpdate(true);
+                cue.animate().alpha(1f).setDuration(140).start();
+            } else {
+                cue.animate().alpha(0f).setDuration(120).withEndAction(() -> {
+                    if (!cueVisible[0]) {
+                        cue.setVisibility(View.GONE);
+                        if (blurController[0] != null)
+                            blurController[0].setBlurAutoUpdate(false);
+                    }
+                }).start();
+            }
+        };
+        ViewTreeObserver.OnGlobalLayoutListener panelLayoutListener = updateCue::run;
+        ViewTreeObserver.OnGlobalLayoutListener scrollLayoutListener = updateCue::run;
+        ViewTreeObserver.OnScrollChangedListener scrollListener = updateCue::run;
+        View.OnLayoutChangeListener layoutChangeListener =
+                (view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
+                        updateCue.run();
+
+        Runnable attachOverlay = () -> {
+            if (!panel.isAttachedToWindow() || listenersAttached[0]) return;
+            listenersAttached[0] = true;
+            panel.getOverlay().add(cue);
+            panel.addOnLayoutChangeListener(layoutChangeListener);
+            scrollView.addOnLayoutChangeListener(layoutChangeListener);
+            panel.getViewTreeObserver().addOnGlobalLayoutListener(panelLayoutListener);
+            scrollView.getViewTreeObserver().addOnGlobalLayoutListener(scrollLayoutListener);
+            scrollView.getViewTreeObserver().addOnScrollChangedListener(scrollListener);
+            panel.post(updateCue);
+        };
+        panel.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View view) {
+                attachOverlay.run();
+            }
+
+            @Override public void onViewDetachedFromWindow(View view) {
+                if (listenersAttached[0]) {
+                    panel.removeOnLayoutChangeListener(layoutChangeListener);
+                    scrollView.removeOnLayoutChangeListener(layoutChangeListener);
+                    ViewTreeObserver panelObserver = panel.getViewTreeObserver();
+                    if (panelObserver.isAlive())
+                        panelObserver.removeOnGlobalLayoutListener(panelLayoutListener);
+                    ViewTreeObserver scrollObserver = scrollView.getViewTreeObserver();
+                    if (scrollObserver.isAlive()) {
+                        scrollObserver.removeOnGlobalLayoutListener(scrollLayoutListener);
+                        scrollObserver.removeOnScrollChangedListener(scrollListener);
+                    }
+                    listenersAttached[0] = false;
+                }
+                panel.getOverlay().remove(cue);
+                cue.animate().cancel();
+                if (blurController[0] != null)
+                    blurController[0].setBlurAutoUpdate(false);
+            }
+        });
+        attachOverlay.run();
     }
 
     private static int dp(Activity activity, int value) {

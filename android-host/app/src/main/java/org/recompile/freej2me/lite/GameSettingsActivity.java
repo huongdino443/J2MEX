@@ -1,6 +1,7 @@
 package org.recompile.freej2me.lite;
 
 import android.app.Activity;
+import android.content.res.Configuration;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
@@ -53,9 +54,14 @@ public final class GameSettingsActivity extends LocalizedActivity {
     static final String EXTRA_JAR = "game_settings.jar";
     static final String EXTRA_TITLE = "game_settings.title";
     static final String EXTRA_LAUNCH_AFTER_SAVE = "game_settings.launch_after_save";
+    /** Edit a reusable profile instead of a game. An empty value creates a new one. */
+    static final String EXTRA_PROFILE_ID = "game_settings.profile_id";
     private static final int REQUEST_GAMEPAD_EDITOR = 7301;
     private static final int COLOR_BACKGROUND = Color.rgb(14, 24, 38);
     private static final int COLOR_CARD = Color.rgb(19, 30, 44);
+    private static final int COLOR_NEUMORPHIC_FACE = 0xFF172235;
+    private static final int COLOR_NEUMORPHIC_LIGHT = 0xFF263144;
+    private static final int COLOR_NEUMORPHIC_DARK = 0xFF070C13;
     private static final int COLOR_SURFACE = Color.rgb(25, 36, 52);
     private static final int COLOR_POPUP_SELECTED = Color.rgb(43, 53, 72);
     private static final int COLOR_BORDER = Color.rgb(61, 74, 94);
@@ -65,7 +71,7 @@ public final class GameSettingsActivity extends LocalizedActivity {
     private static final int COLOR_DISABLED_TEXT = 0x73E8EFF7;
     private static final int COLOR_CONTROL_MUTED = Color.rgb(157, 170, 187);
     private static final int COLOR_ACCENT = Color.rgb(185, 195, 255);
-    private static final int COLOR_PROFILE_INPUT_FOCUSED = 0xFF243144;
+    private static final int COLOR_PROFILE_INPUT_FOCUSED = COLOR_NEUMORPHIC_FACE;
     private static final int VALUE_BUTTON_WIDTH_DP = 150;
     private static final int SELECTED_VALUE_MAX_WIDTH_DP = 160;
     private static final int SETTINGS_ROW_HEIGHT_DP = 48;
@@ -82,11 +88,14 @@ public final class GameSettingsActivity extends LocalizedActivity {
 
     private File jar;
     private String gameTitle;
+    private boolean profileEditor;
+    private String editedProfileId;
     private boolean launchAfterSave;
     private GameSettings settings;
     private EditText widthInput;
     private EditText heightInput;
     private ScrollView settingsScroll;
+    private LinearLayout popupSafeRoot;
     private Switch reserveGamepadSwitch;
     private Switch canvasStretchSwitch;
     private Switch canvasOutlineSwitch;
@@ -107,11 +116,13 @@ public final class GameSettingsActivity extends LocalizedActivity {
     private LinearLayout scaleRow;
     private LinearLayout bitmapUpscalingRow;
     private TextView gamepadLayoutButton;
+    private TextView networkProxyButton;
     private TextView editTemplateButton;
     private TextView deleteTemplateButton;
     private ImageButton profileButton;
     private PopupWindow activePopup;
     private View activePopupDim;
+    private View activePopupPanel;
     private PopupWindow activeProfileActionsPopup;
     private View activeProfileActionsDim;
     private int popupStatusBarColor;
@@ -120,6 +131,9 @@ public final class GameSettingsActivity extends LocalizedActivity {
     private ViewTreeObserver popupInputObserver;
     private ViewTreeObserver.OnGlobalLayoutListener popupInputLayoutListener;
     private int popupInputYOffset;
+    private int popupBaseYOffset;
+    private PopupScrollView popupScrollableContent;
+    private int popupFixedChromeHeight;
     private boolean frostedGlassActive;
     private BlurTarget settingsBackdropTarget;
     private LauncherWallpaperView settingsWallpaperView;
@@ -144,22 +158,35 @@ public final class GameSettingsActivity extends LocalizedActivity {
                 | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
 
         String jarPath = getIntent().getStringExtra(EXTRA_JAR);
-        if (jarPath == null || jarPath.isEmpty()) {
+        profileEditor = getIntent().hasExtra(EXTRA_PROFILE_ID);
+        if (!profileEditor && (jarPath == null || jarPath.isEmpty())) {
             finish();
             return;
         }
-        jar = new File(jarPath);
+        jar = profileEditor ? null : new File(jarPath);
         gameTitle = getIntent().getStringExtra(EXTRA_TITLE);
         if (gameTitle == null || gameTitle.trim().isEmpty()) {
             gameTitle = "Thiết lập game";
         }
         launchAfterSave = getIntent().getBooleanExtra(EXTRA_LAUNCH_AFTER_SAVE, false);
-        settings = GameSettings.load(this, jar);
+        if (profileEditor) {
+            gameTitle = AppLocalization.text(this, "Cấu hình tùy chỉnh");
+            String profileId = getIntent().getStringExtra(EXTRA_PROFILE_ID);
+            editedProfileId = profileId == null || profileId.isEmpty() ? null : profileId;
+            if (!loadEditedProfile()) {
+                finish();
+                return;
+            }
+        } else {
+            settings = GameSettings.load(this, jar);
+            applyDefaultProfileToNewGame();
+        }
         settings.gamepadLayoutId = GamepadTemplateLibrary.resolveId(
                 this, settings.gamepadLayoutId);
         restoreTransientSettings(state);
 
         FrameLayout screenRoot = new FrameLayout(this);
+        if (!frostedGlassActive) screenRoot.setClipChildren(false);
         View settingsBackdropDimmer = null;
         if (frostedGlassActive) {
             settingsBackdropTarget = new BlurTarget(this);
@@ -191,19 +218,27 @@ public final class GameSettingsActivity extends LocalizedActivity {
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
+        if (!frostedGlassActive) {
+            root.setClipChildren(false);
+            root.setClipToPadding(false);
+        }
         root.setBackgroundColor(frostedGlassActive ? Color.TRANSPARENT : COLOR_BACKGROUND);
         CutoutSafeArea.install(root, true);
+        popupSafeRoot = root;
         screenRoot.addView(root, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         LinearLayout toolbar = new LinearLayout(this);
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
+        toolbar.setClipChildren(false);
+        toolbar.setClipToPadding(false);
         toolbar.setPadding(dp(16), dp(8), dp(16), dp(4));
+        toolbar.setElevation(frostedGlassActive ? 0f : dp(1));
         root.addView(toolbar, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(60)));
 
         TextView cancel = actionButton("Hủy", false);
-        toolbar.addView(wrapGlassActionButton(cancel, 24),
+        toolbar.addView(wrapSoftShadowActionButton(cancel, 24, false),
                 new LinearLayout.LayoutParams(dp(82), dp(42)));
         TextView title = new TextView(this);
         MainActivity.setTextWithLiteralDots(title, gameTitle, 1);
@@ -217,38 +252,33 @@ public final class GameSettingsActivity extends LocalizedActivity {
         titleParams.setMargins(dp(8), 0, dp(8), 0);
         toolbar.addView(title, titleParams);
         TextView save = actionButton(launchAfterSave ? "Bắt đầu" : "Lưu", true);
-        toolbar.addView(save, new LinearLayout.LayoutParams(dp(82), dp(42)));
+        toolbar.addView(wrapSoftShadowActionButton(save, 24, true),
+                new LinearLayout.LayoutParams(dp(82), dp(42)));
         save.setOnClickListener(view -> saveAndReturn());
         cancel.setOnClickListener(view -> finish());
 
         settingsScroll = new EdgeFadeScrollView(this);
         settingsScroll.setFillViewport(true);
-        settingsScroll.setClipToPadding(false);
+        settingsScroll.setClipChildren(true);
+        settingsScroll.setClipToPadding(true);
+        FrameLayout scrollViewport = new FrameLayout(this);
+        scrollViewport.setClipChildren(true);
+        scrollViewport.setClipToPadding(true);
         LinearLayout.LayoutParams scrollParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
-        root.addView(settingsScroll, scrollParams);
+        root.addView(scrollViewport, scrollParams);
+        scrollViewport.addView(settingsScroll, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
+        content.setClipChildren(false);
+        content.setClipToPadding(false);
         content.setPadding(dp(20), dp(8), dp(20), dp(28));
         settingsScroll.addView(content, new ScrollView.LayoutParams(
                 ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
 
-        LinearLayout profileCard = settingsCard(content);
-        profileCard.setPadding(dp(14), dp(8), dp(14), dp(8));
-        LinearLayout profileRow = addValueRow(profileCard, "Hồ sơ tùy chỉnh");
-        LinearLayout.LayoutParams profileRowParams =
-                (LinearLayout.LayoutParams) profileRow.getLayoutParams();
-        profileRowParams.height = dp(48);
-        profileRowParams.topMargin = 0;
-        profileRow.setLayoutParams(profileRowParams);
-        profileButton = iconButton(R.drawable.google_icon_more_vert, "Tùy chọn cấu hình");
-        profileButton.setImageTintList(ColorStateList.valueOf(COLOR_ACCENT));
-        profileRow.addView(profileButton, selectedValueLayoutParams());
-        profileRow.setOnClickListener(view -> showGameSettingsProfilePicker());
-        profileButton.setOnClickListener(
-                view -> showProfileActions(profileButton, profileCard));
-
+        if (!profileEditor) addProfileCard(content);
         LinearLayout displayCard = settingsCard(content);
         displayCard.setPadding(dp(14), dp(14), dp(14), dp(6));
         addSection(displayCard, "Hiển thị");
@@ -305,6 +335,8 @@ public final class GameSettingsActivity extends LocalizedActivity {
         scaleHeading.addView(scaleValue, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT));
         FrameLayout scaleSliderFrame = new FrameLayout(this);
+        scaleSliderFrame.setClipChildren(false);
+        scaleSliderFrame.setClipToPadding(false);
         LinearLayout.LayoutParams seekParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(48));
         seekParams.topMargin = dp(-16);
@@ -317,10 +349,14 @@ public final class GameSettingsActivity extends LocalizedActivity {
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         scaleThumbView = new CanvasScaleThumbView(this, dp(8), dp(2),
                 0xFFFFFFFF, COLOR_ACCENT);
-        scaleThumbView.setPadding(dp(4), 0, dp(4), 0);
+        int thumbGlowOverflow = dp(12);
+        scaleThumbView.setPadding(dp(4) + thumbGlowOverflow, 0,
+                dp(4) + thumbGlowOverflow, 0);
         scaleThumbView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        scaleSliderFrame.addView(scaleThumbView, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        FrameLayout.LayoutParams thumbParams = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
+        thumbParams.setMargins(-thumbGlowOverflow, 0, -thumbGlowOverflow, 0);
+        scaleSliderFrame.addView(scaleThumbView, thumbParams);
         scaleSeekBar = new SeekBar(this);
         scaleSeekBar.setBackgroundColor(Color.TRANSPARENT);
         scaleSeekBar.setPaddingRelative(dp(4), 0, dp(4), 0);
@@ -406,19 +442,21 @@ public final class GameSettingsActivity extends LocalizedActivity {
 
         LinearLayout templateActions = new LinearLayout(this);
         templateActions.setGravity(Gravity.CENTER_VERTICAL);
+        templateActions.setClipChildren(false);
+        templateActions.setClipToPadding(false);
         LinearLayout.LayoutParams actionsParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(48));
         actionsParams.topMargin = dp(4);
         gamepadCard.addView(templateActions, actionsParams);
         TextView createTemplateButton = actionButton("Tạo mẫu", false);
-        templateActions.addView(wrapGlassActionButton(createTemplateButton, 24),
+        templateActions.addView(wrapActionButton(createTemplateButton, 24, false),
                 new LinearLayout.LayoutParams(0, dp(42), 1f));
         editTemplateButton = actionButton("Sửa", false);
         LinearLayout.LayoutParams editParams = new LinearLayout.LayoutParams(0, dp(42), .75f);
         editParams.setMargins(dp(6), 0, dp(6), 0);
-        templateActions.addView(wrapGlassActionButton(editTemplateButton, 24), editParams);
+        templateActions.addView(wrapActionButton(editTemplateButton, 24, false), editParams);
         deleteTemplateButton = actionButton("Xóa", false);
-        templateActions.addView(wrapGlassActionButton(deleteTemplateButton, 24),
+        templateActions.addView(wrapActionButton(deleteTemplateButton, 24, false),
                 new LinearLayout.LayoutParams(0, dp(42), .75f));
         createTemplateButton.setOnClickListener(view -> openGamepadEditor(null));
         editTemplateButton.setOnClickListener(view -> chooseCustomTemplate(false));
@@ -426,6 +464,17 @@ public final class GameSettingsActivity extends LocalizedActivity {
         addKeyMappingRow(gamepadCard);
         updateTemplateActions();
         updateCanvasControlAvailability();
+
+        if (!profileEditor) {
+            LinearLayout networkCard = settingsCard(content);
+            addSection(networkCard, "Quản lý Mạng");
+            LinearLayout networkRow = addValueRow(networkCard, "Cấu hình kết nối");
+            networkProxyButton = selectedValueButton(
+                    networkProfileName(settings.networkProfileId));
+            networkRow.addView(networkProxyButton, selectedValueLayoutParams());
+            networkRow.setOnClickListener(view -> showNetworkProfilePicker());
+            networkProxyButton.setOnClickListener(view -> showNetworkProfilePicker());
+        }
 
         if (state != null) {
             widthInput.setText(state.getString("game_settings.width_input",
@@ -450,6 +499,108 @@ public final class GameSettingsActivity extends LocalizedActivity {
             int scrollY = Math.max(0, state.getInt("game_settings.scroll_y", 0));
             settingsScroll.post(() -> settingsScroll.scrollTo(0, scrollY));
         }
+    }
+
+    @Override public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (activeProfileActionsPopup != null && activeProfileActionsPopup.isShowing())
+            activeProfileActionsPopup.dismiss();
+        View contentRoot = findViewById(android.R.id.content);
+        if (contentRoot == null) return;
+        runAfterNextLayout(contentRoot, () -> resizeActivePopupForViewport());
+    }
+
+    private void runAfterNextLayout(View view, Runnable action) {
+        android.view.ViewTreeObserver observer = view.getViewTreeObserver();
+        if (!observer.isAlive()) {
+            view.post(action);
+            return;
+        }
+        android.view.ViewTreeObserver.OnPreDrawListener[] listener =
+                new android.view.ViewTreeObserver.OnPreDrawListener[1];
+        listener[0] = () -> {
+            android.view.ViewTreeObserver current = view.getViewTreeObserver();
+            if (current.isAlive()) current.removeOnPreDrawListener(listener[0]);
+            view.post(action);
+            return true;
+        };
+        observer.addOnPreDrawListener(listener[0]);
+        view.requestLayout();
+    }
+
+    private void resizeActivePopupForViewport() {
+        PopupWindow popup = activePopup;
+        View panel = activePopupPanel;
+        if (popup == null || panel == null || !popup.isShowing()) return;
+        int popupWidth = AppPopupViewport.popupWidth(this);
+        boolean needsKeyboardReposition = popupInputObserver != null;
+        popupInputYOffset = 0;
+        popupBaseYOffset = AppPopupViewport.verticalCenterOffset(this);
+        if (popupScrollableContent != null) {
+            panel.measure(View.MeasureSpec.makeMeasureSpec(
+                            popupWidth, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+            popupFixedChromeHeight = Math.max(0,
+                    panel.getMeasuredHeight() - popupScrollableContent.getMeasuredHeight());
+            updatePopupScrollLimit(popupScrollableContent, currentVisibleFrameHeight());
+        }
+        popup.update(0, popupBaseYOffset,
+                popupWidth, ViewGroup.LayoutParams.WRAP_CONTENT);
+        if (needsKeyboardReposition) {
+            View decor = getWindow().getDecorView();
+            panel.post(() -> adjustPopupForKeyboard(popup, decor));
+        }
+    }
+
+    View popupSafeRoot() {
+        return popupSafeRoot;
+    }
+
+    private boolean loadEditedProfile() {
+        if (editedProfileId == null) {
+            settings = new GameSettings();
+            return true;
+        }
+        try {
+            GameSettingsProfileLibrary.Profile profile =
+                    GameSettingsProfileLibrary.find(this, editedProfileId);
+            if (profile != null) {
+                settings = GameSettingsProfileLibrary.copy(profile.settings);
+                return true;
+            }
+            showProfileError("Không tìm thấy hồ sơ cần ghi đè.");
+        } catch (IOException error) {
+            showProfileError(error.getMessage());
+        }
+        return false;
+    }
+
+    private void applyDefaultProfileToNewGame() {
+        if (GameSettings.isConfigured(this, jar)) return;
+        try {
+            GameSettingsProfileLibrary.Profile profile =
+                    GameSettingsProfileLibrary.defaultProfile(this);
+            if (profile != null) settings = GameSettingsProfileLibrary.copy(profile.settings);
+        } catch (IOException error) {
+            showProfileError(error.getMessage());
+        }
+    }
+
+    private void addProfileCard(LinearLayout content) {
+        LinearLayout profileCard = settingsCard(content);
+        profileCard.setPadding(dp(14), dp(8), dp(14), dp(8));
+        LinearLayout profileRow = addValueRow(profileCard, "Hồ sơ tùy chỉnh");
+        LinearLayout.LayoutParams profileRowParams =
+                (LinearLayout.LayoutParams) profileRow.getLayoutParams();
+        profileRowParams.height = dp(48);
+        profileRowParams.topMargin = 0;
+        profileRow.setLayoutParams(profileRowParams);
+        profileButton = iconButton(R.drawable.google_icon_more_vert, "Tùy chọn cấu hình");
+        profileButton.setImageTintList(ColorStateList.valueOf(COLOR_ACCENT));
+        profileRow.addView(profileButton, selectedValueLayoutParams());
+        profileRow.setOnClickListener(view -> showGameSettingsProfilePicker());
+        profileButton.setOnClickListener(
+                view -> showProfileActions(profileButton, profileCard));
     }
 
     private void restoreTransientSettings(Bundle state) {
@@ -487,6 +638,8 @@ public final class GameSettingsActivity extends LocalizedActivity {
                         state.getInt("game_settings.filter_mode", settings.filterMode)));
         settings.physicalKeyMappings = state.getString(
                 "game_settings.physical_key_mappings", settings.physicalKeyMappings);
+        settings.networkProfileId = state.getString(
+                "game_settings.network_profile_id", settings.networkProfileId);
         String layoutId = state.getString("game_settings.layout_id");
         if (layoutId != null)
             settings.gamepadLayoutId = GamepadTemplateLibrary.resolveId(this, layoutId);
@@ -523,6 +676,7 @@ public final class GameSettingsActivity extends LocalizedActivity {
         outState.putInt("game_settings.filter_mode", settings.filterMode);
         outState.putString("game_settings.physical_key_mappings",
                 settings.physicalKeyMappings);
+        outState.putString("game_settings.network_profile_id", settings.networkProfileId);
         outState.putString("game_settings.layout_id", settings.gamepadLayoutId);
         outState.putInt("game_settings.scroll_y",
                 settingsScroll == null ? 0 : settingsScroll.getScrollY());
@@ -539,7 +693,7 @@ public final class GameSettingsActivity extends LocalizedActivity {
         content.addView(row, rowParams);
 
         widthInput = dimensionInput(settings.canvasWidth);
-        row.addView(wrapGlassInput(widthInput, 12),
+        row.addView(wrapDimensionInput(widthInput, NativeTextFieldStyle.CORNER_RADIUS_DP),
                 new LinearLayout.LayoutParams(0, dp(44), 1f));
 
         ImageButton swap = iconButton(R.drawable.ic_swap_dimensions,
@@ -554,7 +708,7 @@ public final class GameSettingsActivity extends LocalizedActivity {
         });
 
         heightInput = dimensionInput(settings.canvasHeight);
-        row.addView(wrapGlassInput(heightInput, 12),
+        row.addView(wrapDimensionInput(heightInput, NativeTextFieldStyle.CORNER_RADIUS_DP),
                 new LinearLayout.LayoutParams(0, dp(44), 1f));
 
         ImageButton preset = iconButton(R.drawable.ic_canvas_presets, "Chọn preset canvas");
@@ -590,8 +744,8 @@ public final class GameSettingsActivity extends LocalizedActivity {
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(4)});
         input.setPadding(dp(8), 0, dp(8), 0);
         input.setBackground(frostedGlassActive && settingsBackdropTarget != null
-                ? glassInputOutline(12)
-                : round(COLOR_SURFACE, 12, COLOR_BORDER));
+                ? glassInputOutline(NativeTextFieldStyle.CORNER_RADIUS_DP)
+                : round(COLOR_SURFACE, NativeTextFieldStyle.CORNER_RADIUS_DP, COLOR_BORDER));
         return input;
     }
 
@@ -623,11 +777,122 @@ public final class GameSettingsActivity extends LocalizedActivity {
         return surface;
     }
 
+    private View wrapDimensionInput(EditText input, int cornerRadius) {
+        if (frostedGlassActive && settingsBackdropTarget != null) {
+            return wrapGlassInput(input, cornerRadius);
+        }
+        return createNeumorphicControlSurface(input, cornerRadius, COLOR_NEUMORPHIC_FACE, 4);
+    }
+
+    private View wrapSoftShadowActionButton(View button, int cornerRadius, boolean primary) {
+        if (frostedGlassActive && settingsBackdropTarget != null) {
+            return primary ? wrapGlassRim(button, cornerRadius)
+                    : wrapGlassActionButton(button, cornerRadius);
+        }
+        return createSoftShadowControlSurface(button, cornerRadius,
+                primary ? COLOR_ACCENT : COLOR_NEUMORPHIC_FACE);
+    }
+
+    private FrameLayout createSoftShadowControlSurface(View content, int cornerRadiusDp,
+            int fillColor) {
+        int blurRadius = dp(7);
+        int yOffset = dp(2);
+        int shadowInset = SoftShadowCardDrawable.paddingFor(blurRadius, yOffset);
+        View shadow = new View(this);
+        shadow.setBackground(new SoftShadowCardDrawable(fillColor,
+                SoftShadowCardDrawable.DEFAULT_SHADOW_COLOR,
+                dp(cornerRadiusDp), blurRadius, yOffset));
+        shadow.setClickable(false);
+        shadow.setFocusable(false);
+        shadow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+
+        FrameLayout surface = new FrameLayout(this) {
+            @Override protected void onLayout(boolean changed, int left, int top,
+                    int right, int bottom) {
+                super.onLayout(changed, left, top, right, bottom);
+                int width = right - left;
+                int height = bottom - top;
+                shadow.layout(-shadowInset, -shadowInset,
+                        width + shadowInset, height + shadowInset);
+            }
+        };
+        surface.setClipChildren(false);
+        surface.setClipToPadding(false);
+        surface.addView(shadow, new FrameLayout.LayoutParams(0, 0));
+
+        content.setBackground(null);
+        content.setElevation(0f);
+        content.setStateListAnimator(null);
+        surface.addView(content, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        return surface;
+    }
+
+    private View wrapActionButton(View button, int cornerRadius, boolean primary) {
+        if (frostedGlassActive && settingsBackdropTarget != null) {
+            return primary ? wrapGlassRim(button, cornerRadius)
+                    : wrapGlassActionButton(button, cornerRadius);
+        }
+        return createNeumorphicControlSurface(button, cornerRadius,
+                primary ? COLOR_ACCENT : COLOR_NEUMORPHIC_FACE, 4);
+    }
+
+    private FrameLayout createNeumorphicControlSurface(View content, int cornerRadiusDp,
+            int fillColor, int depthDp) {
+        FrameLayout surface = new FrameLayout(this);
+        surface.setClipChildren(false);
+        surface.setClipToPadding(false);
+        int shadowDepth = dp(depthDp);
+        int shadowInset = Math.round(shadowDepth * 1.7f);
+        View shadow = new View(this);
+        shadow.setBackground(new NeumorphicCardDrawable(fillColor,
+                COLOR_NEUMORPHIC_LIGHT, COLOR_NEUMORPHIC_DARK,
+                dp(cornerRadiusDp), shadowDepth, shadowDepth));
+        shadow.setClickable(false);
+        shadow.setFocusable(false);
+        shadow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        FrameLayout.LayoutParams shadowParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        shadowParams.setMargins(-shadowInset, -shadowInset, -shadowInset, -shadowInset);
+        surface.addView(shadow, shadowParams);
+
+        content.setBackground(null);
+        content.setElevation(0f);
+        content.setStateListAnimator(null);
+        surface.addView(content, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        return surface;
+    }
+
     private View wrapGlassActionButton(View button, int cornerRadius) {
         if (!frostedGlassActive || settingsBackdropTarget == null) return button;
         button.setBackground(glassControlOutline(cornerRadius));
         button.setElevation(0);
-        return createGlassSurface(button, cornerRadius, GlassEffectLevels.LEVEL_2, 4);
+        FrameLayout surface = createGlassSurface(
+                button, cornerRadius, GlassEffectLevels.LEVEL_2, 4);
+        addGlassRim(surface, cornerRadius);
+        return surface;
+    }
+
+    private FrameLayout wrapGlassRim(View content, int cornerRadius) {
+        FrameLayout surface = new FrameLayout(this);
+        surface.setBackground(round(Color.TRANSPARENT, cornerRadius, Color.TRANSPARENT));
+        surface.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+        surface.setClipToOutline(true);
+        surface.addView(content, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        addGlassRim(surface, cornerRadius);
+        return surface;
+    }
+
+    private void addGlassRim(FrameLayout surface, int cornerRadius) {
+        NavigationGlassEdgeView edge =
+                new NavigationGlassEdgeView(this, cornerRadius, false);
+        edge.setClickable(false);
+        edge.setFocusable(false);
+        edge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        surface.addView(edge, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
     private FrameLayout createGlassSurface(View content, int cornerRadius,
@@ -674,13 +939,13 @@ public final class GameSettingsActivity extends LocalizedActivity {
     private StateListDrawable glassControlOutline(int cornerRadius) {
         StateListDrawable backgrounds = new StateListDrawable();
         backgrounds.addState(new int[]{-android.R.attr.state_enabled},
-                new GlassEdgeDrawable(dp(cornerRadius), dp(1.1f)));
+                round(Color.TRANSPARENT, cornerRadius, Color.TRANSPARENT));
         backgrounds.addState(new int[]{android.R.attr.state_focused},
                 round(Color.TRANSPARENT, cornerRadius, COLOR_ACCENT));
         backgrounds.addState(new int[]{android.R.attr.state_pressed},
-                new GlassEdgeDrawable(dp(cornerRadius), dp(1.1f)));
+                round(Color.TRANSPARENT, cornerRadius, Color.TRANSPARENT));
         backgrounds.addState(new int[0],
-                new GlassEdgeDrawable(dp(cornerRadius), dp(1.1f)));
+                round(Color.TRANSPARENT, cornerRadius, Color.TRANSPARENT));
         return backgrounds;
     }
 
@@ -735,9 +1000,9 @@ public final class GameSettingsActivity extends LocalizedActivity {
     }
 
     private void addSection(LinearLayout content, String label) {
-        TextView section = bodyText(label, 12);
+        TextView section = bodyText(label, 13);
+        section.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         section.setTextColor(COLOR_ACCENT);
-        section.setTypeface(Typeface.MONOSPACE);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         params.topMargin = content.getChildCount() == 0 ? 0 : dp(12);
@@ -746,9 +1011,10 @@ public final class GameSettingsActivity extends LocalizedActivity {
 
     private LinearLayout settingsCard(LinearLayout parent) {
         FrameLayout surface = new FrameLayout(this);
+        int topMarginDp = parent.getChildCount() == 0 ? 10 : 16;
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        params.topMargin = dp(10);
+        params.topMargin = dp(topMarginDp);
 
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -776,7 +1042,21 @@ public final class GameSettingsActivity extends LocalizedActivity {
             surface.addView(glass, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         } else {
-            card.setBackground(round(COLOR_CARD, 18, COLOR_BORDER));
+            int shadowDepth = dp(6);
+            int shadowPadding = Math.round(shadowDepth * 1.7f);
+            surface.setBackground(new NeumorphicCardDrawable(
+                    COLOR_NEUMORPHIC_FACE, COLOR_NEUMORPHIC_LIGHT, COLOR_NEUMORPHIC_DARK,
+                    dp(18), shadowDepth, shadowDepth));
+            surface.setClipChildren(false);
+            surface.setClipToPadding(false);
+            surface.setClipToOutline(false);
+            surface.setPadding(shadowPadding, shadowPadding, shadowPadding, shadowPadding);
+            surface.setElevation(0f);
+            params.setMargins(-shadowPadding, dp(topMarginDp) - shadowPadding,
+                    -shadowPadding, -shadowPadding);
+            card.setBackground(null);
+            card.setClipChildren(false);
+            card.setClipToPadding(false);
         }
         surface.addView(card, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -982,21 +1262,10 @@ public final class GameSettingsActivity extends LocalizedActivity {
                 confirmDeleteProfile(profile);
             });
         }
-        int maxListHeight = Math.max(dp(140),
-                Math.round(getResources().getDisplayMetrics().heightPixels * 0.62f));
-        int listHeight = dp(52) * profiles.size();
-        if (listHeight > maxListHeight) {
-            ScrollView listScroll = new EdgeFadeScrollView(this);
-            listScroll.setFillViewport(false);
-            listScroll.setVerticalScrollBarEnabled(false);
-            listScroll.addView(list, new ScrollView.LayoutParams(
-                    ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
-            panel.addView(listScroll, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, maxListHeight));
-        } else {
-            panel.addView(list, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        }
+        PopupScrollView listScroll = popupScrollView(list,
+                AppPopupDimensions.SETTINGS_TITLE_ONLY_FIXED_CHROME_DP);
+        panel.addView(listScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         popupRef[0] = showPopup(panel);
     }
 
@@ -1030,6 +1299,9 @@ public final class GameSettingsActivity extends LocalizedActivity {
                 AppLocalization.text(this, filterModeLabel(settings.filterMode)));
         setSelectedValueText(gamepadLayoutButton,
                 GamepadTemplateLibrary.get(this, settings.gamepadLayoutId).name);
+        if (networkProxyButton != null)
+            setSelectedValueText(networkProxyButton,
+                    networkProfileName(settings.networkProfileId));
         updateBitmapUpscalingAvailability();
         updateCanvasControlAvailability();
         Toast.makeText(this, AppLocalization.text(this, "Đã áp dụng cấu hình."),
@@ -1047,12 +1319,30 @@ public final class GameSettingsActivity extends LocalizedActivity {
     }
 
     private void showProfileNamePopup() {
+        String suggestedName;
+        String currentName = "";
+        try {
+            suggestedName = GameSettingsProfileLibrary.suggestedName(this);
+            if (editedProfileId != null) {
+                GameSettingsProfileLibrary.Profile edited =
+                        GameSettingsProfileLibrary.find(this, editedProfileId);
+                if (edited != null) currentName = edited.name;
+            }
+        } catch (IOException error) {
+            showProfileError(error.getMessage());
+            return;
+        }
+        // A game's popup stays blank so "Ghi đè" can tell whether a new name was typed.
+        String prefill = !profileEditor ? ""
+                : editedProfileId != null ? currentName : suggestedName;
         LinearLayout panel = popupPanel("Lưu cấu hình", false);
         panel.setElevation(dp(AppPopupDimensions.PANEL_ELEVATION_DP));
 
         EditText nameInput = new EditText(this);
         NativeTextFieldStyle.apply(nameInput, COLOR_PROFILE_INPUT_FOCUSED);
-        nameInput.setHint(AppLocalization.text(this, "Tên cấu hình"));
+        nameInput.setHint(profileEditor
+                ? AppLocalization.text(this, "Tên cấu hình") : suggestedName);
+        AppInputHintStyle.apply(nameInput);
         nameInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         nameInput.setSingleLine(true);
         nameInput.setInputType(InputType.TYPE_CLASS_TEXT
@@ -1061,23 +1351,39 @@ public final class GameSettingsActivity extends LocalizedActivity {
         nameInput.setFilters(new InputFilter[]{new InputFilter.LengthFilter(48)});
         nameInput.setPadding(dp(14), dp(12), dp(14), dp(12));
         if (frostedGlassActive && settingsBackdropTarget != null)
-            nameInput.setBackground(glassInputOutline(12));
+            nameInput.setBackground(glassInputOutline(NativeTextFieldStyle.CORNER_RADIUS_DP));
         LinearLayout.LayoutParams inputParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
         inputParams.topMargin = dp(16);
-        panel.addView(wrapGlassInput(nameInput, 12), inputParams);
+        nameInput.setText(prefill);
+        nameInput.setSelectAllOnFocus(true);
+        panel.addView(wrapGlassInput(nameInput,
+                NativeTextFieldStyle.CORNER_RADIUS_DP), inputParams);
 
-        LinearLayout buttons = new LinearLayout(this);
-        buttons.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams buttonsParams = new LinearLayout.LayoutParams(-1, -2);
-        buttonsParams.topMargin = dp(18);
-        panel.addView(buttons, buttonsParams);
+        TextView overwrite = null;
+        if (!profileEditor) {
+            overwrite = standardPopupAction("Ghi đè", true);
+            overwrite.setSingleLine(true);
+            boolean hasProfiles = false;
+            try {
+                hasProfiles = !GameSettingsProfileLibrary.all(this).isEmpty();
+            } catch (IOException error) {
+                android.util.Log.e("GameSettingsActivity",
+                        "Could not read saved configuration profiles", error);
+            }
+            overwrite.setEnabled(hasProfiles);
+            overwrite.setAlpha(hasProfiles ? 1f : 0.45f);
+        }
         TextView cancel = standardPopupAction("Hủy", false);
-        buttons.addView(cancel, new LinearLayout.LayoutParams(-2, -2));
-        TextView save = standardPopupAction("Lưu", true);
-        LinearLayout.LayoutParams saveParams = new LinearLayout.LayoutParams(-2, -2);
-        saveParams.leftMargin = dp(10);
-        buttons.addView(save, saveParams);
+        TextView save = standardPopupAction("Xác nhận", true);
+        AppPopupFooter.add(this, panel, overwrite, cancel, save);
+        if (overwrite != null) overwrite.setOnClickListener(view -> {
+            InputMethodManager inputMethodManager = (InputMethodManager)
+                    getSystemService(INPUT_METHOD_SERVICE);
+            if (inputMethodManager != null)
+                inputMethodManager.hideSoftInputFromWindow(nameInput.getWindowToken(), 0);
+            showOverwriteProfilePicker(nameInput.getText().toString().trim());
+        });
 
         PopupWindow popup = showPopup(panel,
                 WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
@@ -1095,13 +1401,13 @@ public final class GameSettingsActivity extends LocalizedActivity {
         cancel.setOnClickListener(view -> popup.dismiss());
         save.setOnClickListener(view -> {
             String name = nameInput.getText().toString().trim();
-            if (name.isEmpty()) {
-                nameInput.setError(AppLocalization.text(this, "Hãy nhập tên hồ sơ."));
-                nameInput.requestFocus();
-                return;
-            }
             try {
-                GameSettingsProfileLibrary.saveNew(this, name, settings);
+                if (editedProfileId != null) {
+                    GameSettingsProfileLibrary.overwrite(this, editedProfileId, name, settings);
+                } else {
+                    GameSettingsProfileLibrary.saveNew(this,
+                            name.isEmpty() ? suggestedName : name, settings);
+                }
                 InputMethodManager inputMethodManager = (InputMethodManager)
                         getSystemService(INPUT_METHOD_SERVICE);
                 if (inputMethodManager != null)
@@ -1110,6 +1416,10 @@ public final class GameSettingsActivity extends LocalizedActivity {
                 Toast.makeText(this, AppLocalization.text(this,
                         "Đã lưu cấu hình."),
                         Toast.LENGTH_SHORT).show();
+                if (profileEditor) {
+                    setResult(RESULT_OK);
+                    finish();
+                }
             } catch (IllegalArgumentException error) {
                 nameInput.setError(AppLocalization.text(this, error.getMessage()));
                 nameInput.requestFocus();
@@ -1126,15 +1436,42 @@ public final class GameSettingsActivity extends LocalizedActivity {
         });
     }
 
+    private void showOverwriteProfilePicker(String newName) {
+        final java.util.List<GameSettingsProfileLibrary.Profile> profiles;
+        try {
+            profiles = GameSettingsProfileLibrary.all(this);
+        } catch (IOException error) {
+            showProfileError(error.getMessage());
+            return;
+        }
+        if (profiles.isEmpty()) {
+            showProfileError("Chưa có cấu hình tùy chỉnh nào được lưu.");
+            return;
+        }
+        String[] names = new String[profiles.size()];
+        for (int index = 0; index < names.length; index++) names[index] = profiles.get(index).name;
+        // Profile names are user text, so they are shown as typed rather than translated.
+        showLiteralChoicePopup(AppLocalization.text(this, "Ghi đè cấu hình"), names, -1, index -> {
+            try {
+                GameSettingsProfileLibrary.overwrite(
+                        this, profiles.get(index).id, newName, settings);
+                Toast.makeText(this, AppLocalization.text(this, "Đã ghi đè cấu hình."),
+                        Toast.LENGTH_SHORT).show();
+            } catch (IllegalArgumentException | IOException error) {
+                showProfileError(error.getMessage());
+            }
+        });
+    }
+
     private void showProfileActions(View anchor, View alignmentFrame) {
         if (activeProfileActionsPopup != null) activeProfileActionsPopup.dismiss();
         LinearLayout menu = new LinearLayout(this);
         menu.setOrientation(LinearLayout.VERTICAL);
         int cornerRadius = 14;
-        menu.setPadding(dp(1), dp(1), dp(1), dp(1));
+        menu.setPadding(0, 0, 0, 0);
         menu.setBackground(frostedGlassActive && settingsBackdropTarget != null
                 ? round(Color.TRANSPARENT, cornerRadius, Color.TRANSPARENT)
-                : round(COLOR_SURFACE, cornerRadius, COLOR_BORDER));
+                : round(COLOR_SURFACE, cornerRadius, Color.TRANSPARENT));
         menu.setClipToOutline(true);
         menu.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
 
@@ -1149,6 +1486,7 @@ public final class GameSettingsActivity extends LocalizedActivity {
 
         View popupContent = frostedGlassActive && settingsBackdropTarget != null
                 ? createGlassSurface(menu, cornerRadius, GlassEffectLevels.POPUP, 6) : menu;
+        AppPopupScrollbars.hide(popupContent);
         Rect visibleFrame = new Rect();
         anchor.getWindowVisibleDisplayFrame(visibleFrame);
         int viewportWidth = visibleFrame.width() > 0
@@ -1173,15 +1511,14 @@ public final class GameSettingsActivity extends LocalizedActivity {
         PopupWindow popup = new PopupWindow(popupContent, width, height, true);
         popup.setWindowLayoutType(WindowManager.LayoutParams.TYPE_APPLICATION_SUB_PANEL);
         popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        popup.setElevation(dp(frostedGlassActive && settingsBackdropTarget != null ? 6 : 8));
+        popup.setElevation(0);
         popup.setOutsideTouchable(true);
         popup.setInputMethodMode(PopupWindow.INPUT_METHOD_NOT_NEEDED);
         popup.setClippingEnabled(true);
 
         FrameLayout contentRoot = findViewById(android.R.id.content);
-        View dim = new View(this);
-        dim.setBackgroundColor(0x80000000);
-        dim.setClickable(true);
+        AppPopupDimLayer dim = new AppPopupDimLayer(
+                this, 0x80000000, cornerRadius);
         contentRoot.addView(dim, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         dim.setOnClickListener(view -> popup.dismiss());
@@ -1203,6 +1540,7 @@ public final class GameSettingsActivity extends LocalizedActivity {
                 Math.min(desiredLeft, viewportRight - width - sideMargin));
         int horizontalOffset = popupLeft - anchorLocation[0];
         popup.showAsDropDown(anchor, horizontalOffset, dp(8));
+        dim.attach(popup, contentRoot);
 
         save.setOnClickListener(view -> {
             popup.dismiss();
@@ -1245,22 +1583,13 @@ public final class GameSettingsActivity extends LocalizedActivity {
         TextView message = bodyText("“" + profile.name
                 + "” sẽ bị xóa. Thiết lập hiện tại của game không thay đổi.", 15);
         message.setTextColor(COLOR_MUTED);
-        message.setPadding(0, dp(12), 0, 0);
         panel.addView(message, new LinearLayout.LayoutParams(-1, -2));
-        LinearLayout actions = new LinearLayout(this);
-        actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams actionsParams = new LinearLayout.LayoutParams(-1, -2);
-        actionsParams.topMargin = dp(18);
-        panel.addView(actions, actionsParams);
         TextView cancel = standardPopupAction("Hủy", false);
-        actions.addView(cancel, new LinearLayout.LayoutParams(-2, -2));
-        TextView remove = standardPopupAction("Xóa", true);
-        LinearLayout.LayoutParams removeParams = new LinearLayout.LayoutParams(-2, -2);
-        removeParams.leftMargin = dp(10);
-        actions.addView(remove, removeParams);
+        TextView confirm = standardPopupAction("Xác nhận", true);
+        AppPopupFooter.add(this, panel, null, cancel, confirm);
         PopupWindow popup = showPopup(panel);
         cancel.setOnClickListener(view -> popup.dismiss());
-        remove.setOnClickListener(view -> {
+        confirm.setOnClickListener(view -> {
             try {
                 GameSettingsProfileLibrary.delete(this, profile.id);
                 popup.dismiss();
@@ -1328,28 +1657,376 @@ public final class GameSettingsActivity extends LocalizedActivity {
                 });
     }
 
+    private String networkProfileName(String id) {
+        if (id == null || id.isEmpty() || "direct".equals(id))
+            return AppLocalization.text(this, "Mặc định");
+        try {
+            NetworkProxyLibrary.Profile profile = NetworkProxyLibrary.find(this, id);
+            if (profile != null) return profile.name;
+        } catch (IOException error) {
+            android.util.Log.w("GameSettingsActivity",
+                    "Could not read selected network profile", error);
+        }
+        return AppLocalization.text(this, "Mặc định");
+    }
+
+    private void showNetworkProfilePicker() {
+        final java.util.List<NetworkProxyLibrary.Profile> profiles;
+        try {
+            profiles = NetworkProxyLibrary.all(this);
+        } catch (IOException error) {
+            showProfileError(error.getMessage());
+            return;
+        }
+
+        LinearLayout panel = popupPanel("Cấu hình kết nối");
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        final PopupWindow[] popupRef = new PopupWindow[1];
+        addNetworkProfileRow(list, popupRef, null);
+        for (NetworkProxyLibrary.Profile profile : profiles)
+            addNetworkProfileRow(list, popupRef, profile);
+
+        PopupScrollView scroll = popupScrollView(list,
+                AppPopupDimensions.SETTINGS_PICKER_FIXED_CHROME_DP);
+        panel.addView(scroll, new LinearLayout.LayoutParams(-1, -2));
+
+        TextView cancel = standardPopupAction("Hủy", false);
+        TextView create = standardPopupAction("Cấu hình mới", true);
+        AppPopupFooter.add(this, panel, null, cancel, create);
+        popupRef[0] = showPopup(panel);
+        cancel.setOnClickListener(view -> popupRef[0].dismiss());
+        create.setOnClickListener(view -> {
+            popupRef[0].dismiss();
+            showNetworkProfileEditor(null);
+        });
+    }
+
+    private void addNetworkProfileRow(LinearLayout list, PopupWindow[] popupRef,
+            NetworkProxyLibrary.Profile profile) {
+        boolean direct = profile == null;
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(56));
+        row.setClickable(true);
+        row.setFocusable(true);
+
+        RadioButton radio = new RadioButton(this);
+        radio.setChecked(direct
+                ? "direct".equals(settings.networkProfileId)
+                : profile.id.equals(settings.networkProfileId));
+        radio.setClickable(false);
+        radio.setFocusable(false);
+        radio.setButtonTintList(new ColorStateList(
+                new int[][]{{android.R.attr.state_checked}, {}},
+                new int[]{COLOR_ACCENT, COLOR_CONTROL_MUTED}));
+        row.addView(radio, new LinearLayout.LayoutParams(dp(44), dp(52)));
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setGravity(Gravity.CENTER_VERTICAL);
+        TextView name = bodyText(direct ? "Mặc định" : profile.name, 16);
+        name.setSingleLine(true);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        texts.addView(name, new LinearLayout.LayoutParams(-1, -2));
+        row.addView(texts, new LinearLayout.LayoutParams(0, dp(56), 1f));
+
+        if (!direct) {
+            ImageButton edit = iconButton(R.drawable.google_icon_edit,
+                    "Sửa cấu hình mạng");
+            edit.setImageTintList(ColorStateList.valueOf(COLOR_CONTROL_MUTED));
+            row.addView(edit, new LinearLayout.LayoutParams(dp(40), dp(44)));
+            ImageButton remove = iconButton(R.drawable.google_icon_delete,
+                    "Xóa cấu hình mạng");
+            remove.setImageTintList(ColorStateList.valueOf(COLOR_CONTROL_MUTED));
+            row.addView(remove, new LinearLayout.LayoutParams(dp(40), dp(44)));
+            edit.setOnClickListener(view -> {
+                if (popupRef[0] != null) popupRef[0].dismiss();
+                showNetworkProfileEditor(profile);
+            });
+            remove.setOnClickListener(view -> {
+                if (popupRef[0] != null) popupRef[0].dismiss();
+                confirmDeleteNetworkProfile(profile);
+            });
+        }
+        list.addView(row, new LinearLayout.LayoutParams(-1, dp(56)));
+        row.setOnClickListener(view -> {
+            settings.networkProfileId = direct ? "direct" : profile.id;
+            setSelectedValueText(networkProxyButton, direct
+                    ? AppLocalization.text(this, "Mặc định") : profile.name);
+            if (popupRef[0] != null) popupRef[0].dismiss();
+        });
+    }
+
+    private void showNetworkProfileEditor(NetworkProxyLibrary.Profile existing) {
+        LinearLayout panel = popupPanel("Cấu hình proxy");
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setClipChildren(false);
+        form.setClipToPadding(false);
+
+        TextView typeLabel = networkFieldLabel("Loại giao thức");
+        form.addView(typeLabel, new LinearLayout.LayoutParams(-1, -2));
+
+        LinearLayout typeRow = new LinearLayout(this);
+        typeRow.setGravity(Gravity.CENTER_VERTICAL);
+        RadioButton socks = networkProtocolRadio("SOCKS5");
+        RadioButton http = networkProtocolRadio("HTTP");
+        socks.setChecked(existing != null && "socks5".equals(existing.type));
+        http.setChecked(existing == null || "http".equals(existing.type));
+        typeRow.addView(socks, new LinearLayout.LayoutParams(0, dp(48), 1f));
+        typeRow.addView(http, new LinearLayout.LayoutParams(0, dp(48), 1f));
+        form.addView(typeRow);
+        socks.setOnClickListener(view -> {
+            socks.setChecked(true);
+            http.setChecked(false);
+        });
+        http.setOnClickListener(view -> {
+            http.setChecked(true);
+            socks.setChecked(false);
+        });
+
+        EditText host = addNetworkTextInput(form, "IP / Tên miền (Host)",
+                "VD: 192.168.1.1 hoặc domain.com", InputType.TYPE_CLASS_TEXT, false);
+        EditText port = addNetworkTextInput(form, "Cổng kết nối (Port)",
+                "1080 hoặc 8080", InputType.TYPE_CLASS_NUMBER, false);
+        EditText username = addNetworkTextInput(form, "Tài khoản (Tùy chọn)",
+                "Bỏ trống nếu không yêu cầu", InputType.TYPE_CLASS_TEXT, false);
+        EditText password = addNetworkTextInput(form, "Mật khẩu (Tùy chọn)",
+                "Bỏ trống nếu không có mật khẩu",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, true);
+        if (existing != null) {
+            host.setText(existing.host);
+            port.setText(Integer.toString(existing.port));
+            username.setText(existing.username);
+            password.setText(existing.password);
+        } else port.setText("8080");
+        PopupScrollView formScroll = popupScrollView(form,
+                AppPopupDimensions.SETTINGS_PICKER_FIXED_CHROME_DP);
+        panel.addView(formScroll, new LinearLayout.LayoutParams(-1, -2));
+        TextView cancel = standardPopupAction("Hủy", false);
+        TextView confirm = standardPopupAction("Xác nhận", true);
+        AppPopupFooter.add(this, panel, null, cancel, confirm);
+        PopupWindow popup = showPopup(panel, WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+                PopupWindow.INPUT_METHOD_NEEDED);
+        trackPopupAboveKeyboard(popup, formScroll,
+                AppPopupDimensions.SETTINGS_PICKER_FIXED_CHROME_DP);
+        cancel.setOnClickListener(view -> popup.dismiss());
+        confirm.setOnClickListener(view -> {
+            String rawHost = host.getText().toString().trim();
+            int parsedPort;
+            try {
+                parsedPort = Integer.parseInt(port.getText().toString().trim());
+            } catch (NumberFormatException error) {
+                showProfileError("Port phải là số từ 1 đến 65535.");
+                return;
+            }
+            if (rawHost.isEmpty() || parsedPort < 1 || parsedPort > 65535) {
+                showProfileError(rawHost.isEmpty()
+                        ? "Nhập địa chỉ IP hoặc Host."
+                        : "Port phải từ 1 đến 65535.");
+                return;
+            }
+            String enteredUsername = username.getText().toString().trim();
+            String enteredPassword = password.getText().toString();
+            if (enteredUsername.isEmpty() != enteredPassword.isEmpty()) {
+                showProfileError("Nhập cả tài khoản và mật khẩu, hoặc để trống cả hai.");
+                return;
+            }
+            popup.dismiss();
+            showNetworkProfileName(existing,
+                    socks.isChecked() ? "socks5" : "http", rawHost, parsedPort,
+                    enteredUsername, enteredPassword);
+        });
+    }
+
+    private RadioButton networkProtocolRadio(String label) {
+        RadioButton radio = new RadioButton(this);
+        radio.setText(label);
+        radio.setTextColor(COLOR_TEXT);
+        radio.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        radio.setButtonTintList(new ColorStateList(
+                new int[][]{{android.R.attr.state_checked}, {}},
+                new int[]{COLOR_ACCENT, COLOR_CONTROL_MUTED}));
+        return radio;
+    }
+
+    private EditText addNetworkTextInput(LinearLayout panel, String label, String hint,
+            int inputType, boolean lastField) {
+        LinearLayout group = new LinearLayout(this);
+        group.setOrientation(LinearLayout.VERTICAL);
+        TextView caption = networkFieldLabel(label);
+        group.addView(caption, new LinearLayout.LayoutParams(-1, -2));
+        EditText input = new EditText(this);
+        NativeTextFieldStyle.apply(input, COLOR_PROFILE_INPUT_FOCUSED);
+        input.setTextColor(COLOR_TEXT);
+        input.setHint(AppLocalization.text(this, hint));
+        AppInputHintStyle.apply(input);
+        input.setInputType(inputType);
+        input.setSingleLine(true);
+        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(
+                label.contains("Port") ? 5 : label.contains("Host") ? 253 : 255)});
+        input.setPadding(dp(14), dp(8), dp(14), dp(8));
+        if (frostedGlassActive && settingsBackdropTarget != null)
+            input.setBackground(glassInputOutline(NativeTextFieldStyle.CORNER_RADIUS_DP));
+        group.addView(wrapGlassInput(input, NativeTextFieldStyle.CORNER_RADIUS_DP),
+                new LinearLayout.LayoutParams(-1, dp(48)));
+        group.setPadding(0, dp(4), 0, dp(lastField ? 0 : 4));
+        LinearLayout.LayoutParams groupParams = new LinearLayout.LayoutParams(-1, -2);
+        groupParams.bottomMargin = lastField ? 0 : dp(4);
+        panel.addView(group, groupParams);
+        input.setContentDescription(AppLocalization.text(this, label));
+        return input;
+    }
+
+    private TextView networkFieldLabel(String value) {
+        TextView label = bodyText(value, 13);
+        label.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        label.setTextColor(COLOR_ACCENT);
+        label.setPaddingRelative(dp(2), 0, dp(2), dp(4));
+        return label;
+    }
+
+    private PopupScrollView popupScrollView(View content, int fixedChromeDp) {
+        PopupScrollView scroll = new PopupScrollView(this);
+        scroll.setFillViewport(false);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setPopupFixedChromeDp(fixedChromeDp);
+        scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
+        updatePopupScrollLimit(scroll, currentVisibleFrameHeight());
+        return scroll;
+    }
+
+    private int currentVisibleFrameHeight() {
+        int safeHeight = AppPopupViewport.availableHeight(this);
+        if (safeHeight > 0) return safeHeight;
+        View decor = getWindow().getDecorView();
+        Rect visibleFrame = new Rect();
+        decor.getWindowVisibleDisplayFrame(visibleFrame);
+        return visibleFrame.height() > 0
+                ? visibleFrame.height() : getResources().getDisplayMetrics().heightPixels;
+    }
+
+    private boolean updatePopupScrollLimit(PopupScrollView scroll, int availableHeight) {
+        if (scroll == null) return false;
+        int fixedChromeHeight = popupScrollableContent == scroll
+                ? popupFixedChromeHeight : dp(scroll.getPopupFixedChromeDp());
+        int maxHeight = AppPopupViewport.maxPanelHeight(this, availableHeight)
+                - fixedChromeHeight;
+        return scroll.setMaxHeightPx(Math.max(dp(1), maxHeight));
+    }
+
+    private PopupScrollView findPopupScrollView(View view) {
+        if (view instanceof PopupScrollView) return (PopupScrollView) view;
+        if (!(view instanceof ViewGroup)) return null;
+        ViewGroup group = (ViewGroup) view;
+        for (int index = 0; index < group.getChildCount(); index++) {
+            PopupScrollView found = findPopupScrollView(group.getChildAt(index));
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    private void showNetworkProfileName(NetworkProxyLibrary.Profile existing, String type,
+            String host, int port, String username, String password) {
+        final String suggested;
+        try {
+            suggested = existing == null
+                    ? NetworkProxyLibrary.suggestedName(this) : existing.name;
+        } catch (IOException error) {
+            showProfileError(error.getMessage());
+            return;
+        }
+        LinearLayout panel = popupPanel("Tên cấu hình mạng");
+        EditText name = new EditText(this);
+        NativeTextFieldStyle.apply(name, COLOR_PROFILE_INPUT_FOCUSED);
+        name.setHint(AppLocalization.text(this, suggested));
+        AppInputHintStyle.apply(name);
+        name.setText(existing == null ? suggested : existing.name);
+        name.setSingleLine(true);
+        name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        name.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        name.setPadding(dp(14), dp(10), dp(14), dp(10));
+        if (frostedGlassActive && settingsBackdropTarget != null)
+            name.setBackground(glassInputOutline(NativeTextFieldStyle.CORNER_RADIUS_DP));
+        LinearLayout.LayoutParams inputParams = new LinearLayout.LayoutParams(-1, dp(48));
+        panel.addView(wrapGlassInput(name,
+                NativeTextFieldStyle.CORNER_RADIUS_DP), inputParams);
+        TextView cancel = standardPopupAction("Hủy", false);
+        TextView confirm = standardPopupAction("Xác nhận", true);
+        AppPopupFooter.add(this, panel, null, cancel, confirm);
+        PopupWindow popup = showPopup(panel,
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
+                        | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+                PopupWindow.INPUT_METHOD_NEEDED);
+        trackPopupAboveKeyboard(popup);
+        cancel.setOnClickListener(view -> popup.dismiss());
+        confirm.setOnClickListener(view -> {
+            String value = name.getText().toString().trim();
+            if (value.isEmpty()) value = suggested;
+            try {
+                NetworkProxyLibrary.Profile saved = NetworkProxyLibrary.save(this,
+                        existing == null ? null : existing.id, value, type, host, port,
+                        username, password);
+                popup.dismiss();
+                settings.networkProfileId = saved.id;
+                setSelectedValueText(networkProxyButton, saved.name);
+                Toast.makeText(this, AppLocalization.text(this, "Đã lưu cấu hình mạng."),
+                        Toast.LENGTH_SHORT).show();
+            } catch (IOException | IllegalArgumentException error) {
+                showProfileError(error.getMessage());
+            }
+        });
+        name.requestFocus();
+        name.postDelayed(() -> {
+            if (!popup.isShowing()) return;
+            InputMethodManager manager = (InputMethodManager)
+                    getSystemService(INPUT_METHOD_SERVICE);
+            if (manager != null) manager.showSoftInput(name, InputMethodManager.SHOW_IMPLICIT);
+        }, 160L);
+    }
+
+    private void confirmDeleteNetworkProfile(NetworkProxyLibrary.Profile profile) {
+        LinearLayout panel = popupPanel("Xóa cấu hình mạng?");
+        TextView message = bodyText("“" + profile.name
+                + "” sẽ bị xóa. Game đã gán cấu hình này sẽ dùng Mặc định ở lần mở tiếp theo.", 15);
+        message.setTextColor(COLOR_MUTED);
+        panel.addView(message, new LinearLayout.LayoutParams(-1, -2));
+        TextView cancel = standardPopupAction("Hủy", false);
+        TextView remove = standardPopupAction("Xác nhận", true);
+        AppPopupFooter.add(this, panel, null, cancel, remove);
+        PopupWindow popup = showPopup(panel);
+        cancel.setOnClickListener(view -> popup.dismiss());
+        remove.setOnClickListener(view -> {
+            try {
+                NetworkProxyLibrary.delete(this, profile.id);
+                if (profile.id.equals(settings.networkProfileId)) {
+                    settings.networkProfileId = "direct";
+                    setSelectedValueText(networkProxyButton,
+                            AppLocalization.text(this, "Mặc định"));
+                }
+                popup.dismiss();
+                showNetworkProfilePicker();
+            } catch (IOException error) {
+                showProfileError(error.getMessage());
+            }
+        });
+    }
+
     private void confirmDeleteTemplate(GamepadTemplate template) {
         LinearLayout content = popupPanel("Xóa mẫu gamepad?");
         TextView message = bodyText("“" + template.name
                 + "” sẽ bị xóa. Game đang dùng mẫu này sẽ chuyển về Mẫu 1.", 15);
         message.setTextColor(COLOR_MUTED);
-        message.setPadding(0, dp(12), 0, 0);
         LinearLayout.LayoutParams messageParams = new LinearLayout.LayoutParams(-1, -2);
         content.addView(message, messageParams);
 
-        LinearLayout buttons = new LinearLayout(this);
-        buttons.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams buttonsParams = new LinearLayout.LayoutParams(-1, -2);
-        buttonsParams.topMargin = dp(18);
-        content.addView(buttons, buttonsParams);
         TextView cancel = standardPopupAction("Hủy", false);
-        buttons.addView(cancel, new LinearLayout.LayoutParams(-2, -2));
-        TextView remove = standardPopupAction("Xóa", true);
-        LinearLayout.LayoutParams removeParams = new LinearLayout.LayoutParams(-2, -2);
-        removeParams.leftMargin = dp(10);
-        buttons.addView(remove, removeParams);
+        TextView confirm = standardPopupAction("Xác nhận", true);
+        AppPopupFooter.add(this, content, null, cancel, confirm);
         PopupWindow popup = showPopup(content);
-        remove.setOnClickListener(view -> {
+        confirm.setOnClickListener(view -> {
             try {
                 GamepadTemplateLibrary.delete(this, template.id);
                 if (template.id.equals(settings.gamepadLayoutId))
@@ -1366,7 +2043,6 @@ public final class GameSettingsActivity extends LocalizedActivity {
         });
         cancel.setOnClickListener(view -> popup.dismiss());
     }
-
     private void openGamepadEditor(String templateId) {
         Intent intent = new Intent(this, GamepadEditorActivity.class);
         if (templateId == null) {
@@ -1423,10 +2099,34 @@ public final class GameSettingsActivity extends LocalizedActivity {
                     editable ? GlassEffectLevels.LEVEL_2 : GlassEffectLevels.LEVEL_1);
         } else {
             editTemplateButton.setTextColor(COLOR_TEXT);
-            editTemplateButton.setAlpha(editable ? 1f : .45f);
+            editTemplateButton.setAlpha(1f);
             deleteTemplateButton.setTextColor(COLOR_TEXT);
-            deleteTemplateButton.setAlpha(editable ? 1f : .45f);
+            deleteTemplateButton.setAlpha(1f);
+            updateNeumorphicTemplateButton(editTemplateButton, editable);
+            updateNeumorphicTemplateButton(deleteTemplateButton, editable);
         }
+    }
+
+    private void updateNeumorphicTemplateButton(TextView button, boolean enabled) {
+        button.setTextColor(COLOR_TEXT);
+        button.setAlpha(enabled ? 1f : .45f);
+        if (!(button.getParent() instanceof FrameLayout)) return;
+        FrameLayout surface = (FrameLayout) button.getParent();
+        if (surface.getChildCount() == 0) return;
+
+        int shadowAlpha = enabled ? 255 : 115;
+        int lightColor = Color.argb(shadowAlpha,
+                Color.red(COLOR_NEUMORPHIC_LIGHT),
+                Color.green(COLOR_NEUMORPHIC_LIGHT),
+                Color.blue(COLOR_NEUMORPHIC_LIGHT));
+        int darkColor = Color.argb(shadowAlpha,
+                Color.red(COLOR_NEUMORPHIC_DARK),
+                Color.green(COLOR_NEUMORPHIC_DARK),
+                Color.blue(COLOR_NEUMORPHIC_DARK));
+        int depth = dp(4);
+        surface.getChildAt(0).setBackground(new NeumorphicCardDrawable(
+                COLOR_NEUMORPHIC_FACE, lightColor, darkColor,
+                dp(24), depth, depth));
     }
 
     private void setGlassSurfaceLevel(View content, int level) {
@@ -1569,16 +2269,16 @@ public final class GameSettingsActivity extends LocalizedActivity {
 
     private void showChoicePopup(String title, String[] choices, int selectedIndex,
             ChoiceListener listener) {
-        String translatedTitle = AppLocalization.text(this, title);
-        String[] translatedChoices = AppLocalization.texts(this, choices);
+        showLiteralChoicePopup(AppLocalization.text(this, title),
+                AppLocalization.texts(this, choices), selectedIndex, listener);
+    }
+
+    private void showLiteralChoicePopup(String translatedTitle, String[] choices,
+            int selectedIndex, ChoiceListener listener) {
+        String[] translatedChoices = choices;
         LinearLayout panel = popupPanel(translatedTitle);
         int rowHeight = dp(AppPopupDimensions.CHOICE_ROW_HEIGHT_DP);
         int rowGap = dp(AppPopupDimensions.SPACE_1_DP);
-        int maxListHeight = Math.max(dp(140),
-                Math.round(getResources().getDisplayMetrics().heightPixels * 0.62f));
-        int contentHeight = rowHeight * choices.length
-                + rowGap * Math.max(0, choices.length - 1);
-
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
 
@@ -1614,18 +2314,10 @@ public final class GameSettingsActivity extends LocalizedActivity {
             });
         }
 
-        if (contentHeight > maxListHeight) {
-            ScrollView listScroll = new EdgeFadeScrollView(this);
-            listScroll.setFillViewport(false);
-            listScroll.setVerticalScrollBarEnabled(false);
-            listScroll.addView(list, new ScrollView.LayoutParams(
-                    ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
-            panel.addView(listScroll, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, maxListHeight));
-        } else {
-            panel.addView(list, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        }
+        PopupScrollView listScroll = popupScrollView(list,
+                AppPopupDimensions.SETTINGS_TITLE_ONLY_FIXED_CHROME_DP);
+        panel.addView(listScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         popupRef[0] = showPopup(panel);
     }
@@ -1638,17 +2330,17 @@ public final class GameSettingsActivity extends LocalizedActivity {
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP),
-                dp(AppPopupDimensions.PANEL_TOP_PADDING_DP),
+                dp(AppPopupDimensions.CONTENT_POPUP_TOP_PADDING_DP),
                 dp(AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP),
-                dp(AppPopupDimensions.PANEL_BOTTOM_PADDING_DP));
+                dp(AppPopupDimensions.CONTENT_POPUP_BOTTOM_PADDING_DP));
         panel.setBackground(round(COLOR_SURFACE,
-                AppPopupDimensions.PANEL_CORNER_RADIUS_DP, COLOR_BORDER));
+                AppPopupDimensions.PANEL_CORNER_RADIUS_DP, Color.TRANSPARENT));
         TextView heading = bodyText(title, 18);
         heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         LinearLayout.LayoutParams headingParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         if (headingSpacing)
-            headingParams.bottomMargin = dp(AppPopupDimensions.SPACE_4_DP);
+            headingParams.bottomMargin = dp(AppPopupDimensions.CONTENT_POPUP_BODY_TOP_GAP_DP);
         panel.addView(heading, headingParams);
         return panel;
     }
@@ -1663,17 +2355,19 @@ public final class GameSettingsActivity extends LocalizedActivity {
 
     private PopupWindow showPopup(View panel, int softInputMode, int inputMethodMode) {
         if (activePopup != null) activePopup.dismiss();
+        if (AppPopupInputMethod.containsEditor(panel))
+            inputMethodMode = PopupWindow.INPUT_METHOD_NEEDED;
+        AppPopupScrollbars.hide(panel);
         dimSystemBarsForPopup();
         FrameLayout contentRoot = findViewById(android.R.id.content);
-        View dim = new View(this);
-        dim.setBackgroundColor(0x80000000);
-        dim.setClickable(true);
+        int popupCornerRadius = AppPopupDimensions.PANEL_CORNER_RADIUS_DP;
+        AppPopupDimLayer dim = new AppPopupDimLayer(this, 0x80000000,
+                popupCornerRadius);
         contentRoot.addView(dim, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        int screenWidth = getResources().getDisplayMetrics().widthPixels;
-        int popupWidth = Math.min(dp(AppPopupDimensions.MAX_POPUP_WIDTH_DP),
-                screenWidth - dp(AppPopupDimensions.SCREEN_EDGE_GUTTER_DP * 2));
+        int popupWidth = AppPopupViewport.popupWidth(this);
+        popupBaseYOffset = AppPopupViewport.verticalCenterOffset(this);
         View popupContent = panel;
         final BlurViewFacade[] popupGlassController = new BlurViewFacade[1];
         if (frostedGlassActive && settingsBackdropTarget != null) {
@@ -1713,13 +2407,17 @@ public final class GameSettingsActivity extends LocalizedActivity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, true);
         popup.setWindowLayoutType(WindowManager.LayoutParams.TYPE_APPLICATION_SUB_PANEL);
         popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        popup.setElevation(dp(AppPopupDimensions.POPUP_ELEVATION_DP));
+        popup.setElevation(0);
         popup.setOutsideTouchable(true);
         popup.setInputMethodMode(inputMethodMode);
         popup.setSoftInputMode(softInputMode);
         dim.setOnClickListener(view -> popup.dismiss());
         activePopup = popup;
         activePopupDim = dim;
+        activePopupPanel = panel;
+        popupScrollableContent = findPopupScrollView(panel);
+        popupFixedChromeHeight = popupScrollableContent == null ? 0
+                : dp(popupScrollableContent.getPopupFixedChromeDp());
         popup.setOnDismissListener(() -> {
             removePopupInputKeyboardListener();
             if (popupGlassController[0] != null) {
@@ -1733,10 +2431,25 @@ public final class GameSettingsActivity extends LocalizedActivity {
             if (activePopup == popup) {
                 activePopup = null;
                 activePopupDim = null;
+                activePopupPanel = null;
+                popupScrollableContent = null;
+                popupFixedChromeHeight = 0;
+                popupBaseYOffset = 0;
                 restoreSystemBarsAfterPopup();
             }
         });
-        popup.showAtLocation(contentRoot, Gravity.CENTER, 0, 0);
+        popup.showAtLocation(contentRoot, Gravity.CENTER, 0, popupBaseYOffset);
+        if (popupScrollableContent != null) {
+            panel.measure(View.MeasureSpec.makeMeasureSpec(
+                            popupWidth, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+            popupFixedChromeHeight = Math.max(0,
+                    panel.getMeasuredHeight() - popupScrollableContent.getMeasuredHeight());
+            updatePopupScrollLimit(popupScrollableContent, currentVisibleFrameHeight());
+        }
+        popup.update(0, popupBaseYOffset,
+                popupWidth, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dim.attach(popup, contentRoot);
         return popup;
     }
 
@@ -1762,8 +2475,18 @@ public final class GameSettingsActivity extends LocalizedActivity {
     }
 
     private void trackPopupAboveKeyboard(PopupWindow popup) {
+        trackPopupAboveKeyboard(popup, null, 0);
+    }
+
+    private void trackPopupAboveKeyboard(PopupWindow popup, PopupScrollView scrollView,
+            int fixedChromeDp) {
         View decor = getWindow().getDecorView();
         popupInputYOffset = 0;
+        boolean keepMeasuredChrome = scrollView != null
+                && scrollView == popupScrollableContent
+                && popupFixedChromeHeight > 0;
+        popupScrollableContent = scrollView;
+        if (!keepMeasuredChrome) popupFixedChromeHeight = dp(fixedChromeDp);
         popupInputObserver = decor.getViewTreeObserver();
         popupInputLayoutListener = () -> adjustPopupForKeyboard(popup, decor);
         popupInputObserver.addOnGlobalLayoutListener(popupInputLayoutListener);
@@ -1794,6 +2517,14 @@ public final class GameSettingsActivity extends LocalizedActivity {
                 }
             }
         }
+        if (popupScrollableContent != null) {
+            int scrollViewportHeight = currentVisibleFrameHeight();
+            if (updatePopupScrollLimit(popupScrollableContent, scrollViewportHeight)) {
+                int popupWidth = AppPopupViewport.popupWidth(this);
+                popup.update(0, popupBaseYOffset + popupInputYOffset, popupWidth,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+            }
+        }
 
         int yOffset = popupInputYOffset;
         View popupContent = popup.getContentView();
@@ -1812,7 +2543,7 @@ public final class GameSettingsActivity extends LocalizedActivity {
 
         if (yOffset != popupInputYOffset) {
             popupInputYOffset = yOffset;
-            popup.update(0, yOffset, -1, -1);
+            popup.update(0, popupBaseYOffset + yOffset, -1, -1);
         }
     }
 
@@ -1824,6 +2555,8 @@ public final class GameSettingsActivity extends LocalizedActivity {
         popupInputObserver = null;
         popupInputLayoutListener = null;
         popupInputYOffset = 0;
+        popupScrollableContent = null;
+        popupFixedChromeHeight = 0;
     }
 
     private void disableGlassSurfacesWithin(View ancestor) {
@@ -1879,6 +2612,10 @@ public final class GameSettingsActivity extends LocalizedActivity {
 
     private void saveAndReturn() {
         if (!syncSettingsFromControls()) return;
+        if (profileEditor) {
+            showProfileNamePopup();
+            return;
+        }
         if (!settings.save(this, jar)) {
             Toast.makeText(this, AppLocalization.text(
                     this, "Không thể lưu cài đặt game."),
@@ -1904,6 +2641,43 @@ public final class GameSettingsActivity extends LocalizedActivity {
     private int dp(float value) {
         return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value,
                 getResources().getDisplayMetrics()));
+    }
+
+    private static final class PopupScrollView extends EdgeFadeScrollView {
+        private int popupFixedChromeDp;
+        private int maxHeightPx;
+
+        PopupScrollView(GameSettingsActivity activity) {
+            super(activity);
+        }
+
+        void setPopupFixedChromeDp(int value) {
+            popupFixedChromeDp = value;
+        }
+
+        int getPopupFixedChromeDp() {
+            return popupFixedChromeDp;
+        }
+
+        boolean setMaxHeightPx(int value) {
+            if (maxHeightPx == value) return false;
+            maxHeightPx = value;
+            requestLayout();
+            return true;
+        }
+
+        @Override protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int maxHeight = maxHeightPx;
+            if (maxHeight > 0) {
+                int parentMode = MeasureSpec.getMode(heightMeasureSpec);
+                int parentSize = MeasureSpec.getSize(heightMeasureSpec);
+                if (parentMode != MeasureSpec.UNSPECIFIED)
+                    maxHeight = Math.min(maxHeight, parentSize);
+                heightMeasureSpec = MeasureSpec.makeMeasureSpec(
+                        maxHeight, MeasureSpec.AT_MOST);
+            }
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+        }
     }
 
     @Override protected void onResume() {

@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 final class GamepadTemplate {
+    static final String COORDINATE_MODE_FULLSCREEN = "screen-aspect-v7-complete-cells";
     static final int JOYSTICK_CODE = -1000;
     static final int DIAGONAL_UP_LEFT_CODE = -1001;
     static final int DIAGONAL_UP_RIGHT_CODE = -1002;
@@ -46,6 +47,9 @@ final class GamepadTemplate {
         int rows = 6;
         int screenWidth;
         int screenHeight;
+        float cellSizeRatio;
+        float gridOriginXRatio;
+        float gridOriginYRatio;
         final List<Key> keys = new ArrayList<>();
 
         Layout copy() {
@@ -54,6 +58,9 @@ final class GamepadTemplate {
             result.rows = rows;
             result.screenWidth = screenWidth;
             result.screenHeight = screenHeight;
+            result.cellSizeRatio = cellSizeRatio;
+            result.gridOriginXRatio = gridOriginXRatio;
+            result.gridOriginYRatio = gridOriginYRatio;
             for (Key key : keys) result.keys.add(key.copy());
             return result;
         }
@@ -61,6 +68,7 @@ final class GamepadTemplate {
 
     String id;
     String name;
+    String coordinateMode = "screen-aspect-v5";
     int builtinIndex = -1;
     Layout portrait = new Layout();
     Layout landscape = new Layout();
@@ -77,6 +85,7 @@ final class GamepadTemplate {
         GamepadTemplate result = new GamepadTemplate();
         result.id = id;
         result.name = name;
+        result.coordinateMode = coordinateMode;
         result.builtinIndex = builtinIndex;
         result.portrait = portrait.copy();
         result.landscape = landscape.copy();

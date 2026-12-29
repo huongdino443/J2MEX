@@ -30,12 +30,18 @@ final class GameIconView extends View {
     private float cornerRadiusDp = 14f;
     private int artworkSurface = SURFACE;
     private final Paint glassEdgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint glassReflectionPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint runningScrimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     GameIconView(Context context) {
         super(context);
         glassEdgePaint.setStyle(Paint.Style.STROKE);
-        glassEdgePaint.setStrokeWidth(dp(1.1f));
+        glassEdgePaint.setStrokeWidth(Math.max(1f, dp(0.85f)));
+        glassEdgePaint.setStrokeJoin(Paint.Join.ROUND);
+        glassEdgePaint.setStrokeCap(Paint.Cap.ROUND);
+        glassReflectionPaint.setStyle(Paint.Style.STROKE);
+        glassReflectionPaint.setStrokeWidth(Math.max(1f, dp(0.7f)));
+        glassReflectionPaint.setStrokeCap(Paint.Cap.ROUND);
         runningScrimPaint.setStyle(Paint.Style.FILL);
     }
 
@@ -71,9 +77,9 @@ final class GameIconView extends View {
         invalidate();
     }
 
-    static LinearGradient createGlassEdgeGradient(float top, float bottom) {
-        return new LinearGradient(0f, top, 0f, bottom,
-                new int[]{0x75F5F8FF, 0x38E8F0FC, 0x20E8F0FC, 0x50A9B6CA},
+    static LinearGradient createGlassEdgeGradient(RectF bounds) {
+        return new LinearGradient(0f, bounds.top, 0f, bounds.bottom,
+                new int[]{0x24F4F4F4, 0x18EEEEEE, 0x10EEEEEE, 0x20CCCCCC},
                 new float[]{0f, 0.28f, 0.72f, 1f}, Shader.TileMode.CLAMP);
     }
 
@@ -133,15 +139,17 @@ final class GameIconView extends View {
         }
         canvas.restore();
 
-        paint.setStyle(Paint.Style.STROKE);
         if (glassAppearance) {
-            glassEdgePaint.setShader(createGlassEdgeGradient(bounds.top, bounds.bottom));
+            glassEdgePaint.setShader(createGlassEdgeGradient(bounds));
             canvas.drawRoundRect(bounds, radius, radius, glassEdgePaint);
             glassEdgePaint.setShader(null);
-        } else {
-            paint.setStrokeWidth(dp(1));
-            paint.setColor(0x55B9C3FF);
-            canvas.drawRoundRect(bounds, radius, radius, paint);
+            glassReflectionPaint.setShader(new LinearGradient(bounds.left + radius,
+                    bounds.top + 1f, bounds.right - radius, bounds.top + 1f,
+                    new int[]{0x00FFFFFF, 0x20FFFFFF, 0x2AFFFFFF, 0x20FFFFFF, 0x00FFFFFF},
+                    new float[]{0f, 0.22f, 0.5f, 0.78f, 1f}, Shader.TileMode.CLAMP));
+            canvas.drawLine(bounds.left + radius, bounds.top + 1f,
+                    bounds.right - radius, bounds.top + 1f, glassReflectionPaint);
+            glassReflectionPaint.setShader(null);
         }
     }
 

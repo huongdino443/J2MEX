@@ -180,7 +180,9 @@ private final int renderScale;
 	public int keyState = 0;
 private final Object gameKeyStateLock = new Object();
 private int heldGameKeyState = 0;
-private final Map<Integer,Integer> heldGameKeyMasks = new HashMap<Integer,Integer>();
+private final Map<Long,Integer> heldGameKeyMasks = new HashMap<Long,Integer>();
+private volatile boolean separatePhysicalKeypadDirections;
+private final ThreadLocal<Boolean> physicalKeyInputEvent = new ThreadLocal<Boolean>();
 
 private volatile TextInputHandler textInputHandler;
 private volatile VibrationHandler vibrationHandler;
@@ -190,6 +192,8 @@ private int textInputRequestId;
 private javax.microedition.lcdui.Displayable textInputTarget;
 private javax.microedition.lcdui.TextField textInputField;
 private javax.microedition.lcdui.Command[] textInputCommands = new javax.microedition.lcdui.Command[0];
+	private volatile long midletStartupStartedNanos;
+	private boolean midletFirstFrameTimingLogged;
 
 	public MobilePlatform(int width, int height)
 	{
@@ -312,6 +316,28 @@ pixels.put(snapshot,0,required);
 
 public void keyPressed(int keycode)
 	{
+		keyPressed(keycode, false);
+	}
+
+	public void setSeparatePhysicalKeypadDirections(boolean enabled)
+	{
+		separatePhysicalKeypadDirections = enabled;
+	}
+
+	public boolean shouldTreatPhysicalKeypadAsDigits(int keyCode)
+	{
+		if (!separatePhysicalKeypadDirections
+				|| !Boolean.TRUE.equals(physicalKeyInputEvent.get())) return false;
+		return keyCode == Mobile.KEY_NUM2 || keyCode == Mobile.KEY_NUM4
+				|| keyCode == Mobile.KEY_NUM6 || keyCode == Mobile.KEY_NUM8;
+	}
+
+	public void keyPressed(int keycode, boolean physicalInput)
+	{
+		Boolean previousPhysicalInput = physicalKeyInputEvent.get();
+		physicalKeyInputEvent.set(physicalInput);
+		try
+		{
 		FontInputDiagnostic.input("key-down", keycode, -1, diagnosticDisplayableName());
 		updateKeyState(keycode, 1);
 		if (Mobile.getDisplay() == null || Mobile.getDisplay().getCurrent() == null) return;
@@ -331,6 +357,17 @@ public void keyPressed(int keycode)
 			error.printStackTrace(System.err);
 		}
 		if (volume != null && Mobile.getDisplay().getCurrent() == current) volume.finish(volumeDelta > 0);
+		}
+		finally
+		{
+			restorePhysicalKeyInput(previousPhysicalInput);
+		}
+	}
+
+	private void restorePhysicalKeyInput(Boolean previousPhysicalInput)
+	{
+		if (previousPhysicalInput == null) physicalKeyInputEvent.remove();
+		else physicalKeyInputEvent.set(previousPhysicalInput);
 	}
 
 	private int midplayVolumeDelta(javax.microedition.lcdui.Displayable current, int keycode)
@@ -344,10 +381,24 @@ public void keyPressed(int keycode)
 
 	public void keyReleased(int keycode)
 	{
+		keyReleased(keycode, false);
+	}
+
+	public void keyReleased(int keycode, boolean physicalInput)
+	{
+		Boolean previousPhysicalInput = physicalKeyInputEvent.get();
+		physicalKeyInputEvent.set(physicalInput);
+		try
+		{
 		FontInputDiagnostic.input("key-up", keycode, -1, diagnosticDisplayableName());
 		updateKeyState(keycode, 0);
 		if (Mobile.getDisplay() != null && Mobile.getDisplay().getCurrent() != null)
 			Mobile.getDisplay().getCurrent().keyReleased(keycode);
+		}
+		finally
+		{
+			restorePhysicalKeyInput(previousPhysicalInput);
+		}
 	}
 
 	public void keyRepeated(int keycode)
@@ -497,13 +548,15 @@ return true;
 int mask=gameKeyMask(key);
 if(mask==0) return;
 synchronized(gameKeyStateLock) {
+long inputId = (((long) key) << 1)
+		| (Boolean.TRUE.equals(physicalKeyInputEvent.get()) ? 1L : 0L);
 if(val==1) {
-if(!heldGameKeyMasks.containsKey(key)) {
-heldGameKeyMasks.put(key,mask);
+if(!heldGameKeyMasks.containsKey(inputId)) {
+heldGameKeyMasks.put(inputId,mask);
 heldGameKeyState|=mask;
 }
 keyState|=mask;
-} else if(heldGameKeyMasks.remove(key)!=null) {
+} else if(heldGameKeyMasks.remove(inputId)!=null) {
 heldGameKeyState=0;
 for(int heldMask:heldGameKeyMasks.values()) heldGameKeyState|=heldMask;
 }
@@ -522,6 +575,7 @@ return state;
 private int gameKeyMask(int key)
 {
 int mask=0;
+if (shouldTreatPhysicalKeypadAsDigits(key)) return 0;
 		switch (key)
 		{
 case Canvas.UP:
@@ -600,6 +654,7 @@ return mask;
 		gc.flushGraphics(img, x, y, width, height);
 
 		painter.run();
+		logFirstStartupFrame();
 
 		//System.gc();
 	}
@@ -609,8 +664,28 @@ return mask;
 		gc.flushGraphics(img, x, y, width, height);
 
 		painter.run();
+		logFirstStartupFrame();
 
 		//System.gc();
+	}
+
+	public void beginMIDletStartupTiming(long startedAtNanos)
+	{
+		midletStartupStartedNanos = startedAtNanos;
+		midletFirstFrameTimingLogged = false;
+	}
+
+	private void logFirstStartupFrame()
+	{
+		long startedAtNanos = midletStartupStartedNanos;
+		if (startedAtNanos == 0 || midletFirstFrameTimingLogged) return;
+		synchronized (this)
+		{
+			if (midletFirstFrameTimingLogged) return;
+			midletFirstFrameTimingLogged = true;
+		}
+		System.out.println("[startup-timing] phase=first-frame elapsedMs="
+				+ ((System.nanoTime() - startedAtNanos) / 1_000_000L));
 	}
 
 }

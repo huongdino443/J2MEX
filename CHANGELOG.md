@@ -1,5 +1,37 @@
 # J2MEX Changelog
 
+## J2MEX 0.2.0
+
+#### Game settings and controls
+
+- Save, edit, and reuse per-game settings profiles, and choose a default profile for newly added games.
+- Configure SOCKS5 or HTTP proxy profiles for supported game network connections.
+- Improve gamepad templates, physical-key mapping, and controller input mapping, including analog sticks and triggers.
+- Add Auto Click for timed virtual-key presses and touch points, with settings saved per game.
+- Add a full-screen gameplay option that hides the status and navigation bars.
+
+#### Game library and sessions
+
+- Set a custom display name for each game and restore its original title at any time.
+- Cache game details and icons to make the library faster to reopen.
+- Transfer save data from another game installation, replacing destination data after confirmation while leaving the source untouched.
+- Improve game import and running-game session handling.
+
+#### MIDP compatibility and media
+
+- Add direct video playback support for MIDlets that use MMAPI VideoControl.
+- Improve MMAPI audio playback, player state handling, and media-file discovery.
+- Improve loading of older MIDlets with incomplete or malformed class-file metadata, and prevent early Canvas painting from blocking startup.
+- Close active network connections when memory editing begins, keeping memory editing isolated from online activity.
+
+#### Interface
+
+- Standardize popup sizing, spacing, scrolling, and footer placement across game settings, the launcher, collections, EdgeSwipe, the memory editor, and update prompts.
+- Improve popup and keyboard behavior across portrait, landscape, and full-screen layouts.
+- Refine the gamepad editor, task overview, native game menus, and text-entry controls.
+
+**Install this update over 0.1.10 without uninstalling; existing app and game data will be retained.**
+
 ## J2MEX 0.1.10
 
 #### Game settings and controls

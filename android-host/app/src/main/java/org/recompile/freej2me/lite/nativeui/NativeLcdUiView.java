@@ -20,6 +20,8 @@ public final class NativeLcdUiView extends LinearLayout {
     private final Events events;
     private final TextFieldFocusListener textFieldFocusListener;
     private final BlurTarget popupBlurTarget;
+    private FrameLayout popupDimHost;
+    private NativeCommandBar.PopupDimListener popupDimListener;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final TextView title, ticker;
     private final View titleDivider;
@@ -69,6 +71,8 @@ public final class NativeLcdUiView extends LinearLayout {
         this.popupBlurTarget = popupBlurTarget;
         NativeUiStyle.setFrostedGlassEnabled(frostedGlassEnabled);
         setOrientation(VERTICAL);
+        setClipChildren(false);
+        setClipToPadding(false);
         setBackgroundColor(NativeUiStyle.backgroundColor(NativeUiStyle.GROUPED_BACKGROUND));
         title = new TextView(getContext());
         title.setLineSpacing(NativeUiStyle.dp(getContext(),
@@ -118,7 +122,9 @@ public final class NativeLcdUiView extends LinearLayout {
         content.setBackgroundColor(background);
         if (list != null) {
             list.setBackgroundColor(background);
-            list.setSelector(NativeUiStyle.listRowSelector(getContext()));
+            list.setSelector(NativeChoiceAdapter.shouldHighlightFocusedRow(shown.choiceType)
+                    ? NativeUiStyle.listRowSelector(getContext())
+                    : NativeUiStyle.activeListRowSelector(getContext()));
             if (adapter != null) adapter.notifyDataSetChanged();
         }
         if (form != null) form.setFrostedGlassEnabled(enabled);
@@ -130,6 +136,15 @@ public final class NativeLcdUiView extends LinearLayout {
     public void refreshCommandMenuForCurrentViewport() {
         commandBar.refreshForCurrentViewport();
     }
+
+    public void setCommandPopupDimHost(FrameLayout host,
+            NativeCommandBar.PopupDimListener listener) {
+        popupDimHost = host;
+        popupDimListener = listener;
+        commandBar.setPopupDimHost(host, listener);
+        if (form != null) form.setChoicePopupDimHost(host, listener);
+    }
+
     private void finishLongPress(int rowId) {
         contextMenuOpen = false;
         if (adapter != null) {
@@ -184,7 +199,9 @@ public final class NativeLcdUiView extends LinearLayout {
                 list.setClipToPadding(false);
                 list.setDivider(new ColorDrawable(Color.TRANSPARENT));
                 list.setDividerHeight(dp(4));
-                list.setSelector(NativeUiStyle.listRowSelector(getContext()));
+                list.setSelector(NativeChoiceAdapter.shouldHighlightFocusedRow(screen.choiceType)
+                        ? NativeUiStyle.listRowSelector(getContext())
+                        : NativeUiStyle.activeListRowSelector(getContext()));
                 list.setChoiceMode(screen.choiceType == NativeScreen.IMPLICIT
                         ? AbsListView.CHOICE_MODE_SINGLE : AbsListView.CHOICE_MODE_NONE);
                 adapter = new NativeChoiceAdapter(getContext(), screen.choiceType, screen.items);
@@ -255,6 +272,7 @@ public final class NativeLcdUiView extends LinearLayout {
                 form = new NativeFormContent(getContext(), this::changed,
                         id -> dispatch(NativeScreen.Event.ITEM, id),
                         textFieldFocusListener, popupBlurTarget);
+                form.setChoicePopupDimHost(popupDimHost, popupDimListener);
                 content.addView(form, new FrameLayout.LayoutParams(-1, -1));
             }
             form.update(screen.items, preserve);

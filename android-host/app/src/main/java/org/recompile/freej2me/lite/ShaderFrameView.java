@@ -583,7 +583,7 @@ final class ShaderFrameView extends GLSurfaceView implements FramePresentation {
             if (program.subpixelStrength >= 0)
                 GLES20.glUniform1f(program.subpixelStrength, 0.2f);
             if (program.lcdBrightness >= 0)
-                GLES20.glUniform1f(program.lcdBrightness, 1.10f);
+                GLES20.glUniform1f(program.lcdBrightness, 1.15f);
 
             owner.quadBufferPosition(0);
             GLES20.glEnableVertexAttribArray(program.position);

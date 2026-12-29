@@ -1,7 +1,6 @@
 package org.recompile.freej2me.lite;
 
 import android.content.Context;
-import android.content.SharedPreferences;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
@@ -14,6 +13,9 @@ import org.json.JSONObject;
 final class GameSettingsProfileLibrary {
     private static final String PREFERENCES = "j2mex_game_settings_profiles";
     private static final String ITEMS = "items";
+    private static final String FILE = "settings-profiles.json";
+    private static final String DEFAULT_FILE = "default-profile.txt";
+    private static final String NAME_PREFIX = "Cấu hình ";
 
     private GameSettingsProfileLibrary() { }
 
@@ -56,26 +58,61 @@ final class GameSettingsProfileLibrary {
         return profile;
     }
 
-    static void rename(Context context, String id, String name) throws IOException {
-        String cleanName = name == null ? "" : name.trim();
-        if (cleanName.isEmpty()) throw new IllegalArgumentException("Hãy nhập tên hồ sơ.");
+    static Profile find(Context context, String id) throws IOException {
+        for (Profile profile : all(context)) {
+            if (profile.id.equals(id)) return profile;
+        }
+        return null;
+    }
 
+    /** Replaces a profile's settings; a blank name keeps the current name. */
+    static void overwrite(Context context, String id, String name, GameSettings settings)
+            throws IOException {
+        String cleanName = name == null ? "" : name.trim();
         JSONArray items = readItems(context);
-        ensureUniqueName(items, cleanName, id);
-        boolean updated = false;
+        if (!cleanName.isEmpty()) ensureUniqueName(items, cleanName, id);
         for (int index = 0; index < items.length(); index++) {
             JSONObject item = items.optJSONObject(index);
             if (item == null || id == null || !id.equals(item.optString("id"))) continue;
             try {
-                item.put("name", cleanName);
+                if (!cleanName.isEmpty()) item.put("name", cleanName);
+                item.put("settings", writeSettings(settings));
             } catch (JSONException error) {
-                throw new IOException("Không thể đổi tên hồ sơ.", error);
+                throw new IOException("Không thể lưu danh sách hồ sơ cấu hình.", error);
             }
-            updated = true;
-            break;
+            writeItems(context, items);
+            return;
         }
-        if (!updated) throw new IOException("Không tìm thấy hồ sơ cần đổi tên.");
-        writeItems(context, items);
+        throw new IOException("Không tìm thấy hồ sơ cần ghi đè.");
+    }
+
+    /** "Cấu hình X" with the smallest number from 1 that is not already used. */
+    static String suggestedName(Context context) throws IOException {
+        JSONArray items = readItems(context);
+        String prefix = AppLocalization.text(context, "Cấu hình") + " ";
+        int number = 1;
+        while (true) {
+            boolean used = false;
+            for (int index = 0; index < items.length(); index++) {
+                JSONObject item = items.optJSONObject(index);
+                if (item == null) continue;
+                String name = item.optString("name", "").trim();
+                if (name.equalsIgnoreCase(NAME_PREFIX + number)
+                        || name.equalsIgnoreCase(prefix + number)) used = true;
+            }
+            if (!used) return prefix + number;
+            number++;
+        }
+    }
+
+    /** The profile that seeds a new game's first setup, or null for the built-in default. */
+    static Profile defaultProfile(Context context) throws IOException {
+        String id = SharedConfigStore.read(context, DEFAULT_FILE, null, null);
+        return id == null || id.trim().isEmpty() ? null : find(context, id.trim());
+    }
+
+    static void setDefault(String id) throws IOException {
+        SharedConfigStore.write(DEFAULT_FILE, id == null ? "" : id);
     }
 
     static void delete(Context context, String id) throws IOException {
@@ -114,9 +151,7 @@ final class GameSettingsProfileLibrary {
     }
 
     private static JSONArray readItems(Context context) throws IOException {
-        SharedPreferences preferences = context.getSharedPreferences(
-                PREFERENCES, Context.MODE_PRIVATE);
-        String json = preferences.getString(ITEMS, "[]");
+        String json = SharedConfigStore.read(context, FILE, PREFERENCES, ITEMS);
         try {
             return new JSONArray(json == null ? "[]" : json);
         } catch (JSONException error) {
@@ -136,9 +171,11 @@ final class GameSettingsProfileLibrary {
     }
 
     private static void writeItems(Context context, JSONArray items) throws IOException {
-        boolean saved = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
-                .edit().putString(ITEMS, items.toString()).commit();
-        if (!saved) throw new IOException("Không thể lưu danh sách hồ sơ cấu hình.");
+        try {
+            SharedConfigStore.write(FILE, items.toString());
+        } catch (IOException error) {
+            throw new IOException("Không thể lưu danh sách hồ sơ cấu hình.", error);
+        }
     }
 
     private static JSONObject writeSettings(GameSettings settings) throws JSONException {

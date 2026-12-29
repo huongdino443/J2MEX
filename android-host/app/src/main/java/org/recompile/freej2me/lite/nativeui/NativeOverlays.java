@@ -2,6 +2,7 @@ package org.recompile.freej2me.lite.nativeui;
 
 import org.recompile.freej2me.lite.R;
 import org.recompile.freej2me.lite.GlassEffectLevels;
+import org.recompile.freej2me.lite.AppPopupDimLayer;
 
 import android.content.Context;
 import android.view.ContextThemeWrapper;
@@ -20,6 +21,7 @@ public final class NativeOverlays {
     public interface Events { void send(NativeScreen.Event event); }
     public interface GlassListener {
         void onPopupBlurChanged(BlurView blurView, boolean shown, int cornerRadiusDp);
+        default void onPopupDimChanged(boolean shown) { }
     }
     private final Context context;
     private final Events events;
@@ -54,8 +56,7 @@ public final class NativeOverlays {
         shown = next;
     }
     public void showCommands(NativeScreen next, View anchor, int bottomInset,
-            boolean gameplayVisible, int landscapeLeftSafeInset,
-            boolean landscapeWideDisplay) {
+            boolean gameplayVisible, int landscapeLeftSafeInset) {
         boolean same = shown != null && shown.epoch == next.epoch
                 && popup != null && popup.isShowing();
         if (!same) clear();
@@ -70,7 +71,7 @@ public final class NativeOverlays {
         boolean landscape = visibleFrame.width() > visibleFrame.height();
         int topInset = dp(8);
         int popupBottomInset = Math.max(0, bottomInset) + (landscape ? topInset : 0);
-        if (landscape && landscapeWideDisplay) {
+        if (landscape && landscapeLeftSafeInset > 0) {
             int[] hostLocation = new int[2];
             if (dimHost != null) dimHost.getLocationOnScreen(hostLocation);
             int desiredScreenLeft = visibleFrame.left + leftInset;
@@ -96,9 +97,10 @@ public final class NativeOverlays {
             if (NativeUiStyle.isFrostedGlassEnabled() && blurTarget != null) {
                 list.setBackgroundColor(android.graphics.Color.TRANSPARENT);
                 popupGlass = new NativeGlassPopupSurface(context, blurTarget, list,
-                        NativeUiStyle.MENU_RADIUS_DP, false, GlassEffectLevels.LEVEL_1);
+                        NativeUiStyle.MENU_RADIUS_DP, false,
+                        GlassEffectLevels.LEVEL_1, false);
             } else {
-                list.setBackground(NativeUiStyle.menuSurface(context));
+                list.setBackground(NativeUiStyle.commandMenuSurface(context));
                 popupGlass = null;
             }
             list.setClipToOutline(true);
@@ -109,7 +111,7 @@ public final class NativeOverlays {
             View popupContent = popupGlass == null ? list : popupGlass;
             popup = new PopupWindow(popupContent, width, height, false);
             popup.setBackgroundDrawable(new ColorDrawable(android.graphics.Color.TRANSPARENT));
-            popup.setElevation(dp(8));
+            popup.setElevation(0);
             popup.setOutsideTouchable(false);
             popup.setOnDismissListener(() -> {
                 removeDimLayer();
@@ -158,33 +160,39 @@ public final class NativeOverlays {
                         NativeUiStyle.MENU_RADIUS_DP);
             popupGlass.invalidateBlur();
         }
+        if (!same && dimLayer instanceof AppPopupDimLayer)
+            ((AppPopupDimLayer) dimLayer).attach(popup, dimHost);
         list.setSelection(focus);
     }
 
     public void refreshForCurrentViewport(View anchor, int bottomInset,
-            boolean gameplayVisible, int landscapeLeftSafeInset,
-            boolean landscapeWideDisplay) {
+            boolean gameplayVisible, int landscapeLeftSafeInset) {
         if (shown == null || popup == null || !popup.isShowing()) return;
         showCommands(shown, anchor, bottomInset, gameplayVisible,
-                landscapeLeftSafeInset, landscapeWideDisplay);
+                landscapeLeftSafeInset);
     }
 
     private void showDimLayer() {
         if (dimHost == null) return;
         removeDimLayer();
-        dimLayer = new View(context);
-        dimLayer.setBackgroundColor(OUTSIDE_DIM_COLOR);
-        dimLayer.setClickable(true);
-        dimLayer.setOnClickListener(view -> back());
+        AppPopupDimLayer popupDim = new AppPopupDimLayer(context,
+                OUTSIDE_DIM_COLOR, NativeUiStyle.MENU_RADIUS_DP);
+        popupDim.setOnClickListener(view -> back());
+        dimLayer = popupDim;
         dimHost.addView(dimLayer, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
+        if (glassListener != null) glassListener.onPopupDimChanged(true);
     }
 
     private void removeDimLayer() {
-        if (dimLayer != null && dimLayer.getParent() instanceof ViewGroup)
+        if (dimLayer == null) return;
+        if (dimLayer instanceof AppPopupDimLayer)
+            ((AppPopupDimLayer) dimLayer).detach();
+        if (dimLayer.getParent() instanceof ViewGroup)
             ((ViewGroup) dimLayer.getParent()).removeView(dimLayer);
         dimLayer = null;
+        if (glassListener != null) glassListener.onPopupDimChanged(false);
     }
     private void select(int position) {
         if (shown == null || position < 0 || position >= shown.commands.size()) return;

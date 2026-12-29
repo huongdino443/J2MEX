@@ -58,7 +58,16 @@ public final class AppLocalization {
         add("Sắp xếp game", "Sort games");
         add("Chạy game", "Launch game");
         add("Khởi chạy", "Launch");
+        add("Đổi tên", "Rename");
+        add("Đổi tên game", "Rename game");
+        add("Tên game", "Game name");
+        add("Nhập tên game", "Enter a game name");
+        add("Đã đổi tên thành công", "Name changed successfully");
+        add("Đã khôi phục về mặc định", "Default name restored");
+        add("Không thể khôi phục tên game.", "Couldn't restore the game name.");
+        add("Không thể đổi tên game.", "Couldn't rename the game.");
         add("Tên hiển thị", "Display name");
+        add("Tên trong JAR", "Name in JAR");
         add("Nhà sản xuất", "Vendor");
         add("Phiên bản", "Version");
         add("Ghi chú", "Description");
@@ -68,6 +77,47 @@ public final class AppLocalization {
         add("MIDlet", "MIDlet");
         add("Nền tảng MIDP", "MIDP profile");
         add("Cấu hình Java", "Java configuration");
+        add("Quản lý Mạng", "Network");
+        add("Cấu hình kết nối", "Connection profile");
+        add("Cấu hình mới", "New profile");
+        add("Cấu hình proxy", "Proxy configuration");
+        add("Cấu hình mạng", "Network profile");
+        add("Tên cấu hình mạng", "Network profile name");
+        add("Loại giao thức", "Protocol");
+        add("IP / Tên miền (Host)", "IP address / Host");
+        add("Cổng kết nối (Port)", "Port");
+        add("Tài khoản (Tùy chọn)", "Username (optional)");
+        add("Mật khẩu (Tùy chọn)", "Password (optional)");
+        add("VD: 192.168.1.1 hoặc domain.com",
+                "E.g. 192.168.1.1 or domain.com");
+        add("1080 hoặc 8080", "1080 or 8080");
+        add("Bỏ trống nếu không yêu cầu", "Leave blank if not required");
+        add("Bỏ trống nếu không có mật khẩu", "Leave blank if no password is required");
+        add("Kết nối trực tiếp, không qua proxy", "Connect directly without a proxy");
+        add("Sửa cấu hình mạng", "Edit network profile");
+        add("Xóa cấu hình mạng", "Delete network profile");
+        add("Xóa cấu hình mạng?", "Delete network profile?");
+        add("” sẽ bị xóa. Game đã gán cấu hình này sẽ dùng Mặc định ở lần mở tiếp theo.",
+                "” will be deleted. Games assigned to it will use Default next time they launch.");
+        add("Port phải là số từ 1 đến 65535.", "Port must be a number from 1 to 65535.");
+        add("Port phải từ 1 đến 65535.", "Port must be from 1 to 65535.");
+        add("Nhập địa chỉ IP hoặc Host.", "Enter an IP address or host.");
+        add("Địa chỉ Host không được chứa khoảng trắng.",
+                "A host address cannot contain spaces.");
+        add("Nhập cả tài khoản và mật khẩu, hoặc để trống cả hai.",
+                "Enter both username and password, or leave both blank.");
+        add("Nhập tên cấu hình mạng.", "Enter a network profile name.");
+        add("Tên cấu hình mạng đã được sử dụng.", "That network profile name is already in use.");
+        add("Đã lưu cấu hình mạng.", "Network profile saved.");
+        add("Hồ sơ proxy đã lưu không hợp lệ.", "A saved proxy profile is invalid.");
+        add("Không tìm thấy cấu hình mạng cần sửa.", "The network profile to edit was not found.");
+        add("Không tìm thấy cấu hình mạng cần xóa.", "The network profile to delete was not found.");
+        add("Không tìm thấy cấu hình mạng đã chọn.",
+                "The selected network profile could not be found.");
+        add("Không thể đọc danh sách cấu hình mạng.", "Couldn't read network profiles.");
+        add("Không thể tạo thư mục cấu hình mạng.", "Couldn't create the network profile folder.");
+        add("Không thể lưu cấu hình mạng.", "Couldn't save the network profile.");
+        add("HTTP CONNECT", "HTTP CONNECT");
         add("Quyền truy cập", "Required permissions");
         add("Quyền tùy chọn", "Optional permissions");
         add("Địa chỉ JAR", "JAR URL");
@@ -128,12 +178,10 @@ public final class AppLocalization {
                 "No games with saved data are available to sync.");
         add("Dữ liệu cần kiểm tra", "Data needs review");
         add("Tệp", "Files");
-        add("Sao chép dữ liệu?", "Copy saved data?");
+        add("Thay thế dữ liệu game?", "Replace game data?");
         add("Đã đồng bộ dữ liệu game.", "Game data synced.");
-        add("Game này đã có dữ liệu lưu.", "This game already has saved data.");
         add("Game nguồn chưa có dữ liệu để đồng bộ.",
                 "The source game has no saved data to sync.");
-        add("Game đích đã có dữ liệu lưu.", "The destination game already has saved data.");
         add("Game đang chạy không thể nhận dữ liệu đồng bộ.",
                 "A running game cannot receive synced data.");
         add("Game đang chạy không thể làm nguồn đồng bộ.",
@@ -141,8 +189,6 @@ public final class AppLocalization {
         add("Không thể đồng bộ dữ liệu game.", "Couldn't sync game data.");
         add("Game nguồn", "Source game");
         add("Game đích", "Destination game");
-        add("Dữ liệu cũ sẽ được giữ nguyên. Tương thích dữ liệu không được đảm bảo.",
-                "The source data will remain unchanged. Save compatibility is not guaranteed.");
         add("Mở thư mục", "Open folder");
         add("Đường dẫn hiện tại, chạm để lên thư mục cha",
                 "Current path. Tap to go to the parent folder.");
@@ -264,6 +310,13 @@ public final class AppLocalization {
         add("Chọn cấu hình", "Choose configuration");
         add("Xóa hồ sơ", "Delete profile");
         add("Tên cấu hình", "Configuration name");
+        add("Cấu hình", "Configuration");
+        add("Ghi đè", "Overwrite");
+        add("Ghi đè cấu hình", "Overwrite configuration");
+        add("Đã ghi đè cấu hình.", "Configuration overwritten.");
+        add("Không tìm thấy hồ sơ cần ghi đè.", "Couldn't find the profile to overwrite.");
+        add("Sửa hồ sơ", "Edit profile");
+        add("Tạo mới", "Create new");
         add("Đổi tên hồ sơ", "Rename profile");
         add("Hãy nhập tên hồ sơ.", "Enter a profile name.");
         add("Tên hồ sơ đã được sử dụng.", "This profile name is already in use.");
@@ -298,6 +351,20 @@ public final class AppLocalization {
         add("Vuốt sang phải để mở menu nhanh", "Swipe right to open the quick menu");
         add("Bố cục gamepad", "Gamepad layout");
         add("Ánh xạ phím", "Key mapping");
+        add("D-pad", "D-pad");
+        add("Cần trái ↑", "Left stick ↑");
+        add("Cần trái ↓", "Left stick ↓");
+        add("Cần trái ←", "Left stick ←");
+        add("Cần trái →", "Left stick →");
+        add("Cần phải ↑", "Right stick ↑");
+        add("Cần phải ↓", "Right stick ↓");
+        add("Cần phải ←", "Right stick ←");
+        add("Cần phải →", "Right stick →");
+        add("Cò trái", "Left trigger");
+        add("Cò phải", "Right trigger");
+        add("Nhấn phím, nút tay cầm hoặc nghiêng cần cho: ",
+                "Press a key, controller button, or move a stick for: ");
+        add("Khôi phục ánh xạ cho %s", "Reset mapping for %s");
         add("Bàn phím hoặc tay cầm thật", "Physical keyboard or controller");
         add("Mặc định", "Default");
         add("Tùy chỉnh", "Custom");
@@ -309,6 +376,13 @@ public final class AppLocalization {
         add("Nhấn phím…", "Press a key…");
         add("Đã gán: ", "Assigned: ");
         add("Đã khôi phục ánh xạ mặc định.", "Default key mapping restored.");
+        add("Khôi phục ánh xạ?", "Restore mapping?");
+        add("Khôi phục các phím mặc định cho %s?", "Restore the default keys for %s?");
+        add("Các phím mặc định sau đang được gán cho hành động khác. Nếu tiếp tục, chúng sẽ chuyển sang %s:",
+                "These default keys are assigned to other actions. If you continue, they will move to %s:");
+        add("• %s — hiện đang gán cho %s", "• %s — currently assigned to %s");
+        add("Khôi phục phím mặc định cho %s", "Restore default keys for %s");
+        add("Đã khôi phục phím mặc định cho %s.", "Default keys restored for %s.");
         add("Chưa gán", "Not assigned");
         add("Điều hướng", "Navigation");
         add("Phím mềm", "Soft keys");
@@ -375,9 +449,9 @@ public final class AppLocalization {
         add("Chỉ áp dụng đầy đủ sau khi thoát rồi mở lại game.",
                 "This setting takes full effect after restarting the game.");
         add("Theo thiết bị", "Follow device");
-        add("Thanh trạng thái", "Status bar");
-        add("Hiển thị thanh trạng thái trong lúc chơi game.",
-                "Show the status bar while playing.");
+        add("Hiển thị toàn màn hình", "Full-screen gameplay");
+        add("Ẩn thanh trạng thái và thanh điều hướng, cho phép hiển thị toàn màn hình khi chơi",
+                "Hide the status and navigation bars to use the full screen while playing.");
         add("Hướng xoay", "Orientation");
         add("Theo hệ thống", "Follow system");
         add("Dọc", "Portrait");
@@ -509,6 +583,36 @@ public final class AppLocalization {
                 "Changes the MIDlet clock and supported delays. Audio and Android UI remain at normal speed.");
         add("Thiết lập lại", "Reset");
         add("Trình sửa bộ nhớ", "Memory editor");
+        add("Đã đạt tối đa 20 tác vụ.", "You can add at most 20 actions.");
+        add("Không thể lưu auto click.", "Couldn't save auto click.");
+        add("Chưa có tác vụ. Hãy thêm phím hoặc điểm chạm.", "No actions yet. Add a key or a tap point.");
+        add("Chạm vào tác vụ để chỉnh thời gian.", "Tap an action to adjust its timing.");
+        add("Điểm chạm", "Tap point");
+        add("Phím", "Key");
+        add("Sau", "After");
+        add("Lặp", "Repeat");
+        add("Giữ", "Hold");
+        add("Trễ", "Delay");
+        add("lặp", "every");
+        add("giữ", "hold");
+        add("Thêm điểm", "Add point");
+        add("Số điểm muốn thêm", "Number of points to add");
+        add("Thêm phím", "Add keys");
+        add("Game đang tắt Chế độ cảm ứng nên không dùng được điểm chạm.", "Touch mode is off for this game, so tap points can't be used.");
+        add("Chạm lên màn hình game để thêm điểm, rồi bấm Xong.", "Tap the game screen to add points, then press Done.");
+        add("Chọn phím", "Choose keys");
+        add("Có thể chọn nhiều phím cùng lúc.", "You can select several keys.");
+        add("Chọn một hoặc nhiều phím", "Select one or more keys");
+        add("Thời gian", "Timing");
+        add("Tối thiểu 0 ms", "Minimum 0 ms");
+        add("Tối thiểu 50 ms", "Minimum 50 ms");
+        add("Bắt đầu sau khi bật", "Start after switching on");
+        add("Bắt đầu sau khi bật (ms)", "Start after switching on (ms)");
+        add("Lặp lại mỗi", "Repeat every");
+        add("Lặp lại mỗi (ms)", "Repeat every (ms)");
+        add("Thời gian giữ", "Hold time");
+        add("Thời gian giữ (ms)", "Hold time (ms)");
+        add("Lặp và giữ tối thiểu 50 ms.", "Repeat interval and hold time must be at least 50 ms.");
         add("Tiếp tục", "Continue");
         add("Chỉ dành cho game offline. Khi xác nhận, kết nối Internet bên ngoài của game bị chặn đến khi khởi động lại; Wi-Fi/dữ liệu di động và các ứng dụng khác vẫn hoạt động, kết nối local/LAN vẫn được phép. Có xác nhận không?",
                 "For offline games only. Confirming blocks this game's external Internet access until restart; your device's Wi-Fi/mobile data and other apps remain online, while local/LAN connections are allowed. Do you confirm?");
@@ -589,7 +693,10 @@ public final class AppLocalization {
 
     static Context localizedContext(Context base) {
         Locale locale = locale(base);
-        Configuration configuration = new Configuration(base.getResources().getConfiguration());
+        // Override only the locale. Copying the whole configuration would freeze the
+        // orientation seen by views, so the IME would never switch to full-screen input.
+        Configuration configuration = new Configuration();
+        configuration.fontScale = 0f;
         if (Build.VERSION.SDK_INT >= 24) configuration.setLocale(locale);
         else configuration.locale = locale;
         return base.createConfigurationContext(configuration);

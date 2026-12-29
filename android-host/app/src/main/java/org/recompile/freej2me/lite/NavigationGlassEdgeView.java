@@ -9,7 +9,7 @@ import android.graphics.Shader;
 import android.view.View;
 
 /** Subtle edge reflections drawn over the navigation blur, behind its controls. */
-final class NavigationGlassEdgeView extends View {
+public final class NavigationGlassEdgeView extends View {
     private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint edgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint upperReflection = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -21,15 +21,15 @@ final class NavigationGlassEdgeView extends View {
     private Shader verticalEdgeShader;
     private Shader horizontalReflectionShader;
 
-    NavigationGlassEdgeView(Context context) {
+    public NavigationGlassEdgeView(Context context) {
         this(context, 36f);
     }
 
-    NavigationGlassEdgeView(Context context, float cornerRadiusDp) {
+    public NavigationGlassEdgeView(Context context, float cornerRadiusDp) {
         this(context, cornerRadiusDp, true);
     }
 
-    NavigationGlassEdgeView(Context context, float cornerRadiusDp, boolean drawFill) {
+    public NavigationGlassEdgeView(Context context, float cornerRadiusDp, boolean drawFill) {
         super(context);
         density = context.getResources().getDisplayMetrics().density;
         this.cornerRadiusDp = cornerRadiusDp;

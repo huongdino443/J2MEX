@@ -13,7 +13,8 @@ import java.net.URISyntaxException;
 import org.recompile.mobile.MemoryEditorGuard;
 
 /** MIDP UDP datagram connection, including wildcard-bound discovery sockets. */
-final class DatagramConnectionImpl implements UDPDatagramConnection {
+final class DatagramConnectionImpl implements UDPDatagramConnection,
+        MemoryEditorGuard.ForceDisconnectable {
     private final DatagramSocket socket;
     private final InetSocketAddress defaultAddress;
     private final int mode;
@@ -62,6 +63,7 @@ final class DatagramConnectionImpl implements UDPDatagramConnection {
         }
         socket = opened;
         defaultAddress = remote;
+        MemoryEditorGuard.registerConnection(name, this);
     }
 
     private void ensureOpen() throws IOException {
@@ -139,5 +141,11 @@ final class DatagramConnectionImpl implements UDPDatagramConnection {
 
     public void close() throws IOException {
         if (!socket.isClosed()) socket.close();
+        MemoryEditorGuard.unregisterConnection(this);
+    }
+
+    public void forceDisconnect() {
+        if (!socket.isClosed()) socket.close();
+        MemoryEditorGuard.unregisterConnection(this);
     }
 }

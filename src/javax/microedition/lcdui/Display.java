@@ -52,6 +52,9 @@ public class Display
 
 	private boolean serialCallScheduled;
 	private volatile Thread serialCallThread;
+	private final Object midletStartupLock = new Object();
+	private int midletStartupDepth;
+	private final ThreadLocal<Integer> midletStartupThreadDepth = new ThreadLocal<Integer>();
 
 	public Display()
 	{
@@ -61,6 +64,49 @@ public class Display
 
 		serialCalls = new Vector<Runnable>(16);
 		timer = new Timer("FreeJ2ME-LCDUI", true);
+	}
+
+	public void beginMIDletStartup()
+	{
+		Integer threadDepth = midletStartupThreadDepth.get();
+		midletStartupThreadDepth.set(threadDepth == null ? 1 : threadDepth + 1);
+		synchronized (midletStartupLock)
+		{
+			midletStartupDepth++;
+		}
+	}
+
+	public void endMIDletStartup()
+	{
+		Integer threadDepth = midletStartupThreadDepth.get();
+		if (threadDepth != null)
+		{
+			if (threadDepth <= 1) midletStartupThreadDepth.remove();
+			else midletStartupThreadDepth.set(threadDepth - 1);
+		}
+
+		boolean resumeCanvas;
+		synchronized (midletStartupLock)
+		{
+			if (midletStartupDepth > 0) midletStartupDepth--;
+			resumeCanvas = midletStartupDepth == 0;
+		}
+		if (resumeCanvas && current instanceof Canvas)
+			((Canvas)current).resumeDeferredRepaints();
+	}
+
+	boolean isMIDletStartupPaintDeferred()
+	{
+		synchronized (midletStartupLock)
+		{
+			return midletStartupDepth > 0;
+		}
+	}
+
+	boolean isMIDletStartupThread()
+	{
+		Integer threadDepth = midletStartupThreadDepth.get();
+		return threadDepth != null && threadDepth > 0;
 	}
 
 	public void callSerially(Runnable r)

@@ -5,9 +5,10 @@ package javax.microedition.io;
 
 import java.io.*;
 import java.net.*;
+import org.recompile.mobile.MemoryEditorGuard;
 
 /** Outbound MIDP TCP connection. Handles and streams own separate references. */
-class SocketConnectionImpl implements SocketConnection {
+class SocketConnectionImpl implements SocketConnection, MemoryEditorGuard.ForceDisconnectable {
     protected final Socket socket;
     private final int mode;
     private boolean closed;
@@ -34,12 +35,11 @@ class SocketConnectionImpl implements SocketConnection {
             throw new ConnectionNotFoundException("Expected socket://host:port: " + name);
         }
         this.mode = mode;
-        socket = new Socket();
         try {
-            socket.connect(new InetSocketAddress(host, port), timeouts ? 15000 : 0);
+            socket = ProxyConnector.openSocket(host, port, timeouts);
             // Do not impose a read deadline: online games may legitimately idle.
+            MemoryEditorGuard.registerConnection(name, this);
         } catch (IOException | RuntimeException error) {
-            try { socket.close(); } catch (IOException closeError) { error.addSuppressed(closeError); }
             throw error;
         }
     }
@@ -49,13 +49,27 @@ class SocketConnectionImpl implements SocketConnection {
     }
 
     private synchronized void release() throws IOException {
-        if (--references == 0) socket.close();
+        if (references <= 0) return;
+        if (--references == 0) {
+            socket.close();
+            MemoryEditorGuard.unregisterConnection(this);
+        }
     }
 
     public synchronized void close() throws IOException {
         if (closed) return;
         closed = true;
         release();
+    }
+
+    public synchronized void forceDisconnect() {
+        closed = true;
+        references = 0;
+        try { socket.setSoLinger(true, 0); }
+        catch (SocketException ignored) { }
+        try { socket.close(); }
+        catch (IOException ignored) { }
+        MemoryEditorGuard.unregisterConnection(this);
     }
 
     public synchronized InputStream openInputStream() throws IOException {

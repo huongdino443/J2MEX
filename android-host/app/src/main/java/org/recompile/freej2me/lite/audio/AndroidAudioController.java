@@ -2,6 +2,7 @@ package org.recompile.freej2me.lite.audio;
 
 import android.media.AudioManager;
 import android.media.MediaPlayer;
+import android.view.Surface;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.SystemClock;
@@ -50,11 +51,13 @@ public final class AndroidAudioController {
 
     private final File cacheDirectory;
     private final File sharedStorageDirectory;
+    private final File privateStorageDirectory;
     private final EventSink events;
     private final AudioDiagnosticSink diagnostics;
     private final HandlerThread audioThread;
     private final Handler handler;
     private final HashMap<Integer, Entry> players = new HashMap<>();
+    private final HashMap<Integer, Surface> videoSurfaces = new HashMap<>();
     private final MidiToneSynth synthesizer = new MidiToneSynth();
     private final SonivoxSynth midiSynth;
     private volatile boolean outputEnabled = true;
@@ -62,10 +65,18 @@ public final class AndroidAudioController {
     public AndroidAudioController(File cacheDirectory, File sharedStorageDirectory,
             String soundFontPath, EventSink events,
             AudioDiagnosticSink diagnostics) {
+        this(cacheDirectory, sharedStorageDirectory, null, soundFontPath, events, diagnostics);
+    }
+
+    public AndroidAudioController(File cacheDirectory, File sharedStorageDirectory,
+            File privateStorageDirectory, String soundFontPath, EventSink events,
+            AudioDiagnosticSink diagnostics) {
         if (cacheDirectory == null || sharedStorageDirectory == null || events == null)
             throw new IllegalArgumentException("Audio host configuration is missing");
         this.cacheDirectory = cacheDirectory.getAbsoluteFile();
         this.sharedStorageDirectory = sharedStorageDirectory.getAbsoluteFile();
+        this.privateStorageDirectory = privateStorageDirectory == null
+                ? null : privateStorageDirectory.getAbsoluteFile();
         this.events = events;
         this.diagnostics = diagnostics;
         audioThread = new HandlerThread("FreeJ2ME-Audio");
@@ -102,6 +113,23 @@ public final class AndroidAudioController {
         });
         recordDiagnostic("MIDI backend selected=Sonivox EAS; soundbank="
                 + (soundFontPath == null ? "Android default" : new File(soundFontPath).getName()));
+    }
+
+    /** Routes a MIDlet's direct-video surface to its Android MediaPlayer. */
+    public void setVideoSurface(int playerId, Surface surface, Runnable afterApplied) {
+        handler.post(() -> {
+            if (surface == null) videoSurfaces.remove(playerId);
+            else videoSurfaces.put(playerId, surface);
+            Entry entry = players.get(playerId);
+            if (entry != null && entry.media != null) {
+                try {
+                    entry.media.setSurface(surface);
+                } catch (RuntimeException error) {
+                    Log.w(TAG, "Cannot update video surface for player " + playerId, error);
+                }
+            }
+            if (afterApplied != null) afterApplied.run();
+        });
     }
 
     public void handle(int action, int playerId, String text, String extra,
@@ -203,14 +231,25 @@ public final class AndroidAudioController {
         }
         if (locator != null && locator.regionMatches(true, 0, "file:", 0, 5)) {
             try {
-                File file = AudioFileLocator.resolveSharedStorageFile(
-                        locator, sharedStorageDirectory);
+                boolean privateFile = locator.regionMatches(true, 0,
+                        "file:///freej2me/", 0, "file:///freej2me/".length());
+                File file;
+                if (privateFile) {
+                    if (privateStorageDirectory == null)
+                        throw new IOException("MIDlet private file storage is unavailable");
+                    file = AudioFileLocator.resolvePrivateStorageFile(
+                            locator, privateStorageDirectory);
+                } else {
+                    file = AudioFileLocator.resolveSharedStorageFile(
+                            locator, sharedStorageDirectory);
+                }
                 boolean midi = isMidiFile(file);
                 recordDiagnostic("file locator player=" + id + " file=" + file.getName()
                         + " route=" + (midi ? "Sonivox MIDI" : "Android MediaPlayer")
+                        + " privateStorage=" + privateFile
                         + " bytes=" + file.length());
-                if (midi) createMidiFilePlayer(id, file, true);
-                else createMediaPlayer(id, file.getAbsolutePath(), true, true);
+                if (midi) createMidiFilePlayer(id, file, !privateFile);
+                else createMediaPlayer(id, file.getAbsolutePath(), true, !privateFile);
             } catch (IOException error) {
                 send(AudioBridge.ERROR, id, 0L, "Invalid audio locator: " + error);
             }
@@ -293,12 +332,15 @@ public final class AndroidAudioController {
                 applyVolume(entry);
                 try { player.setLooping(entry.loopCount == -1); }
                 catch (RuntimeException error) { Log.w(TAG, "Cannot configure media looping", error); }
+                reportVideoSize(id, entry, player.getVideoWidth(), player.getVideoHeight());
                 if (entry.pendingSeek >= 0L) {
                     player.seekTo((int)Math.min(Integer.MAX_VALUE, entry.pendingSeek / 1000L));
                     entry.pendingSeek = -1L;
                 }
                 if (entry.startRequested) startPrepared(entry);
             });
+            media.setOnVideoSizeChangedListener((player, width, height) ->
+                    reportVideoSize(id, entry, width, height));
             media.setOnCompletionListener(player -> onCompletion(entry));
             media.setOnSeekCompleteListener(player -> {
                 if (players.get(id) != entry) return;
@@ -316,12 +358,20 @@ public final class AndroidAudioController {
             });
             if (locator) media.setDataSource(source);
             else media.setDataSource(source);
+            Surface surface = videoSurfaces.get(id);
+            if (surface != null && surface.isValid()) media.setSurface(surface);
             media.prepareAsync();
         } catch (Exception error) {
             Log.e(TAG, "Cannot prepare " + (locator ? "locator" : "resource"), error);
             send(AudioBridge.ERROR, id, 0L, "Cannot prepare media: " + error);
             release(id);
         }
+    }
+
+    private void reportVideoSize(int id, Entry entry, int width, int height) {
+        if (players.get(id) != entry || width <= 0 || height <= 0) return;
+        long packed = ((long)width << 32) | (height & 0xffffffffL);
+        send(AudioProtocol.VIDEO_SIZE, id, packed, "");
     }
 
     private void start(int id) {
@@ -673,6 +723,7 @@ public final class AndroidAudioController {
             entry.media.setOnCompletionListener(null);
             entry.media.setOnSeekCompleteListener(null);
             entry.media.setOnErrorListener(null);
+            entry.media.setOnVideoSizeChangedListener(null);
             try { entry.media.stop(); } catch (RuntimeException ignored) { }
             try { entry.media.release(); } catch (RuntimeException ignored) { }
         }
@@ -687,6 +738,7 @@ public final class AndroidAudioController {
         handler.post(() -> {
             Integer[] ids = players.keySet().toArray(new Integer[0]);
             for (Integer id : ids) release(id.intValue());
+            videoSurfaces.clear();
             synthesizer.close();
             midiSynth.close();
         });

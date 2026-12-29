@@ -39,6 +39,7 @@
             android:grantUriPermissions="true"/>
         <activity android:name=".MainActivity" android:exported="true"
             android:launchMode="singleTop"
+            android:configChanges="keyboardHidden|orientation|screenSize"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
@@ -149,11 +150,14 @@
                 android:value="Keeps a fifth active J2ME game runtime available while the user switches apps."/>
         </service>
         <activity android:name=".GameSettingsActivity" android:exported="false"
+            android:configChanges="keyboardHidden|orientation|screenSize"
             android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".KeyMappingActivity" android:exported="false"
             android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".GamepadEditorActivity" android:exported="false"
             android:configChanges="keyboardHidden|orientation|screenSize"
+            android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".ControllerInputDiagnosticsActivity" android:exported="false"
             android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".GameFileManagerActivity" android:exported="false"
             android:windowSoftInputMode="adjustResize"/>

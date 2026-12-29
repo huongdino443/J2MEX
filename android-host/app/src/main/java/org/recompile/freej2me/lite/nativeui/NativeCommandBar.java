@@ -1,10 +1,15 @@
 package org.recompile.freej2me.lite.nativeui;
 
 import org.recompile.freej2me.lite.AppLocalization;
+import org.recompile.freej2me.lite.AppPopupDimLayer;
+import org.recompile.freej2me.lite.NavigationGlassEdgeView;
+import org.recompile.freej2me.lite.SoftShadowCardDrawable;
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.graphics.Rect;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
@@ -16,12 +21,21 @@ import android.widget.PopupWindow;
 import android.widget.TextView;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import eightbitlab.com.blurview.BlurTarget;
 import java.util.ArrayList;
 import java.util.List;
 
 /** phoneME-iOS-style left action / right soft-key command bar. */
 public final class NativeCommandBar extends LinearLayout {
+    public interface PopupDimListener {
+        void onDimChanged(Object source, float amount);
+    }
+
+    private static final float COMMAND_POPUP_DIM_AMOUNT = 0.58f;
+    private static final int SECONDARY_BUTTON_FACE = 0xFF172235;
+
     public static final class Action {
         public final int id;
         public final int type;
@@ -50,6 +64,9 @@ public final class NativeCommandBar extends LinearLayout {
     private PopupWindow activeMenuPopup;
     private View activeMenuAnchor;
     private List<Action> activeMenuActions = new ArrayList<>();
+    private FrameLayout popupDimHost;
+    private PopupDimListener popupDimListener;
+    private AppPopupDimLayer activeMenuDimLayer;
 
     private static final class MenuGeometry {
         final int width;
@@ -85,6 +102,8 @@ public final class NativeCommandBar extends LinearLayout {
         this.listener = listener;
         this.popupBlurTarget = popupBlurTarget;
         setOrientation(VERTICAL);
+        setClipChildren(false);
+        setClipToPadding(false);
         setBackgroundColor(NativeUiStyle.backgroundColor(
                 NativeUiStyle.GROUPED_BACKGROUND));
 
@@ -98,6 +117,8 @@ public final class NativeCommandBar extends LinearLayout {
         row = new LinearLayout(context);
         row.setOrientation(HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setClipChildren(false);
+        row.setClipToPadding(false);
         row.setPadding(dp(horizontalInset), dp(10), dp(horizontalInset), dp(10));
         addView(row, new LayoutParams(-1, dp(72)));
         setVisibility(GONE);
@@ -124,10 +145,14 @@ public final class NativeCommandBar extends LinearLayout {
         if (rightAction != null) left.remove(rightAction);
 
         FrameLayout leftSlot = new FrameLayout(getContext());
+        leftSlot.setClipChildren(false);
+        leftSlot.setClipToPadding(false);
         if (left.size() == 1) {
-            Button direct = commandButton(left.get(0), true);
-            contextAnchor = direct;
-            leftSlot.addView(direct, buttonLayoutParams());
+            Button directButton = button(left.get(0).label);
+            NativeUiStyle.styleCommandButton(getContext(), directButton, true);
+            directButton.setOnClickListener(view -> listener.onCommand(left.get(0).id));
+            contextAnchor = directButton;
+            leftSlot.addView(wrapCommandButton(directButton, true), buttonLayoutParams());
         } else if (left.size() > 0) {
             Button options = button(AppLocalization.text(getContext(), "Tùy chọn"));
             options.setContentDescription(AppLocalization.text(getContext(), "Tùy chọn")
@@ -136,11 +161,13 @@ public final class NativeCommandBar extends LinearLayout {
             NativeUiStyle.styleCommandButton(getContext(), options, true);
             options.setOnClickListener(view -> showMenu(options, left));
             contextAnchor = options;
-            leftSlot.addView(options, buttonLayoutParams());
+            leftSlot.addView(wrapCommandButton(options, true), buttonLayoutParams());
         }
         contextActions.addAll(left);
 
         FrameLayout rightSlot = new FrameLayout(getContext());
+        rightSlot.setClipChildren(false);
+        rightSlot.setClipToPadding(false);
         if (rightAction != null) addButton(rightSlot, rightAction, false);
 
         row.addView(leftSlot, slotLayoutParams());
@@ -162,11 +189,80 @@ public final class NativeCommandBar extends LinearLayout {
         slot.addView(commandButton(action, prominent), buttonLayoutParams());
     }
 
-    private Button commandButton(Action action, boolean prominent) {
+    private View commandButton(Action action, boolean prominent) {
         Button button = button(action.label);
         NativeUiStyle.styleCommandButton(getContext(), button, prominent);
         button.setOnClickListener(view -> listener.onCommand(action.id));
-        return button;
+        return wrapCommandButton(button, prominent);
+    }
+
+    private View wrapCommandButton(Button button, boolean prominent) {
+        if (NativeUiStyle.isFrostedGlassEnabled()) {
+            int radius = dp(NativeUiStyle.COMMAND_BUTTON_RADIUS_DP);
+            FrameLayout surface = new FrameLayout(getContext());
+            GradientDrawable mask = new GradientDrawable();
+            mask.setColor(Color.TRANSPARENT);
+            mask.setCornerRadius(radius);
+            surface.setBackground(mask);
+            surface.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+            surface.setClipToOutline(true);
+            surface.addView(button, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+            NavigationGlassEdgeView edge = new NavigationGlassEdgeView(getContext(),
+                    NativeUiStyle.COMMAND_BUTTON_RADIUS_DP, false);
+            edge.setClickable(false);
+            edge.setFocusable(false);
+            edge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            surface.addView(edge, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+            return surface;
+        }
+        int blurRadius = dp(7);
+        int yOffset = dp(2);
+        int shadowInset = SoftShadowCardDrawable.paddingFor(blurRadius, yOffset);
+        int cornerRadius = dp(NativeUiStyle.COMMAND_BUTTON_RADIUS_DP);
+        int fillColor = prominent ? NativeUiStyle.ACCENT : SECONDARY_BUTTON_FACE;
+
+        View shadow = new View(getContext());
+        shadow.setBackground(new SoftShadowCardDrawable(
+                fillColor, SoftShadowCardDrawable.DEFAULT_SHADOW_COLOR,
+                cornerRadius, blurRadius, yOffset));
+        shadow.setClickable(false);
+        shadow.setFocusable(false);
+        shadow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+
+        FrameLayout surface = new FrameLayout(getContext()) {
+            @Override protected void onLayout(boolean changed, int left, int top,
+                    int right, int bottom) {
+                super.onLayout(changed, left, top, right, bottom);
+                int width = right - left;
+                int height = bottom - top;
+                shadow.layout(-shadowInset, -shadowInset,
+                        width + shadowInset, height + shadowInset);
+            }
+        };
+        surface.setClipChildren(false);
+        surface.setClipToPadding(false);
+        surface.addView(shadow, new FrameLayout.LayoutParams(0, 0));
+
+        GradientDrawable rippleMask = new GradientDrawable();
+        rippleMask.setColor(Color.WHITE);
+        rippleMask.setCornerRadius(cornerRadius);
+        button.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(0x33B9C3FF), null, rippleMask));
+        button.setElevation(0);
+        button.setStateListAnimator(null);
+        surface.addView(button, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        return surface;
+    }
+
+    public void setPopupDimHost(FrameLayout host, PopupDimListener listener) {
+        popupDimHost = host;
+        popupDimListener = listener;
     }
 
     private void showMenu(View anchor, List<Action> actions) {
@@ -185,7 +281,7 @@ public final class NativeCommandBar extends LinearLayout {
         if (NativeUiStyle.isFrostedGlassEnabled() && popupBlurTarget != null)
             menu.setBackgroundColor(Color.TRANSPARENT);
         else
-            menu.setBackground(NativeUiStyle.menuSurface(getContext()));
+            menu.setBackground(NativeUiStyle.commandMenuSurface(getContext()));
         menu.setClipToOutline(true);
         menu.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
         menu.setPadding(dp(1), dp(1), dp(1), dp(1));
@@ -228,15 +324,27 @@ public final class NativeCommandBar extends LinearLayout {
         NativeGlassPopupSurface glass = NativeUiStyle.isFrostedGlassEnabled()
                 && popupBlurTarget != null
                 ? new NativeGlassPopupSurface(getContext(), popupBlurTarget, menu,
-                        NativeUiStyle.MENU_RADIUS_DP) : null;
+                        NativeUiStyle.MENU_RADIUS_DP, true,
+                        org.recompile.freej2me.lite.GlassEffectLevels.LEVEL_2, false) : null;
         PopupWindow popup = new PopupWindow(glass == null ? menu : glass,
                 width, height, true);
         popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        popup.setElevation(dp(8));
+        popup.setElevation(0);
         popup.setOutsideTouchable(true);
         popup.setInputMethodMode(PopupWindow.INPUT_METHOD_NOT_NEEDED);
         popup.setClippingEnabled(true);
+        AppPopupDimLayer menuDim = popupDimHost == null ? null
+                : new AppPopupDimLayer(getContext(), 0x94000000,
+                        NativeUiStyle.MENU_RADIUS_DP);
         popup.setOnDismissListener(() -> {
+            if (menuDim != null) {
+                menuDim.detach();
+                if (menuDim.getParent() instanceof ViewGroup)
+                    ((ViewGroup) menuDim.getParent()).removeView(menuDim);
+            }
+            if (activeMenuDimLayer == menuDim) activeMenuDimLayer = null;
+            if (popupDimListener != null)
+                popupDimListener.onDimChanged(this, 0f);
             if (activeMenuPopup == popup) {
                 activeMenuPopup = null;
                 activeMenuAnchor = null;
@@ -249,9 +357,19 @@ public final class NativeCommandBar extends LinearLayout {
         activeMenuAnchor = anchor;
         activeMenuActions = new ArrayList<>(actions);
         menu.setSelection(0);
+        if (menuDim != null) {
+            menuDim.setOnClickListener(view -> popup.dismiss());
+            popupDimHost.addView(menuDim, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+            activeMenuDimLayer = menuDim;
+        }
         // The divider sits halfway between the menu and button: each side
         // has a 12dp gap after the 48dp button is vertically centered.
         popup.showAsDropDown(anchor, geometry.horizontalOffset, geometry.verticalOffset);
+        if (menuDim != null) menuDim.attach(popup, popupDimHost);
+        if (popupDimListener != null)
+            popupDimListener.onDimChanged(this, COMMAND_POPUP_DIM_AMOUNT);
         menu.requestFocus();
         menu.setSelection(0);
         menu.setOnItemClickListener((parent, view, position, id) -> {

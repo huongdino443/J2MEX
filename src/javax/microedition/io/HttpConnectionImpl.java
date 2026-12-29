@@ -15,12 +15,14 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.ProtocolException;
+import java.net.Proxy;
 import java.net.URL;
 import java.util.Map;
 import java.util.TreeMap;
 import org.recompile.mobile.MemoryEditorGuard;
+import org.recompile.mobile.NetworkProxyConfig;
 
-class HttpConnectionImpl implements HttpConnection
+class HttpConnectionImpl implements HttpConnection, MemoryEditorGuard.ForceDisconnectable
 {
 private static final int CONNECT_TIMEOUT_MS = 15000;
 private static final int READ_TIMEOUT_MS = 30000;
@@ -39,7 +41,10 @@ HttpConnectionImpl(URL url, int mode, boolean timeouts) throws IOException
 {
 this.url = url;
 this.mode = mode;
-connection = (HttpURLConnection)url.openConnection();
+NetworkProxyConfig proxyConfig = NetworkProxyConfig.get();
+Proxy proxy = ProxyConnector.urlConnectionProxy(proxyConfig);
+connection = (HttpURLConnection)(proxy == Proxy.NO_PROXY
+        ? url.openConnection() : url.openConnection(proxy));
 connection.setUseCaches(false);
 connection.setInstanceFollowRedirects(true);
 connection.setRequestProperty("User-Agent", MIDP_USER_AGENT);
@@ -50,6 +55,7 @@ connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
 connection.setReadTimeout(READ_TIMEOUT_MS);
 }
 connection.setRequestMethod(requestMethod);
+MemoryEditorGuard.registerConnection(url.toExternalForm(), this);
 }
 
 private void ensureOpen() throws IOException
@@ -85,7 +91,17 @@ catch(IOException error)
 if(failure == null) { failure = error; } else { failure.addSuppressed(error); }
 }
 connection.disconnect();
+MemoryEditorGuard.unregisterConnection(this);
 if(failure != null) { throw failure; }
+}
+
+public void forceDisconnect()
+{
+closed = true;
+try { if(input != null) input.close(); } catch(IOException ignored) { }
+try { if(output != null) output.close(); } catch(IOException ignored) { }
+connection.disconnect();
+MemoryEditorGuard.unregisterConnection(this);
 }
 
 public InputStream openInputStream() throws IOException

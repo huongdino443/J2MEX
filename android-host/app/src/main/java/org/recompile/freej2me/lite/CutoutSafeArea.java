@@ -1,47 +1,18 @@
 package org.recompile.freej2me.lite;
 
 import android.content.Context;
-import android.graphics.Point;
 import android.os.Build;
-import android.view.Display;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 
-/** Lets eligible app backgrounds extend behind display cutouts while keeping content inset. */
+/** Lets app backgrounds extend behind display cutouts while keeping content inset. */
 final class CutoutSafeArea {
     private CutoutSafeArea() { }
 
     static boolean shouldApplyCameraSafeArea(Context context) {
-        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
-                && isDisplayWiderThan16By9(context);
-    }
-
-    static boolean isDisplayWiderThan16By9(Context context) {
-        if (context == null) return false;
-        Object service = context.getSystemService(Context.WINDOW_SERVICE);
-        if (!(service instanceof WindowManager)) return false;
-        Display display = ((WindowManager) service).getDefaultDisplay();
-        if (display == null) return false;
-        Point displaySize = new Point();
-        display.getRealSize(displaySize);
-        int shortSide = Math.min(displaySize.x, displaySize.y);
-        int longSide = Math.max(displaySize.x, displaySize.y);
-        return shortSide > 0 && (long) longSide * 9L > (long) shortSide * 16L;
-    }
-
-    static boolean isDisplayAtMost16By9(Context context) {
-        if (context == null) return false;
-        Object service = context.getSystemService(Context.WINDOW_SERVICE);
-        if (!(service instanceof WindowManager)) return false;
-        Display display = ((WindowManager) service).getDefaultDisplay();
-        if (display == null) return false;
-        Point displaySize = new Point();
-        display.getRealSize(displaySize);
-        int shortSide = Math.min(displaySize.x, displaySize.y);
-        int longSide = Math.max(displaySize.x, displaySize.y);
-        return shortSide > 0 && (long) longSide * 9L <= (long) shortSide * 16L;
+        return context != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P;
     }
 
     static void configureWindow(Window window) {

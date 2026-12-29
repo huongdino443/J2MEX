@@ -31,6 +31,8 @@ import javax.microedition.media.PlayerListener;
 
 import javax.microedition.media.Control;
 import javax.microedition.media.Controllable;
+import javax.microedition.lcdui.Canvas;
+import javax.microedition.media.control.VideoControl;
 
 public class PlatformPlayer implements Player
 {
@@ -49,13 +51,14 @@ private volatile long duration = Player.TIME_UNKNOWN;
 	private Vector<PlayerListener> listeners;
 
 	private Control[] controls;
+	private VideoControlImpl videoControl;
 
 public PlatformPlayer(InputStream stream, String type) throws IOException
 	{
 		listeners = new Vector<PlayerListener>();
-		controls = new Control[4];
-
-contentType = type == null ? "" : type;
+		contentType = type == null ? "" : type;
+		boolean androidRemote = Mobile.sound && AudioBridge.isAvailable();
+		initializeControls(androidRemote && isVideoSource(contentType));
 
 if(Mobile.sound && AudioBridge.isAvailable())
 {
@@ -118,7 +121,10 @@ else if(contentType.equalsIgnoreCase("audio/x-wav") || contentType.equalsIgnoreC
 public PlatformPlayer(String locator) throws javax.microedition.media.MediaException
 	{
 		listeners = new Vector<PlayerListener>();
-		controls = new Control[4];
+		boolean androidRemote = Mobile.sound && AudioBridge.isAvailable();
+		if (androidRemote && isVideoSource(locator))
+			contentType = inferVideoContentType(locator);
+		initializeControls(androidRemote && isVideoSource(locator));
 if(Mobile.sound && AudioBridge.isAvailable())
 {
 try { player = new remotePlayer(locator); }
@@ -135,10 +141,51 @@ player = new audioplayer();
 		System.out.println("Player locator: "+locator);
 	}
 
+	private void initializeControls(boolean includeVideoControl)
+	{
+		controls = new Control[includeVideoControl ? 5 : 4];
+		controls[0] = new volumeControl();
+		controls[1] = new tempoControl();
+		controls[2] = new midiControl();
+		controls[3] = new toneControl();
+		if (includeVideoControl)
+		{
+			videoControl = new VideoControlImpl();
+			controls[4] = videoControl;
+		}
+	}
+
+	private static boolean isVideoSource(String sourceOrType)
+	{
+		if (sourceOrType == null) return false;
+		String value = sourceOrType.trim().toLowerCase(java.util.Locale.ROOT);
+		int parameter = value.indexOf(';');
+		if (parameter >= 0) value = value.substring(0, parameter).trim();
+		if (value.startsWith("video/")) return true;
+		int query = value.indexOf('?');
+		if (query >= 0) value = value.substring(0, query);
+		int fragment = value.indexOf('#');
+		if (fragment >= 0) value = value.substring(0, fragment);
+		return value.endsWith(".mp4") || value.endsWith(".m4v")
+				|| value.endsWith(".3gp") || value.endsWith(".webm");
+	}
+
+	private static String inferVideoContentType(String locator)
+	{
+		if (locator == null) return "";
+		String value = locator.toLowerCase(java.util.Locale.ROOT);
+		int query = value.indexOf('?');
+		if (query >= 0) value = value.substring(0, query);
+		if (value.endsWith(".3gp")) return "video/3gpp";
+		if (value.endsWith(".webm")) return "video/webm";
+		return "video/mp4";
+	}
+
 
 	public void close()
 	{
 		if(state == Player.CLOSED) return;
+		if (videoControl != null) videoControl.closeControl();
 		if(player instanceof remotePlayer)
 		{
 			remotePlayer remote = (remotePlayer)player;
@@ -246,6 +293,7 @@ if(!(player instanceof remotePlayer) && player.isRunning()==false)
 	public void deallocate()
 	{
 		stop();
+		if (videoControl != null) videoControl.hideForRelease();
 		player.deallocate();
 		state = player instanceof remotePlayer ? Player.UNREALIZED : Player.CLOSED;
 	}
@@ -352,6 +400,7 @@ public long setMediaTime(long now)
 
 	public Control getControl(String controlType)
 	{
+		if (controlType == null) return null;
 		if(controlType.equals("VolumeControl")) { return controls[0]; }
 		if(controlType.equals("TempoControl")) { return controls[1]; }
 		if(controlType.equals("MIDIControl")) { return controls[2]; }
@@ -361,12 +410,135 @@ public long setMediaTime(long now)
 		if(controlType.equals("javax.microedition.media.control.MIDIControl")) { return controls[2]; }
 		if(controlType.equals("javax.microedition.media.control.ToneControl")) { return controls[3]; }
 		if(controlType.equals("javax.microedition.media.ToneControl")) { return controls[3]; }
+		if(videoControl != null && (controlType.equals("VideoControl")
+				|| controlType.equals("javax.microedition.media.control.VideoControl")))
+			return videoControl;
 		return null;
 	}
 
 	public Control[] getControls()
 	{
 		return controls;
+	}
+
+	private final class VideoControlImpl implements VideoControl
+	{
+		private int mode;
+		private int x;
+		private int y;
+		private int width;
+		private int height;
+		private int canvasWidth;
+		private int canvasHeight;
+		private int sourceWidth;
+		private int sourceHeight;
+		private boolean fullScreen;
+		private boolean visible;
+
+		@Override public synchronized Object initDisplayMode(int requestedMode, Object target)
+		{
+			if (requestedMode != VideoControl.USE_DIRECT_VIDEO)
+				throw new IllegalArgumentException("Only direct video display is supported");
+			mode = requestedMode;
+			if (target instanceof Canvas)
+			{
+				Canvas canvas = (Canvas)target;
+				canvasWidth = Math.max(1, canvas.getWidth());
+				canvasHeight = Math.max(1, canvas.getHeight());
+			}
+			else if (target == null && Mobile.getPlatform() != null)
+			{
+				canvasWidth = Math.max(1, Mobile.getPlatform().lcdWidth);
+				canvasHeight = Math.max(1, Mobile.getPlatform().lcdHeight);
+			}
+			else
+			{
+				throw new IllegalArgumentException("Direct video target must be a Canvas or null");
+			}
+			if (width <= 0) width = canvasWidth;
+			if (height <= 0) height = canvasHeight;
+			publishState();
+			return null;
+		}
+
+		@Override public synchronized void setDisplayLocation(int displayX, int displayY)
+		{
+			x = displayX;
+			y = displayY;
+			publishState();
+		}
+
+		@Override public synchronized void setDisplaySize(int displayWidth, int displayHeight)
+		{
+			if (displayWidth <= 0 || displayHeight <= 0)
+				throw new IllegalArgumentException("Video display size must be positive");
+			width = displayWidth;
+			height = displayHeight;
+			publishState();
+		}
+
+		@Override public synchronized void setDisplayFullScreen(boolean enabled)
+		{
+			fullScreen = enabled;
+			publishState();
+		}
+
+		@Override public synchronized void setVisible(boolean enabled)
+		{
+			visible = enabled;
+			publishState();
+		}
+
+		@Override public synchronized int getDisplayX() { return fullScreen ? 0 : x; }
+		@Override public synchronized int getDisplayY() { return fullScreen ? 0 : y; }
+		@Override public synchronized int getDisplayWidth() {
+			return fullScreen ? canvasWidth : width;
+		}
+		@Override public synchronized int getDisplayHeight() {
+			return fullScreen ? canvasHeight : height;
+		}
+		@Override public synchronized int getSourceWidth() { return sourceWidth; }
+		@Override public synchronized int getSourceHeight() { return sourceHeight; }
+
+		@Override public byte[] getSnapshot(String imageType) { return null; }
+
+		private synchronized void setSourceSize(int newWidth, int newHeight)
+		{
+			sourceWidth = Math.max(0, newWidth);
+			sourceHeight = Math.max(0, newHeight);
+		}
+
+		private synchronized void publishState()
+		{
+			if (mode != VideoControl.USE_DIRECT_VIDEO
+					|| !(player instanceof remotePlayer)) return;
+			remotePlayer remote = (remotePlayer)player;
+			if (remote.closed || remote.deallocated) return;
+			AudioBridge.videoControl(remote.id, mode, x, y, width, height,
+					canvasWidth, canvasHeight, fullScreen, visible);
+		}
+
+		private synchronized void hideForRelease()
+		{
+			if (mode == VideoControl.USE_DIRECT_VIDEO && player instanceof remotePlayer)
+			{
+				remotePlayer remote = (remotePlayer)player;
+				AudioBridge.videoControl(remote.id, mode, x, y, width, height,
+						canvasWidth, canvasHeight, fullScreen, false);
+			}
+		}
+
+		private synchronized void closeControl()
+		{
+			if (mode == VideoControl.USE_DIRECT_VIDEO && player instanceof remotePlayer)
+			{
+				remotePlayer remote = (remotePlayer)player;
+				AudioBridge.videoControl(remote.id, 0, 0, 0, 0, 0,
+						canvasWidth, canvasHeight, false, false);
+			}
+			visible = false;
+			mode = 0;
+		}
 	}
 
 	/* Read 'n' Bytes from the InputStream. Used by IMA ADPCM decoder as well. */
@@ -482,6 +654,7 @@ preparationError = null;
 }
 deallocated = false;
 AudioBridge.recreatePlayer(id, this);
+if(videoControl != null) videoControl.publishState();
 AudioBridge.volume(id, volumeLevel, muted);
 AudioBridge.loop(id, loopCount);
 if(mediaPosition > 0L) AudioBridge.seek(id, mediaPosition);
@@ -634,7 +807,13 @@ public boolean isRunning() { return running || startRequested; }
 
 public void onAudioEvent(int event, long value, String detail)
 {
-if(event == AudioBridge.PREPARED)
+if(event == AudioBridge.VIDEO_SIZE)
+{
+	VideoControlImpl control = videoControl;
+	if(control != null)
+		control.setSourceSize((int)(value >>> 32), (int)value);
+}
+else if(event == AudioBridge.PREPARED)
 {
 duration = value < 0 ? Player.TIME_UNKNOWN : value;
 synchronized(preparationLock)

@@ -18,6 +18,7 @@ import org.recompile.mobile.AudioBridge;
 import org.recompile.mobile.AndroidFontBridge;
 import org.recompile.mobile.ManagedMemoryEditor;
 import org.recompile.mobile.MemoryEditorGuard;
+import org.recompile.mobile.NetworkProxyConfig;
 import org.recompile.mobile.RenderResolution;
 import javax.microedition.lcdui.Canvas;
 import javax.microedition.lcdui.Font;
@@ -46,15 +47,25 @@ public final class HeadlessMain {
     private static final String MEMORY_DIAGNOSTICS_ARGUMENT =
             "--j2mex-memory-diagnostics=";
     private static final String SHARED_STORAGE_ARGUMENT = "--j2mex-shared-storage=";
+    private static final String NETWORK_PROXY_CONFIG_ARGUMENT =
+            "--j2mex-network-proxy-config=";
     private static final String RENDER_SCALE_ARGUMENT = "--j2mex-render-scale=";
     private static final String BITMAP_UPSCALING_ARGUMENT = "--j2mex-bitmap-upscale=";
     private static final String SHARED_FRAMEBUFFER_ARGUMENT =
             "--j2mex-shared-framebuffer=";
+    private static final String SEPARATE_PHYSICAL_KEYPAD_DIRECTIONS_ARGUMENT =
+            "--j2mex-separate-physical-keypad-directions=";
 
     private static boolean parseTouchInputEnabled(String value) {
         if ("true".equalsIgnoreCase(value)) return true;
         if ("false".equalsIgnoreCase(value)) return false;
         throw new IllegalArgumentException("Invalid touch input setting: " + value);
+    }
+
+    private static boolean parseBooleanSetting(String value, String name) {
+        if ("true".equalsIgnoreCase(value)) return true;
+        if ("false".equalsIgnoreCase(value)) return false;
+        throw new IllegalArgumentException("Invalid " + name + " setting: " + value);
     }
 
     private static void writeText(DataOutputStream stream, String text) throws IOException {
@@ -181,6 +192,7 @@ public final class HeadlessMain {
         // --j2mex-midlet-class=, and runtime transport/settings flags.
         int launchArgumentCount = args.length;
         boolean touchInputEnabled = true;
+        boolean separatePhysicalKeypadDirections = false;
         boolean renderProfileEnabled = false;
         boolean memoryDiagnosticsEnabled = false;
         boolean sharedFramebufferEnabled = false;
@@ -189,6 +201,15 @@ public final class HeadlessMain {
         String uiLanguage = "en";
         String selectedMidletClass = null;
         String sharedStoragePath = "";
+        if (launchArgumentCount > 10
+                && args[launchArgumentCount - 1]
+                        .startsWith(SEPARATE_PHYSICAL_KEYPAD_DIRECTIONS_ARGUMENT)) {
+            String value = args[launchArgumentCount - 1]
+                    .substring(SEPARATE_PHYSICAL_KEYPAD_DIRECTIONS_ARGUMENT.length());
+            separatePhysicalKeypadDirections = parseBooleanSetting(
+                    value, "physical keypad separation");
+            launchArgumentCount--;
+        }
         if (launchArgumentCount > 10
                 && args[launchArgumentCount - 1].startsWith(SHARED_FRAMEBUFFER_ARGUMENT)) {
             String value = args[launchArgumentCount - 1]
@@ -213,6 +234,16 @@ public final class HeadlessMain {
                 && args[launchArgumentCount - 1].startsWith(RENDER_SCALE_ARGUMENT)) {
             renderScale = Integer.parseInt(args[launchArgumentCount - 1]
                     .substring(RENDER_SCALE_ARGUMENT.length()));
+            launchArgumentCount--;
+        }
+        if (launchArgumentCount > 10
+                && args[launchArgumentCount - 1]
+                        .startsWith(NETWORK_PROXY_CONFIG_ARGUMENT)) {
+            String path = args[launchArgumentCount - 1]
+                    .substring(NETWORK_PROXY_CONFIG_ARGUMENT.length()).trim();
+            if (path.isEmpty())
+                throw new IllegalArgumentException("Network proxy config path is empty");
+            System.setProperty("j2mex.network.proxy.config", path);
             launchArgumentCount--;
         }
         if (launchArgumentCount > 10
@@ -258,6 +289,7 @@ public final class HeadlessMain {
         if (args.length < 10 || launchArgumentCount > 13)
             throw new IllegalArgumentException("Expected ten to thirteen launch arguments, "
                     + "optionally followed by runtime settings and shared storage flags");
+        NetworkProxyConfig.resetForRuntime();
         System.setProperty("j2mex.ui.language", "vi".equalsIgnoreCase(uiLanguage) ? "vi" : "en");
         RenderResolution.setEffectiveScale(renderScale);
         BitmapUpscaling.configure(bitmapUpscalingMode, renderScale);
@@ -337,6 +369,8 @@ public final class HeadlessMain {
             }
             status(2, "Game render resolution=" + renderScale + "x");
             MobilePlatform platform = new MobilePlatform(width, height);
+            platform.setSeparatePhysicalKeypadDirections(
+                    separatePhysicalKeypadDirections);
             platform.dataPath = args[5] + File.separator;
             platform.sharedStoragePath = sharedStoragePath;
             Mobile.setPlatform(platform);
@@ -628,12 +662,22 @@ public final class HeadlessMain {
             while (running) {
                 int command = input.readUnsignedByte();
                 if (command == 9) break;
-                if (command == 1 || command == 2) {
+                if (command == 1 || command == 2
+                        || command == RuntimeHostProtocol.PHYSICAL_KEY_PRESSED
+                        || command == RuntimeHostProtocol.PHYSICAL_KEY_RELEASED) {
                     final int inputCommand = command;
                     int key = input.readInt();
                     AudioBridge.dispatchCallback(() -> {
                         if (Mobile.getDisplay() != null && Mobile.getDisplay().getCurrent() != null) {
-                            if (inputCommand == 1) platform.keyPressed(key); else platform.keyReleased(key);
+                            boolean physicalInput = inputCommand
+                                    == RuntimeHostProtocol.PHYSICAL_KEY_PRESSED
+                                    || inputCommand
+                                            == RuntimeHostProtocol.PHYSICAL_KEY_RELEASED;
+                            boolean down = inputCommand == 1
+                                    || inputCommand
+                                            == RuntimeHostProtocol.PHYSICAL_KEY_PRESSED;
+                            if (down) platform.keyPressed(key, physicalInput);
+                            else platform.keyReleased(key, physicalInput);
                         }
                     });
                 } else if (command >= 3 && command <= 5) {

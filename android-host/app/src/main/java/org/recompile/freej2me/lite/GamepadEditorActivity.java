@@ -70,6 +70,10 @@ public final class GamepadEditorActivity extends LocalizedActivity {
     private boolean gridEnabled = true;
     private boolean toolMenuOpen;
     private int selected = -1;
+    private int systemInsetLeft;
+    private int systemInsetTop;
+    private int systemInsetRight;
+    private int systemInsetBottom;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -91,11 +95,16 @@ public final class GamepadEditorActivity extends LocalizedActivity {
         current = template.layout(landscape);
         root = new FrameLayout(this);
         root.setBackgroundColor(BG);
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            updateSystemInsets(insets);
+            return insets;
+        });
         board = new Board(this);
         root.addView(board, new FrameLayout.LayoutParams(-1, -1));
         buildFloatingTools();
         setContentView(root);
         updateSystemBars();
+        root.requestApplyInsets();
     }
 
     @Override public void onConfigurationChanged(Configuration configuration) {
@@ -108,23 +117,64 @@ public final class GamepadEditorActivity extends LocalizedActivity {
             selected = -1;
             buildFloatingTools();
             updateSystemBars();
+            root.requestApplyInsets();
             if (board != null) board.invalidate();
         }
+    }
+
+    private void updateSystemInsets(android.view.WindowInsets insets) {
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            android.graphics.Insets bars = insets.getInsets(
+                    android.view.WindowInsets.Type.systemBars());
+            systemInsetLeft = bars.left;
+            systemInsetTop = bars.top;
+            systemInsetRight = bars.right;
+            systemInsetBottom = bars.bottom;
+        } else {
+            systemInsetLeft = insets.getSystemWindowInsetLeft();
+            systemInsetTop = insets.getSystemWindowInsetTop();
+            systemInsetRight = insets.getSystemWindowInsetRight();
+            systemInsetBottom = insets.getSystemWindowInsetBottom();
+        }
+        android.view.DisplayCutout cutout = insets.getDisplayCutout();
+        if (cutout != null) {
+            systemInsetLeft = Math.max(systemInsetLeft, cutout.getSafeInsetLeft());
+            systemInsetTop = Math.max(systemInsetTop, cutout.getSafeInsetTop());
+            systemInsetRight = Math.max(systemInsetRight, cutout.getSafeInsetRight());
+            systemInsetBottom = Math.max(systemInsetBottom, cutout.getSafeInsetBottom());
+        }
+        restoreToolHubPosition();
+        if (board != null) board.invalidate();
     }
 
     private void updateSystemBars() {
         android.view.Window window = getWindow();
         window.setBackgroundDrawable(new ColorDrawable(BG));
-        window.setStatusBarColor(BG);
-        window.setNavigationBarColor(BG);
-        if (landscape) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
-        } else {
-            window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        int keyFill = GamepadControlView.KEY_BG;
+        int systemBarScrim = Color.argb(Color.alpha(keyFill) / 2,
+                Color.red(keyFill), Color.green(keyFill), Color.blue(keyFill));
+        window.setStatusBarColor(systemBarScrim);
+        window.setNavigationBarColor(systemBarScrim);
+        if (android.os.Build.VERSION.SDK_INT >= 28) {
+            WindowManager.LayoutParams attributes = window.getAttributes();
+            attributes.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            window.setAttributes(attributes);
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            window.setStatusBarContrastEnforced(false);
+            window.setNavigationBarContrastEnforced(false);
         }
         window.getDecorView().setBackgroundColor(BG);
-        window.getDecorView().setSystemUiVisibility(landscape
-                ? View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_STABLE : 0);
+        window.getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        if (android.os.Build.VERSION.SDK_INT >= 30
+                && window.getInsetsController() != null) {
+            window.getInsetsController().show(android.view.WindowInsets.Type.systemBars());
+        }
     }
 
     @Override protected void onDestroy() {
@@ -344,20 +394,22 @@ public final class GamepadEditorActivity extends LocalizedActivity {
         int panelHeight = panelParams.height;
         int hubWidth = toolHub.getWidth() > 0 ? toolHub.getWidth() : dp(56);
         int hubHeight = toolHub.getHeight() > 0 ? toolHub.getHeight() : dp(56);
-        int maxX = Math.max(margin, root.getWidth() - panelWidth - margin);
-        int maxY = Math.max(margin, root.getHeight() - panelHeight - margin);
+        int minX = systemInsetLeft + margin;
+        int minY = systemInsetTop + margin;
+        int maxX = Math.max(minX, root.getWidth() - systemInsetRight - panelWidth - margin);
+        int maxY = Math.max(minY, root.getHeight() - systemInsetBottom - panelHeight - margin);
         int[][] candidates = {
                 {hubParams.leftMargin + hubWidth + gap, hubParams.topMargin},
                 {hubParams.leftMargin - panelWidth - gap, hubParams.topMargin},
                 {hubParams.leftMargin, hubParams.topMargin + hubHeight + gap},
                 {hubParams.leftMargin, hubParams.topMargin - panelHeight - gap}
         };
-        int bestX = margin;
-        int bestY = margin;
+        int bestX = minX;
+        int bestY = minY;
         long bestScore = Long.MAX_VALUE;
         for (int[] candidate : candidates) {
-            int x = Math.max(margin, Math.min(maxX, candidate[0]));
-            int y = Math.max(margin, Math.min(maxY, candidate[1]));
+            int x = Math.max(minX, Math.min(maxX, candidate[0]));
+            int y = Math.max(minY, Math.min(maxY, candidate[1]));
             int overlapWidth = Math.max(0, Math.min(x + panelWidth,
                     hubParams.leftMargin + hubWidth) - Math.max(x, hubParams.leftMargin));
             int overlapHeight = Math.max(0, Math.min(y + panelHeight,
@@ -385,11 +437,14 @@ public final class GamepadEditorActivity extends LocalizedActivity {
         android.content.SharedPreferences prefs = getSharedPreferences(
                 "gamepad_editor_tools", MODE_PRIVATE);
         int margin = dp(12);
-        int maxX = Math.max(0, root.getWidth() - dp(56) - margin);
-        int maxY = Math.max(0, root.getHeight() - dp(56) - margin);
+        int minX = systemInsetLeft + margin;
+        int minY = systemInsetTop + margin;
+        int maxX = Math.max(minX, root.getWidth() - systemInsetRight - dp(56) - margin);
+        int maxY = Math.max(minY, root.getHeight() - systemInsetBottom - dp(56) - margin);
         float xRatio = prefs.getFloat(orientation + "_x", 1f);
         float yRatio = prefs.getFloat(orientation + "_y", 0f);
-        setToolHubPosition(Math.round(maxX * xRatio), Math.round(maxY * yRatio));
+        setToolHubPosition(Math.round(minX + (maxX - minX) * xRatio),
+                Math.round(minY + (maxY - minY) * yRatio));
         if (toolMenuOpen) positionToolPanel();
     }
 
@@ -401,8 +456,12 @@ public final class GamepadEditorActivity extends LocalizedActivity {
         int width = toolHub.getWidth() > 0 ? toolHub.getWidth() : dp(56);
         int height = toolHub.getHeight() > 0 ? toolHub.getHeight() : dp(56);
         int margin = dp(8);
-        params.leftMargin = Math.max(margin, Math.min(root.getWidth() - width - margin, x));
-        params.topMargin = Math.max(margin, Math.min(root.getHeight() - height - margin, y));
+        int minX = systemInsetLeft + margin;
+        int minY = systemInsetTop + margin;
+        int maxX = Math.max(minX, root.getWidth() - systemInsetRight - width - margin);
+        int maxY = Math.max(minY, root.getHeight() - systemInsetBottom - height - margin);
+        params.leftMargin = Math.max(minX, Math.min(maxX, x));
+        params.topMargin = Math.max(minY, Math.min(maxY, y));
         toolHub.setLayoutParams(params);
     }
 
@@ -411,14 +470,17 @@ public final class GamepadEditorActivity extends LocalizedActivity {
             return;
         FrameLayout.LayoutParams params =
                 (FrameLayout.LayoutParams) toolHub.getLayoutParams();
-        int maxX = Math.max(1, root.getWidth() - toolHub.getWidth() - dp(12));
-        int maxY = Math.max(1, root.getHeight() - toolHub.getHeight() - dp(12));
+        int margin = dp(12);
+        int minX = systemInsetLeft + margin;
+        int minY = systemInsetTop + margin;
+        int maxX = Math.max(minX, root.getWidth() - systemInsetRight - toolHub.getWidth() - margin);
+        int maxY = Math.max(minY, root.getHeight() - systemInsetBottom - toolHub.getHeight() - margin);
         String orientation = landscape ? "landscape" : "portrait";
         getSharedPreferences("gamepad_editor_tools", MODE_PRIVATE).edit()
                 .putFloat(orientation + "_x", Math.max(0f, Math.min(1f,
-                        params.leftMargin / (float) maxX)))
+                        (params.leftMargin - minX) / (float) Math.max(1, maxX - minX))))
                 .putFloat(orientation + "_y", Math.max(0f, Math.min(1f,
-                        params.topMargin / (float) maxY)))
+                        (params.topMargin - minY) / (float) Math.max(1, maxY - minY))))
                 .apply();
     }
 
@@ -761,7 +823,11 @@ public final class GamepadEditorActivity extends LocalizedActivity {
         if (key.code == GamepadTemplate.JOYSTICK_CODE) return;
         int oldSize = key.size;
         key.size = (key.size + 1) % 3;
-        if (!gridEnabled || GamepadTemplateLibrary.free(current, selected, key.x, key.y)) {
+        boolean fitsGrid = key.x >= 0f && key.y >= 0f
+                && key.x + key.width() <= current.columns
+                && key.y + key.height() <= current.rows;
+        if (fitsGrid && (!gridEnabled
+                || GamepadTemplateLibrary.free(current, selected, key.x, key.y))) {
             markUnsaved();
             if (gridEnabled) snapAll(current);
         } else {
@@ -856,11 +922,14 @@ public final class GamepadEditorActivity extends LocalizedActivity {
         private float cell;
         private float gridWidth;
         private float gridHeight;
+        private float keyGap;
+        private float displayLeft;
+        private float displayTop;
+        private float displayRight;
+        private float displayBottom;
         private int dragging = -1;
         private float screenWidth;
         private float screenHeight;
-        private int portraitScreenWidth;
-        private int portraitScreenHeight;
 
         Board(Activity context) { super(context); }
 
@@ -872,64 +941,37 @@ public final class GamepadEditorActivity extends LocalizedActivity {
             if (gridEnabled) {
                 paint.setColor(1430077770);
                 paint.setStrokeWidth(dp(1));
-                for (int i = 0; i <= current.columns * 2; i++) {
-                    float x = gridX + cell * i / 2f;
-                    canvas.drawLine(x, gridY, x, gridY + gridHeight, paint);
+                float halfCell = cell / 2f;
+                int firstColumn = (int) Math.ceil((displayLeft - gridX) / halfCell);
+                int lastColumn = (int) Math.floor((displayRight - gridX) / halfCell);
+                for (int column = firstColumn; column <= lastColumn; column++) {
+                    float x = gridX + halfCell * column;
+                    canvas.drawLine(x, displayTop, x, displayBottom, paint);
                 }
-                for (int i = 0; i <= current.rows * 2; i++) {
-                    float y = gridY + cell * i / 2f;
-                    canvas.drawLine(gridX, y, gridX + gridWidth, y, paint);
+                int firstRow = (int) Math.ceil((displayTop - gridY) / halfCell);
+                int lastRow = (int) Math.floor((displayBottom - gridY) / halfCell);
+                for (int row = firstRow; row <= lastRow; row++) {
+                    float y = gridY + halfCell * row;
+                    canvas.drawLine(displayLeft, y, displayRight, y, paint);
                 }
             }
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(dp(2));
-            paint.setColor(-10327688);
-            canvas.drawRect(gridX, gridY, gridX + gridWidth, gridY + gridHeight, paint);
             drawKeys(canvas);
         }
 
         private void prepareGeometry() {
-            int[] display = GamepadTemplateLibrary.displaySize(GamepadEditorActivity.this);
-            if (!landscape || portraitScreenWidth <= 0 || portraitScreenHeight <= 0) {
-                if (!landscape) {
-                    portraitScreenWidth = Math.min(display[0], display[1]);
-                    portraitScreenHeight = Math.max(display[0], display[1]);
-                } else {
-                    GamepadTemplate.Layout portrait = template.portrait;
-                    portraitScreenWidth = portrait.screenWidth > 0
-                            ? portrait.screenWidth : Math.min(display[0], display[1]);
-                    portraitScreenHeight = portrait.screenHeight > 0
-                            ? portrait.screenHeight : Math.max(display[0], display[1]);
-                }
-            }
-            screenWidth = landscape ? portraitScreenHeight : portraitScreenWidth;
-            screenHeight = landscape ? portraitScreenWidth : portraitScreenHeight;
+            int[] display = GamepadTemplateLibrary.realDisplaySize(GamepadEditorActivity.this);
+            int portraitWidth = Math.min(display[0], display[1]);
+            int portraitHeight = Math.max(display[0], display[1]);
+            screenWidth = landscape ? portraitHeight : portraitWidth;
+            screenHeight = landscape ? portraitWidth : portraitHeight;
             current.screenWidth = Math.round(screenWidth);
             current.screenHeight = Math.round(screenHeight);
-            int[] portraitDimensions = GamepadTemplateLibrary.gridDimensions(
-                    GamepadEditorActivity.this, portraitScreenWidth, portraitScreenHeight);
-            int[] dimensions = landscape
-                    ? new int[]{portraitDimensions[1], portraitDimensions[0]}
-                    : portraitDimensions;
-            int oldColumns = Math.max(1, current.columns);
-            int oldRows = Math.max(1, current.rows);
-            if (oldColumns != dimensions[0] || oldRows != dimensions[1]) {
-                for (GamepadTemplate.Key key : current.keys) {
-                    key.x = key.x * dimensions[0] / oldColumns;
-                    key.y = key.y * dimensions[1] / oldRows;
-                    key.x = Math.max(0, Math.min(dimensions[0] - key.width(), key.x));
-                    key.y = Math.max(0, Math.min(dimensions[1] - key.height(), key.y));
-                }
-                markUnsaved();
-            }
-            current.columns = dimensions[0];
-            current.rows = dimensions[1];
-            float screenCell = GamepadTemplateLibrary.gridCell(GamepadEditorActivity.this,
-                    Math.round(screenWidth), Math.round(screenHeight),
-                    current.columns, current.rows);
+            float screenCell = GamepadTemplateLibrary.gridCell(
+                    GamepadEditorActivity.this, current,
+                    Math.round(screenWidth), Math.round(screenHeight));
             float availableWidth = Math.max(1, getWidth());
             float availableHeight = Math.max(1, getHeight());
-            float scale = landscape ? 1f : Math.min(1f, Math.min(
+            float scale = Math.min(1f, Math.min(
                     availableWidth / screenWidth, availableHeight / screenHeight));
             cell = screenCell * scale;
             gridWidth = current.columns * cell;
@@ -940,47 +982,45 @@ public final class GamepadEditorActivity extends LocalizedActivity {
                     GamepadEditorActivity.this);
             int[] boardLocation = new int[2];
             getLocationOnScreen(boardLocation);
+            displayLeft = -boardLocation[0];
+            displayTop = -boardLocation[1];
+            displayRight = realDisplay[0] - boardLocation[0];
+            displayBottom = realDisplay[1] - boardLocation[1];
             float screenLeft = (realDisplay[0] - scaledScreenWidth) / 2f;
             float screenTop = (realDisplay[1] - scaledScreenHeight) / 2f;
-            float marginX = GamepadTemplateLibrary.gridMargin(
-                    GamepadEditorActivity.this, Math.round(screenWidth)) * scale;
-            float marginY = GamepadTemplateLibrary.gridMargin(
-                    GamepadEditorActivity.this, Math.round(screenHeight)) * scale;
-            gridX = screenLeft + marginX
-                    + (scaledScreenWidth - marginX * 2 - gridWidth) / 2f - boardLocation[0];
-            gridY = screenTop + marginY
-                    + (scaledScreenHeight - marginY * 2 - gridHeight) / 2f - boardLocation[1];
+            gridX = screenLeft + current.gridOriginXRatio * scaledScreenWidth
+                    - boardLocation[0];
+            gridY = screenTop + current.gridOriginYRatio * scaledScreenHeight
+                    - boardLocation[1];
+            keyGap = GamepadTemplateLibrary.gridGap(GamepadEditorActivity.this,
+                    Math.round(Math.min(screenWidth, screenHeight)))
+                    * Math.min(1f, cell / Math.max(1f, screenCell));
         }
 
         private void drawKeys(Canvas canvas) {
-            float gap = GamepadTemplateLibrary.gridGap(GamepadEditorActivity.this,
-                    Math.round(Math.min(screenWidth, screenHeight))) * Math.min(1f,
-                    cell / Math.max(1f, GamepadTemplateLibrary.gridCell(GamepadEditorActivity.this,
-                            Math.round(screenWidth), Math.round(screenHeight),
-                            current.columns, current.rows)));
-            float drawingCell = Math.max(1, cell - gap);
             for (int index = 0; index < current.keys.size(); index++) {
                 GamepadTemplate.Key key = current.keys.get(index);
                 if (!key.visible || key.code == GamepadTemplate.JOYSTICK_CODE) continue;
-                float inset = (cell - drawingCell) / 2f;
-                float left = gridX + key.x * cell + inset;
-                float top = gridY + key.y * cell + inset;
-                float width = key.width() * cell - (cell - drawingCell);
-                float height = key.height() * cell - (cell - drawingCell);
+                float left = Math.round(gridX + key.x * cell)
+                        + Math.max(0, Math.round(keyGap / 2f));
+                float top = Math.round(gridY + key.y * cell)
+                        + Math.max(0, Math.round(keyGap / 2f));
+                float width = Math.max(1, Math.round(key.width() * cell - keyGap));
+                float height = Math.max(1, Math.round(key.height() * cell - keyGap));
                 RectF rect = new RectF(left, top, left + width, top + height);
                 boolean isSelected = index == selected;
                 paint.setStyle(Paint.Style.FILL);
                 paint.setColor(GamepadControlView.KEY_BG);
                 if (key.size == 2) canvas.drawCircle(rect.centerX(), rect.centerY(),
                         Math.min(width, height) / 2f, paint);
-                else canvas.drawRoundRect(rect, cell * .22f, cell * .22f, paint);
+                else canvas.drawRoundRect(rect, dp(12), dp(12), paint);
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeWidth(dp(isSelected ? 2 : 1));
                 paint.setColor(isSelected ? TOOL_SELECTED_STROKE
                         : GamepadControlView.KEY_STROKE);
                 if (key.size == 2) canvas.drawCircle(rect.centerX(), rect.centerY(),
                         Math.min(width, height) / 2f, paint);
-                else canvas.drawRoundRect(rect, cell * .22f, cell * .22f, paint);
+                else canvas.drawRoundRect(rect, dp(12), dp(12), paint);
                 paint.setStyle(Paint.Style.FILL);
                 paint.setColor(Color.WHITE);
                 paint.setTextAlign(Paint.Align.CENTER);
@@ -994,25 +1034,34 @@ public final class GamepadEditorActivity extends LocalizedActivity {
         private void drawJoystick(Canvas canvas) {
             for (GamepadTemplate.Key key : current.keys) {
                 if (!key.visible || key.code != GamepadTemplate.JOYSTICK_CODE) continue;
-                float centerX = gridX + (key.x + 1.5f) * cell;
-                float centerY = gridY + (key.y + 1.5f) * cell;
+                float left = Math.round(gridX + key.x * cell)
+                        + Math.max(0, Math.round(keyGap / 2f));
+                float top = Math.round(gridY + key.y * cell)
+                        + Math.max(0, Math.round(keyGap / 2f));
+                float width = Math.max(1, Math.round(key.width() * cell - keyGap));
+                float height = Math.max(1, Math.round(key.height() * cell - keyGap));
+                float centerX = left + width / 2f;
+                float centerY = top + height / 2f;
+                float radius = Math.min(width, height) / 3f;
+                float thumbRadius = Math.max(3, Math.round(radius * .8f)) / 2f;
                 boolean isSelected = current.keys.indexOf(key) == selected;
                 paint.setStyle(Paint.Style.FILL);
                 paint.setColor(GamepadControlView.KEY_BG);
-                canvas.drawCircle(centerX, centerY, cell, paint);
+                canvas.drawCircle(centerX, centerY, radius, paint);
                 paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(dp(1));
+                paint.setStrokeWidth(Math.max(1, Math.round(radius / 45f)));
                 paint.setColor(GamepadControlView.JOYSTICK_STROKE);
-                canvas.drawCircle(centerX, centerY, cell, paint);
+                canvas.drawCircle(centerX, centerY, radius, paint);
                 paint.setStyle(Paint.Style.FILL);
                 paint.setColor(GamepadControlView.JOYSTICK_IDLE);
-                canvas.drawCircle(centerX, centerY, cell * .4f, paint);
+                canvas.drawCircle(centerX, centerY, thumbRadius, paint);
                 if (isSelected) {
                     paint.setStyle(Paint.Style.STROKE);
                     paint.setStrokeWidth(dp(2));
                     paint.setColor(TOOL_SELECTED_STROKE);
                     canvas.drawRect(gridX + key.x * cell, gridY + key.y * cell,
-                            gridX + (key.x + 3) * cell, gridY + (key.y + 3) * cell, paint);
+                            gridX + (key.x + key.width()) * cell,
+                            gridY + (key.y + key.height()) * cell, paint);
                 }
             }
         }

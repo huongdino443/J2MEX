@@ -10,12 +10,47 @@ final class HostFiles {
     static final int EXPORT_LOG = 72;
     private static final String INSTALL_VERSION = "v6-runtime-trim-1";
     private static final String HOST_ASSETS_VERSION =
-            "v150-m3g-scope-visibility";
+			"v160-java5-frame-retry";
     static File log(Activity activity) {
+        File filesRoot = activity.getFilesDir();
         RuntimeSessionStore.Session active = RuntimeSessionStore.foreground(activity);
-        File root = active == null ? activity.getFilesDir()
-                : SessionLog.sessionDirectory(activity.getFilesDir(), active.id);
-        return new File(root, "latestlog.txt");
+        File selected = newestLog(null, new File(filesRoot, "latestlog.txt"));
+        if (active != null) {
+            selected = newestLog(selected, new File(
+                    SessionLog.sessionDirectory(filesRoot, active.id), "latestlog.txt"));
+        }
+        File sessionsRoot = new File(filesRoot, "runtime-sessions");
+        File[] sessionDirectories = sessionsRoot.listFiles(File::isDirectory);
+        if (sessionDirectories != null) {
+            for (File sessionDirectory : sessionDirectories) {
+                selected = newestLog(selected, new File(sessionDirectory, "latestlog.txt"));
+            }
+        }
+        if (selected != null) return selected;
+        File fallbackRoot = active == null ? filesRoot
+                : SessionLog.sessionDirectory(filesRoot, active.id);
+        return new File(fallbackRoot, "latestlog.txt");
+    }
+
+    private static File newestLog(File current, File candidate) {
+        if (candidate == null || !candidate.isFile() || candidate.length() == 0) return current;
+        if (current == null || candidate.lastModified() >= current.lastModified()) return candidate;
+        return current;
+    }
+
+    static void recordRuntimeSessionRoute(Activity activity,
+            RuntimeSessionStore.Session session, String action) {
+        if (session == null || !AppPreferences.debugLogsEnabled(activity)) return;
+        File root = SessionLog.sessionDirectory(activity.getFilesDir(), session.id);
+        try {
+            mkdir(root);
+            SessionLog.append(root, "[app-route] action=" + action
+                    + " session=" + session.id
+                    + " slot=" + session.slot
+                    + " at=" + System.currentTimeMillis());
+        } catch (IOException error) {
+            android.util.Log.w("J2MEX", "Cannot record runtime session route", error);
+        }
     }
     private static boolean markerMatches(File marker, String expected) throws IOException {
         return marker.isFile() && new String(readFile(marker), StandardCharsets.UTF_8).equals(expected);
@@ -152,7 +187,7 @@ final class HostFiles {
             File gamesRoot = null;
             try { gamesRoot = GameStorage.gamesDirectory(activity); }
             catch (IOException ignored) { }
-            File logRoot = log(activity).getParentFile();
+            File logRoot = latestLog.getParentFile();
             SessionLog.export(logRoot == null ? activity.getFilesDir() : logRoot,
                     gamesRoot, output);
         }

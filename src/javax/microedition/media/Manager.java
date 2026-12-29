@@ -46,7 +46,8 @@ public final class Manager
 if(AudioBridge.isAvailable() && Mobile.sound)
 {
 return new String[]{"audio/midi", "audio/sp-midi", "audio/x-wav",
-"audio/amr", "audio/mpeg", "audio/3gpp", "audio/mp4", "audio/ogg"};
+"audio/amr", "audio/mpeg", "audio/3gpp", "audio/mp4", "audio/ogg",
+"video/mp4", "video/3gpp", "video/webm"};
 }
 return new String[]{"audio/midi", "audio/x-wav", "audio/amr", "audio/mpeg"};
 	}

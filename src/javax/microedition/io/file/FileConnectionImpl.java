@@ -197,7 +197,8 @@ public final class FileConnectionImpl implements FileConnection
 	public boolean canWrite() throws IOException
 	{
 		checkOpen();
-		if ((mode & Connector.WRITE) == 0 || isRoot()) return false;
+		if ((mode & Connector.WRITE) == 0) return false;
+		if (isRoot()) return root.canWrite();
 		File target = file.exists() ? file : file.getParentFile();
 		return target != null && target.canWrite();
 	}

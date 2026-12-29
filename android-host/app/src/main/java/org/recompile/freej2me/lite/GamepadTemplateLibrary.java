@@ -17,6 +17,7 @@ final class GamepadTemplateLibrary {
     private static final String TAG = "J2MEXGamepads";
     private static final String PREFS = "j2mex_gamepad_templates";
     private static final String ITEMS = "items";
+    private static final String FILE = "gamepad-templates.json";
     private static final String[] BUILTIN_NAMES = {
             "Mẫu 1", "Mẫu 2", "Mẫu 3 (Joystick)"
     };
@@ -76,7 +77,8 @@ final class GamepadTemplateLibrary {
 
     static GamepadTemplate get(Context context, String id) {
         for (GamepadTemplate template : all(context)) {
-            if (template.id.equals(id)) return template;
+            if (template.id.equals(id))
+                return toFullScreenCoordinates(context, template);
         }
         GamepadTemplate fallback = new GamepadTemplate();
         fallback.id = "builtin:0";
@@ -129,22 +131,22 @@ final class GamepadTemplateLibrary {
         template.landscape.keys.addAll(defaultEditorKeys());
         anchorSample1(template.portrait, false);
         anchorSample1(template.landscape, true);
-        return template;
+        return toFullScreenCoordinates(context, template);
     }
 
     static String saveNew(Context context, GamepadTemplate template) throws Exception {
-        JSONArray items = stored(context);
+        JSONArray items = readStored(context);
         GamepadTemplate copy = template.copy();
         copy.id = "custom:" + UUID.randomUUID();
         copy.name = nextName(items);
         items.put(serialize(copy));
-        writeItems(context, items);
+        writeItems(items);
         return copy.id;
     }
 
     static void update(Context context, String id, GamepadTemplate template) throws Exception {
         if (!isCustom(id)) throw new IllegalArgumentException("Chỉ có thể sửa mẫu tùy chỉnh.");
-        JSONArray items = stored(context);
+        JSONArray items = readStored(context);
         boolean replaced = false;
         for (int index = 0; index < items.length(); index++) {
             JSONObject old = items.optJSONObject(index);
@@ -158,12 +160,12 @@ final class GamepadTemplateLibrary {
             }
         }
         if (!replaced) throw new IllegalArgumentException("Không tìm thấy mẫu gamepad cần sửa.");
-        writeItems(context, items);
+        writeItems(items);
     }
 
     static void delete(Context context, String id) throws Exception {
         if (!isCustom(id)) throw new IllegalArgumentException("Không thể xóa mẫu dựng sẵn.");
-        JSONArray oldItems = stored(context);
+        JSONArray oldItems = readStored(context);
         JSONArray nextItems = new JSONArray();
         boolean removed = false;
         for (int index = 0; index < oldItems.length(); index++) {
@@ -172,7 +174,7 @@ final class GamepadTemplateLibrary {
             else if (item != null) nextItems.put(item);
         }
         if (!removed) throw new IllegalArgumentException("Mẫu không còn tồn tại.");
-        writeItems(context, nextItems);
+        writeItems(nextItems);
         clearDeletedReferences(context, id);
     }
 
@@ -246,6 +248,117 @@ final class GamepadTemplateLibrary {
     static float gridCell(Context context, int width, int height, int columns, int rows) {
         return Math.min(Math.max(1, width - gridMargin(context, width) * 2f) / Math.max(1, columns),
                 Math.max(1, height - gridMargin(context, height) * 2f) / Math.max(1, rows));
+    }
+
+    static float gridCell(Context context, GamepadTemplate.Layout layout,
+            int width, int height) {
+        if (layout != null && layout.cellSizeRatio > 0f)
+            return Math.max(1f, layout.cellSizeRatio * Math.min(width, height));
+        return gridCell(context, width, height,
+                layout == null ? 6 : layout.columns,
+                layout == null ? 6 : layout.rows);
+    }
+
+    private static GamepadTemplate toFullScreenCoordinates(
+            Context context, GamepadTemplate source) {
+        if (source == null || !source.isCustom()
+                || GamepadTemplate.COORDINATE_MODE_FULLSCREEN.equals(source.coordinateMode))
+            return source;
+        GamepadTemplate result = source.copy();
+        int[] full = realDisplaySize(context);
+        int portraitWidth = Math.min(full[0], full[1]);
+        int portraitHeight = Math.max(full[0], full[1]);
+        if ("screen-aspect-v6-fullscreen".equals(source.coordinateMode)) {
+            alignLayoutToCompleteCells(context, result.portrait,
+                    portraitWidth, portraitHeight);
+            alignLayoutToCompleteCells(context, result.landscape,
+                    portraitHeight, portraitWidth);
+        } else {
+            expandLayoutToFullScreen(context, result.portrait,
+                    portraitWidth, portraitHeight);
+            expandLayoutToFullScreen(context, result.landscape,
+                    portraitHeight, portraitWidth);
+        }
+        result.coordinateMode = GamepadTemplate.COORDINATE_MODE_FULLSCREEN;
+        return result;
+    }
+
+    private static void alignLayoutToCompleteCells(Context context,
+            GamepadTemplate.Layout layout, int fullWidth, int fullHeight) {
+        if (layout == null) return;
+        int oldColumns = Math.max(6, layout.columns);
+        int oldRows = Math.max(6, layout.rows);
+        float cell = layout.cellSizeRatio > 0f
+                ? layout.cellSizeRatio * Math.min(fullWidth, fullHeight)
+                : gridCell(context, layout.screenWidth, layout.screenHeight,
+                        oldColumns, oldRows);
+        float oldOriginX = layout.gridOriginXRatio * fullWidth;
+        float oldOriginY = layout.gridOriginYRatio * fullHeight;
+        int shiftLeft = (int) Math.floor(oldOriginX / Math.max(1f, cell));
+        int shiftTop = (int) Math.floor(oldOriginY / Math.max(1f, cell));
+        float newOriginX = oldOriginX - shiftLeft * cell;
+        float newOriginY = oldOriginY - shiftTop * cell;
+        int newColumns = Math.max(6, (int) Math.floor(
+                (fullWidth - newOriginX) / Math.max(1f, cell) + .0001f));
+        int newRows = Math.max(6, (int) Math.floor(
+                (fullHeight - newOriginY) / Math.max(1f, cell) + .0001f));
+        for (GamepadTemplate.Key key : layout.keys) {
+            key.x = Math.max(0f, Math.min(newColumns - key.width(), key.x + shiftLeft));
+            key.y = Math.max(0f, Math.min(newRows - key.height(), key.y + shiftTop));
+        }
+        layout.columns = newColumns;
+        layout.rows = newRows;
+        layout.cellSizeRatio = cell / Math.max(1, Math.min(fullWidth, fullHeight));
+        layout.gridOriginXRatio = newOriginX / Math.max(1, fullWidth);
+        layout.gridOriginYRatio = newOriginY / Math.max(1, fullHeight);
+        layout.screenWidth = fullWidth;
+        layout.screenHeight = fullHeight;
+    }
+
+    private static void expandLayoutToFullScreen(Context context,
+            GamepadTemplate.Layout layout, int fullWidth, int fullHeight) {
+        if (layout == null) return;
+        int oldColumns = Math.max(6, layout.columns);
+        int oldRows = Math.max(6, layout.rows);
+        int[] contentSize = displaySize(context);
+        int oldWidth = layout.screenWidth > 0 ? layout.screenWidth
+                : fullWidth <= fullHeight
+                        ? Math.min(contentSize[0], contentSize[1])
+                        : Math.max(contentSize[0], contentSize[1]);
+        int oldHeight = layout.screenHeight > 0 ? layout.screenHeight
+                : fullWidth <= fullHeight
+                        ? Math.max(contentSize[0], contentSize[1])
+                        : Math.min(contentSize[0], contentSize[1]);
+        float oldCell = gridCell(context, oldWidth, oldHeight, oldColumns, oldRows);
+        float oldOriginX = (fullWidth - oldColumns * oldCell) / 2f;
+        float oldOriginY = (fullHeight - oldRows * oldCell) / 2f;
+        int extraLeft = oldOriginX > 0f
+                ? (int) Math.floor(oldOriginX / oldCell) : 0;
+        int extraTop = oldOriginY > 0f
+                ? (int) Math.floor(oldOriginY / oldCell) : 0;
+        float oldRight = oldOriginX + oldColumns * oldCell;
+        float oldBottom = oldOriginY + oldRows * oldCell;
+        int extraRight = oldRight < fullWidth
+                ? (int) Math.floor((fullWidth - oldRight) / oldCell) : 0;
+        int extraBottom = oldBottom < fullHeight
+                ? (int) Math.floor((fullHeight - oldBottom) / oldCell) : 0;
+        int newColumns = oldColumns + extraLeft + extraRight;
+        int newRows = oldRows + extraTop + extraBottom;
+        for (GamepadTemplate.Key key : layout.keys) {
+            key.x += extraLeft;
+            key.y += extraTop;
+            key.x = Math.max(0f, Math.min(newColumns - key.width(), key.x));
+            key.y = Math.max(0f, Math.min(newRows - key.height(), key.y));
+        }
+        layout.columns = newColumns;
+        layout.rows = newRows;
+        layout.cellSizeRatio = oldCell / Math.max(1, Math.min(fullWidth, fullHeight));
+        layout.gridOriginXRatio =
+                (oldOriginX - extraLeft * oldCell) / Math.max(1, fullWidth);
+        layout.gridOriginYRatio =
+                (oldOriginY - extraTop * oldCell) / Math.max(1, fullHeight);
+        layout.screenWidth = fullWidth;
+        layout.screenHeight = fullHeight;
     }
 
     static boolean free(GamepadTemplate.Layout layout, int targetIndex, float x, float y) {
@@ -347,25 +460,28 @@ final class GamepadTemplateLibrary {
 
     private static JSONArray stored(Context context) {
         try {
-            return new JSONArray(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                    .getString(ITEMS, "[]"));
+            return readStored(context);
         } catch (Exception error) {
             Log.e(TAG, "Invalid saved gamepad template list", error);
             return new JSONArray();
         }
     }
 
-    private static void writeItems(Context context, JSONArray items) {
-        if (!context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .putString(ITEMS, items.toString()).commit())
-            throw new IllegalStateException("Không thể lưu danh sách mẫu gamepad.");
+    /** Used before every change so an unreadable list is never overwritten. */
+    private static JSONArray readStored(Context context) throws Exception {
+        String json = SharedConfigStore.read(context, FILE, PREFS, ITEMS);
+        return new JSONArray(json == null ? "[]" : json);
+    }
+
+    private static void writeItems(JSONArray items) throws java.io.IOException {
+        SharedConfigStore.write(FILE, items.toString());
     }
 
     private static JSONObject serialize(GamepadTemplate template) throws Exception {
         JSONObject result = new JSONObject();
         result.put("id", template.id);
         result.put("name", template.name);
-        result.put("coordinateMode", "screen-aspect-v5");
+        result.put("coordinateMode", template.coordinateMode);
         writeLayout(result, "portrait", template.portrait);
         writeLayout(result, "landscape", template.landscape);
         return result;
@@ -377,6 +493,9 @@ final class GamepadTemplateLibrary {
         target.put(prefix + "Rows", layout.rows);
         target.put(prefix + "ScreenWidth", layout.screenWidth);
         target.put(prefix + "ScreenHeight", layout.screenHeight);
+        target.put(prefix + "CellSizeRatio", layout.cellSizeRatio);
+        target.put(prefix + "GridOriginXRatio", layout.gridOriginXRatio);
+        target.put(prefix + "GridOriginYRatio", layout.gridOriginYRatio);
         JSONArray keys = new JSONArray();
         for (GamepadTemplate.Key key : layout.keys) {
             JSONObject item = new JSONObject();
@@ -398,6 +517,7 @@ final class GamepadTemplateLibrary {
             GamepadTemplate result = new GamepadTemplate();
             result.id = source.getString("id");
             result.name = source.optString("name", "Mẫu tùy chỉnh");
+            result.coordinateMode = source.optString("coordinateMode", "screen-aspect-v5");
             if (source.optJSONArray("portrait") != null) {
                 result.portrait = parseLayout(source, "portrait");
                 result.landscape = parseLayout(source, "landscape");
@@ -422,6 +542,9 @@ final class GamepadTemplateLibrary {
         layout.rows = Math.max(6, source.optInt(prefix + "Rows", 6));
         layout.screenWidth = source.optInt(prefix + "ScreenWidth", 0);
         layout.screenHeight = source.optInt(prefix + "ScreenHeight", 0);
+        layout.cellSizeRatio = (float) source.optDouble(prefix + "CellSizeRatio", 0);
+        layout.gridOriginXRatio = (float) source.optDouble(prefix + "GridOriginXRatio", 0);
+        layout.gridOriginYRatio = (float) source.optDouble(prefix + "GridOriginYRatio", 0);
         JSONArray keys = source.getJSONArray(prefix);
         for (int index = 0; index < keys.length(); index++) {
             JSONObject item = keys.optJSONObject(index);

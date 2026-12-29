@@ -4,11 +4,11 @@
 package javax.microedition.io;
 
 import java.io.IOException;
-import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.security.cert.X509Certificate;
+import org.recompile.mobile.MemoryEditorGuard;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLPeerUnverifiedException;
 import javax.net.ssl.SSLSession;
@@ -20,12 +20,13 @@ final class SecureConnectionImpl extends SocketConnectionImpl implements SecureC
     private final SecurityInfo securityInfo;
 
     SecureConnectionImpl(String name, int mode, boolean timeouts) throws IOException {
-        this(openSocket(name, timeouts), mode);
+        this(openSocket(name, timeouts), mode, name);
     }
 
-    private SecureConnectionImpl(SSLSocket socket, int mode) {
+    private SecureConnectionImpl(SSLSocket socket, int mode, String name) throws IOException {
         super(socket, mode);
         securityInfo = securityInfo(socket.getSession());
+        MemoryEditorGuard.registerConnection(name, this);
     }
 
     public SecurityInfo getSecurityInfo() {
@@ -49,10 +50,10 @@ final class SecureConnectionImpl extends SocketConnectionImpl implements SecureC
             throw new ConnectionNotFoundException("Expected ssl://host[:port]: " + name);
         }
 
-        Socket transport = new Socket();
+        Socket transport = null;
         SSLSocket secure = null;
         try {
-            transport.connect(new InetSocketAddress(host, port), timeouts ? 15000 : 0);
+            transport = ProxyConnector.openSocket(host, port, timeouts);
             SSLSocketFactory factory = (SSLSocketFactory) SSLSocketFactory.getDefault();
             secure = (SSLSocket) factory.createSocket(transport, host, port, true);
 
@@ -71,7 +72,7 @@ final class SecureConnectionImpl extends SocketConnectionImpl implements SecureC
                     + error.getClass().getSimpleName() + ": " + error.getMessage());
             try {
                 if (secure != null) secure.close();
-                else transport.close();
+                else if (transport != null) transport.close();
             } catch (IOException closeError) {
                 error.addSuppressed(closeError);
             }

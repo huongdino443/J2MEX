@@ -47,6 +47,7 @@ public final class AudioBridge {
     public static final int TONE = AudioProtocol.TONE;
     public static final int MIDI_CHANNEL_VOLUME = AudioProtocol.MIDI_CHANNEL_VOLUME;
     public static final int TONE_SEQUENCE = AudioProtocol.TONE_SEQUENCE;
+    public static final int VIDEO_CONTROL = AudioProtocol.VIDEO_CONTROL;
 
     public static final int PREPARED = AudioProtocol.PREPARED;
     public static final int STARTED = AudioProtocol.STARTED;
@@ -54,6 +55,7 @@ public final class AudioBridge {
     public static final int COMPLETED = AudioProtocol.COMPLETED;
     public static final int ERROR = AudioProtocol.ERROR;
     public static final int SEEK_COMPLETE = AudioProtocol.SEEK_COMPLETE;
+    public static final int VIDEO_SIZE = AudioProtocol.VIDEO_SIZE;
 
     private static final long MAX_AUDIO_BYTES = 32L * 1024L * 1024L;
     private static final AtomicInteger nextId = new AtomicInteger(1);
@@ -185,6 +187,7 @@ public final class AudioBridge {
             case COMPLETED: return "completed";
             case ERROR: return "error";
             case SEEK_COMPLETE: return "seek-complete";
+            case VIDEO_SIZE: return "video-size";
             default: return "event-" + event;
         }
     }
@@ -294,6 +297,9 @@ public final class AudioBridge {
     private static String extensionFor(String type) {
         if (type == null) return ".media";
         String normalized = type.toLowerCase(java.util.Locale.ROOT);
+        if (normalized.startsWith("video/") && normalized.contains("3gpp")) return ".3gp";
+        if (normalized.startsWith("video/") && normalized.contains("webm")) return ".webm";
+        if (normalized.startsWith("video/")) return ".mp4";
         if (normalized.contains("midi") || normalized.contains("sp-midi")) return ".mid";
         if (normalized.contains("wav")) return ".wav";
         if (normalized.contains("amr")) return ".amr";
@@ -354,6 +360,17 @@ public final class AudioBridge {
             complete.delete();
             System.err.println("Cannot send MMAPI tone sequence: " + error);
         }
+    }
+
+    public static void videoControl(int playerId, int mode, int x, int y, int width,
+            int height, int canvasWidth, int canvasHeight, boolean fullScreen,
+            boolean visible) {
+        String modeName = mode == 0 ? "none"
+                : mode == javax.microedition.media.control.VideoControl.USE_DIRECT_VIDEO
+                        ? "direct" : "unsupported";
+        String state = x + "," + y + "," + width + "," + height + ","
+                + canvasWidth + "," + canvasHeight + "," + fullScreen + "," + visible;
+        send(VIDEO_CONTROL, playerId, modeName, state, 0L, 0, 0);
     }
 
     private static void send(int action, int playerId, String text, String extra,

@@ -42,7 +42,9 @@ float filteredGridBorder(float guestPixel, float footprint) {
     // Integrate both harmonics over one output pixel.
     float x = PI * footprint;
     float first = x < 0.001 ? 1.0 : sin(x) / x;
-    float phase = cos(TWO_PI * (guestPixel - 0.75));
+    // Put the border peak on the logical-pixel boundary; fragment centers then
+    // receive the same attenuation from both sides of the pixel cell.
+    float phase = cos(TWO_PI * guestPixel);
     float average = 0.375 + 0.5 * first * phase
         + 0.125 * first * cos(x) * (2.0 * phase * phase - 1.0);
     float visibility = clamp(2.0 * (1.0 - footprint), 0.0, 1.0);

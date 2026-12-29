@@ -12,7 +12,9 @@ public final class RuntimeCommandIdSmoke {
             BluetoothProtocol.ENGINE_EVENT,
             RuntimeHostProtocol.SET_RENDERING_ENABLED,
             RuntimeHostProtocol.REQUEST_HOTSPOT_MEMORY,
-            FramebufferProtocol.FRAME_ACK_COMMAND
+            FramebufferProtocol.FRAME_ACK_COMMAND,
+            RuntimeHostProtocol.PHYSICAL_KEY_PRESSED,
+            RuntimeHostProtocol.PHYSICAL_KEY_RELEASED
     };
 
     private static final String[] COMMAND_NAMES = {
@@ -20,7 +22,8 @@ public final class RuntimeCommandIdSmoke {
             "text-update", "reserved-7", "text-cancel", "stop", "back",
             "native-ui", "text-submit", "audio-event", "refresh-rate",
             "set-speed", "memory-editor", "bluetooth-response", "bluetooth-event",
-            "set-rendering", "request-hotspot-memory", "frame-ack"
+            "set-rendering", "request-hotspot-memory", "frame-ack",
+            "physical-key-down", "physical-key-up"
     };
 
     public static void main(String[] args) {

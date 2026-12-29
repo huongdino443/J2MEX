@@ -281,6 +281,8 @@ final class GamepadControlView extends View {
         resetJoystickGeometry();
         if (width <= 0 || height <= 0 || template == null) return;
         isLandscape = width > height;
+        boolean fullScreenCustom = template.builtinIndex < 0
+                && GamepadTemplate.COORDINATE_MODE_FULLSCREEN.equals(template.coordinateMode);
         int safeLeft = Math.min(safeInsetLeft, Math.max(0, width - 1));
         int safeTop = Math.min(safeInsetTop, Math.max(0, height - 1));
         int safeRight = Math.min(safeInsetRight,
@@ -292,6 +294,8 @@ final class GamepadControlView extends View {
         if (template.builtinIndex >= 0) {
             layoutBuiltin(safeWidth, safeHeight, template.builtinIndex);
             offsetPlacedKeys(safeLeft, safeTop);
+        } else if (fullScreenCustom) {
+            layoutCustom(width, height, template.layout(isLandscape), 0, 0);
         } else {
             layoutCustom(safeWidth, safeHeight, template.layout(isLandscape),
                     safeLeft, safeTop);
@@ -500,26 +504,30 @@ final class GamepadControlView extends View {
     private void layoutCustom(int width, int height, GamepadTemplate.Layout layout,
             int safeOffsetX, int safeOffsetY) {
         if (layout == null || layout.keys.isEmpty()) return;
-        int[] display = GamepadTemplateLibrary.displaySize(getContext());
+        boolean fullScreenCoordinates = template != null
+                && GamepadTemplate.COORDINATE_MODE_FULLSCREEN.equals(template.coordinateMode);
+        int[] display = fullScreenCoordinates
+                ? GamepadTemplateLibrary.realDisplaySize(getContext())
+                : GamepadTemplateLibrary.displaySize(getContext());
         int realWidth;
         int realHeight;
         if (width <= height) {
             realWidth = Math.min(display[0], display[1])
-                    - safeInsetLeft - safeInsetRight;
+                    - (fullScreenCoordinates ? 0 : safeInsetLeft + safeInsetRight);
             realHeight = Math.max(display[0], display[1])
-                    - safeInsetTop - safeInsetBottom;
+                    - (fullScreenCoordinates ? 0 : safeInsetTop + safeInsetBottom);
         } else {
             realWidth = Math.max(display[0], display[1])
-                    - safeInsetLeft - safeInsetRight;
+                    - (fullScreenCoordinates ? 0 : safeInsetLeft + safeInsetRight);
             realHeight = Math.min(display[0], display[1])
-                    - safeInsetTop - safeInsetBottom;
+                    - (fullScreenCoordinates ? 0 : safeInsetTop + safeInsetBottom);
         }
         realWidth = Math.max(1, realWidth);
         realHeight = Math.max(1, realHeight);
         realWidth = Math.max(realWidth, width);
         realHeight = Math.max(realHeight, height);
-        float cell = GamepadTemplateLibrary.gridCell(getContext(), realWidth, realHeight,
-                layout.columns, layout.rows);
+        float cell = GamepadTemplateLibrary.gridCell(
+                getContext(), layout, realWidth, realHeight);
         int min = Math.min(realWidth, realHeight);
         float gap = GamepadTemplateLibrary.gridGap(getContext(), min);
         int[] location = new int[2];
@@ -537,8 +545,12 @@ final class GamepadControlView extends View {
             }
         }
         location[1] -= coordinateOriginTopInset;
-        float gridX = (width - layout.columns * cell) / 2f + safeOffsetX - location[0];
-        float gridY = (height - layout.rows * cell) / 2f + safeOffsetY - location[1];
+        float gridX = fullScreenCoordinates
+                ? layout.gridOriginXRatio * realWidth + safeOffsetX - location[0]
+                : (width - layout.columns * cell) / 2f + safeOffsetX - location[0];
+        float gridY = fullScreenCoordinates
+                ? layout.gridOriginYRatio * realHeight + safeOffsetY - location[1]
+                : (height - layout.rows * cell) / 2f + safeOffsetY - location[1];
         for (GamepadTemplate.Key key : layout.keys) {
             float left = Math.round(gridX + key.x * cell) + Math.max(0, Math.round(gap / 2f));
             float top = Math.round(gridY + key.y * cell) + Math.max(0, Math.round(gap / 2f));

@@ -53,6 +53,7 @@ final class GameSettings {
     int filterMode = FILTER_CRT_GRID;
     String gamepadLayoutId = "builtin:0";
     String physicalKeyMappings = "";
+    String networkProfileId = "direct";
 
     static GameSettings load(Context context, File jar) {
         if (jar == null) return new GameSettings();
@@ -85,6 +86,7 @@ final class GameSettings {
                 booleanProperty(preferences, "crt_filter_enabled", true));
         settings.gamepadLayoutId = preferences.getProperty("gamepad_layout_id", "builtin:0");
         settings.physicalKeyMappings = preferences.getProperty("physical_key_mappings", "");
+        settings.networkProfileId = preferences.getProperty("network_profile_id", "direct");
         return settings;
     }
 
@@ -110,10 +112,22 @@ final class GameSettings {
         values.setProperty("filter_mode", filterModeName(filterMode));
         values.remove("crt_filter_enabled");
         values.setProperty("gamepad_layout_id", gamepadLayoutId);
+        values.setProperty("network_profile_id",
+                networkProfileId == null ? "direct" : networkProfileId);
         if (physicalKeyMappings == null || physicalKeyMappings.isEmpty())
             values.remove("physical_key_mappings");
         else values.setProperty("physical_key_mappings", physicalKeyMappings);
+        values.remove("separate_physical_keypad_directions");
+        values.remove("split_dpad_and_analog");
+        values.remove("analog_stick_mappings");
         return writePreferences(jar, values);
+    }
+
+    /** False until this game's settings were saved or it was launched. */
+    static boolean isConfigured(Context context, File jar) {
+        Properties values = readPreferences(context, jar);
+        return values.containsKey("canvas_width")
+                || booleanProperty(values, "launched_once", false);
     }
 
     static boolean hasLaunched(Context context, File jar) {

@@ -53,6 +53,16 @@ public final class FileConnectionSmoke {
                 "shared root uses the Storage volume name");
         check(!roots.hasMoreElements(), "only configured roots are exposed");
         File storageRoot = new File(temp, "jsr75-files");
+        FileConnection privateRoot = (FileConnection) Connector.open(
+                ROOT_URL, Connector.READ_WRITE);
+        check(privateRoot.canWrite(),
+                "writable private volume root reports child-write capability");
+        privateRoot.close();
+        FileConnection sharedRootConnection = (FileConnection) Connector.open(
+                "file:///Storage/", Connector.READ_WRITE);
+        check(sharedRootConnection.canWrite(),
+                "writable shared volume root reports child-write capability");
+        sharedRootConnection.close();
 
         FileConnection directory = (FileConnection) Connector.open(
                 ROOT_URL + "sjolani/", Connector.READ_WRITE);

@@ -124,6 +124,11 @@ javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
     -d build/memory-editor-test/test-classes tools/ManagedMemoryEditorSmoke.java
 java -cp app/src/main/assets/engine.jar:build/memory-editor-test/test-classes \
     org.recompile.mobile.ManagedMemoryEditorSmoke build/memory-editor-test/fixture-classes
+mkdir -p build/memory-editor-socket-test
+javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
+    -d build/memory-editor-socket-test tools/MemoryEditorSocketDisconnectSmoke.java
+java -cp app/src/main/assets/engine.jar:build/memory-editor-socket-test \
+    javax.microedition.io.MemoryEditorSocketDisconnectSmoke
 rm -rf build/bridge build/bluetooth-diagnostic
 mkdir -p build/bridge build/bluetooth-diagnostic ../generated-artifacts
 javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
@@ -333,6 +338,11 @@ java -Xverify:all -Djava.awt.headless=true \
     -cp app/src/main/assets/engine.jar:build/legacy-class-literal-test \
     org.recompile.mobile.InvalidInterfaceModifiersSmoke
 javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
+    -d build/legacy-class-literal-test tools/InvalidLineNumberTableSmoke.java
+java -Xverify:all -Djava.awt.headless=true \
+    -cp app/src/main/assets/engine.jar:build/legacy-class-literal-test \
+    org.recompile.mobile.InvalidLineNumberTableSmoke
+javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
     -d build/fileconnection-test tools/FileConnectionSmoke.java
 if [ -n "${PVTK_FILE_TEST_JAR:-}" ]; then
     java -Djava.awt.headless=true -cp app/src/main/assets/engine.jar:build/fileconnection-test \
@@ -412,6 +422,12 @@ java -cp app/src/main/assets/engine.jar:build/sms-test SmsConnectionSmoke
 javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
     -d build/network-test tools/NetworkConnectorSmoke.java
 java -cp app/src/main/assets/engine.jar:build/network-test NetworkConnectorSmoke
+javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
+    -d build/network-test tools/ProxyConnectorSmoke.java
+java -cp app/src/main/assets/engine.jar:build/network-test \
+    javax.microedition.io.ProxyConnectorSmoke socks5
+java -cp app/src/main/assets/engine.jar:build/network-test \
+    javax.microedition.io.ProxyConnectorSmoke http
 if [ -n "${SECURE_CONNECTION_TEST_URL:-}" ]; then
     javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
         -d build/network-test tools/SecureConnectionSmoke.java
@@ -475,6 +491,12 @@ javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
 java -Djava.awt.headless=true -cp app/src/main/assets/engine.jar:build/clone-restart-test CloneRestartSmoke
 javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
     -d build/canvas-visibility-test tools/CanvasVisibilitySmoke.java tools/CanvasReentrancySmoke.java
+mkdir -p build/startup-paint-barrier-test
+javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
+    -d build/startup-paint-barrier-test tools/MIDletStartupPaintBarrierSmoke.java
+java -Djava.awt.headless=true \
+    -cp app/src/main/assets/engine.jar:build/startup-paint-barrier-test \
+    MIDletStartupPaintBarrierSmoke
 java -cp app/src/main/assets/engine.jar:build/canvas-visibility-test CanvasVisibilitySmoke
 java -Djava.awt.headless=true -cp app/src/main/assets/engine.jar:build/canvas-visibility-test CanvasReentrancySmoke
 javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \

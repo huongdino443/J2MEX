@@ -70,6 +70,8 @@ private boolean cloneDisplayIsolation;
 private CloneClassSpace cloneClassSpace;
 private final GameResourceCompatibility resourceCompatibility;
 private final boolean traceEnvironmentAssetFailures;
+private final HashMap<String, GameClassInfo> gameClassInfoCache =
+		new HashMap<String, GameClassInfo>();
 
 	private Class<?> mainClass;
 	private MIDlet mainInst;
@@ -284,6 +286,10 @@ private static String throwableTypes(Throwable error)
 
 	public void start() throws MIDletStateChangeException
 	{
+		final long startupStartedNanos = System.nanoTime();
+		MobilePlatform startupPlatform = Mobile.getPlatform();
+		if (startupPlatform != null)
+			startupPlatform.beginMIDletStartupTiming(startupStartedNanos);
 		Method start = null;
 
 		try
@@ -296,6 +302,8 @@ private static String throwableTypes(Throwable error)
 
 			MIDlet.initAppProperties(properties);
 			mainInst = (MIDlet)constructor.newInstance();
+			System.out.println("[startup-timing] phase=midlet-constructed elapsedMs="
+					+ ((System.nanoTime() - startupStartedNanos) / 1_000_000L));
 		}
 		catch (Exception e)
 		{
@@ -335,6 +343,10 @@ private static String throwableTypes(Throwable error)
 			return;
 		}
 
+		Display startupDisplay = Mobile.getDisplay();
+		if (startupDisplay != null) startupDisplay.beginMIDletStartup();
+		System.out.println("[startup-timing] phase=before-startApp elapsedMs="
+				+ ((System.nanoTime() - startupStartedNanos) / 1_000_000L));
 		try
 		{
 			start.invoke(mainInst);
@@ -343,6 +355,12 @@ private static String throwableTypes(Throwable error)
 		{
 			e.printStackTrace();
 			System.exit(0);
+		}
+		finally
+		{
+			if (startupDisplay != null) startupDisplay.endMIDletStartup();
+			System.out.println("[startup-timing] phase=startApp-return elapsedMs="
+					+ ((System.nanoTime() - startupStartedNanos) / 1_000_000L));
 		}
 	}
 
@@ -986,21 +1004,28 @@ catch(ArrayIndexOutOfBoundsException frameError)
 {
 // The bundled legacy ASM reader can reject valid Java 6 StackMapTable frames.
 // Preserve the fast path for every class it can already adapt, and only retry
-// this older class-file version without frames after the frame parser fails.
-if(bytecode.length < 8 || (((bytecode[6] & 0xff) << 8) | (bytecode[7] & 0xff)) != Opcodes.V1_6)
+			// Java 5/6 classes without frames after the frame parser fails.
+			if (!mayRetryWithoutStackMapFrames(bytecode))
 {
 throw(frameError);
 }
-System.out.println("MIDletLoader: retrying Java 6 class without StackMapTable frames: " + bytecodeClassName);
+			System.out.println("MIDletLoader: retrying legacy class without StackMapTable frames: " + bytecodeClassName);
 return instrument(bytecode, bytecodeClassName, ClassReader.SKIP_FRAMES);
 }
 }
+
+	private static boolean mayRetryWithoutStackMapFrames(byte[] bytecode)
+	{
+		if (bytecode == null || bytecode.length < 8) return false;
+		int majorVersion = ((bytecode[6] & 0xff) << 8) | (bytecode[7] & 0xff);
+		return majorVersion == Opcodes.V1_5 || majorVersion == Opcodes.V1_6;
+	}
 
 private byte[] instrumentMemoryClassInitializer(byte[] bytecode, String bytecodeClassName)
 throws Exception
 {
 ClassReader reader = new ClassReader(bytecode);
-ClassWriter writer = new ClassWriter(0);
+ClassWriter writer = new GameClassWriter(0);
 ClassVisitor visitor = new ClassAdapter(writer)
 {
 public MethodVisitor visitMethod(final int access, final String name, final String desc,
@@ -1035,10 +1060,174 @@ return writer.toByteArray();
 private byte[] instrument(byte[] bytecode, String bytecodeClassName, int readerFlags) throws Exception
 {
 ClassReader reader = new ClassReader(bytecode);
-		ClassWriter writer = new ClassWriter(0);
+		ClassWriter writer = new GameClassWriter(0);
 		ClassVisitor visitor = new ASMVisitor(writer, bytecodeClassName);
 reader.accept(visitor, readerFlags);
 		return writer.toByteArray();
+	}
+
+	/**
+	 * Recomputes stack frames from the current MIDlet JAR instead of the host
+	 * class path. ASM's default ClassWriter cannot see sibling game classes.
+	 */
+	private final class GameClassWriter extends ClassWriter
+	{
+		GameClassWriter(int flags)
+		{
+			super(flags);
+		}
+
+		protected ClassWriter newFrameRecomputeWriter()
+		{
+			return new GameClassWriter(COMPUTE_FRAMES);
+		}
+
+		protected String getCommonSuperClass(String type1, String type2)
+		{
+			if (type1.equals(type2)) return type1;
+			if (type1.startsWith("[") || type2.startsWith("["))
+				return commonArrayType(type1, type2);
+			if (isAssignableFrom(type1, type2, new HashSet<String>())) return type1;
+			if (isAssignableFrom(type2, type1, new HashSet<String>())) return type2;
+
+			GameClassInfo first = gameClassInfo(type1);
+			GameClassInfo second = gameClassInfo(type2);
+			if (first == null || second == null || first.isInterface || second.isInterface)
+				return "java/lang/Object";
+
+			String candidate = first.superName;
+			HashSet<String> seen = new HashSet<String>();
+			while (candidate != null && seen.add(candidate))
+			{
+				if (isAssignableFrom(candidate, type2, new HashSet<String>()))
+					return candidate;
+				GameClassInfo parent = gameClassInfo(candidate);
+				candidate = parent == null ? null : parent.superName;
+			}
+			return "java/lang/Object";
+		}
+
+		private String commonArrayType(String type1, String type2)
+		{
+			if (type1.equals(type2)) return type1;
+			if (!type1.startsWith("[") || !type2.startsWith("["))
+				return "java/lang/Object";
+			try
+			{
+				Class<?> first = Class.forName(type1.replace('/', '.'),
+						false, MIDletLoader.this.getParent());
+				Class<?> second = Class.forName(type2.replace('/', '.'),
+						false, MIDletLoader.this.getParent());
+				if (first.isAssignableFrom(second)) return type1;
+				if (second.isAssignableFrom(first)) return type2;
+			}
+			catch (Throwable unavailableArrayComponent)
+			{
+				// The common Object supertype is safe when game array components
+				// are not visible through the parent class loader.
+			}
+			return "java/lang/Object";
+		}
+
+		private boolean isAssignableFrom(String target, String source, Set<String> visited)
+		{
+			if (target.equals(source) || "java/lang/Object".equals(target)) return true;
+			if (!visited.add(source)) return false;
+			GameClassInfo info = gameClassInfo(source);
+			if (info == null) return false;
+			if (info.superName != null
+					&& isAssignableFrom(target, info.superName, visited)) return true;
+			for (String implemented : info.interfaces)
+			{
+				if (isAssignableFrom(target, implemented, visited)) return true;
+			}
+			return false;
+		}
+
+		private GameClassInfo gameClassInfo(String internalName)
+		{
+			return MIDletLoader.this.resolveGameClassInfo(internalName);
+		}
+	}
+
+	private synchronized GameClassInfo resolveGameClassInfo(String internalName)
+	{
+		if (internalName == null) return null;
+		if (gameClassInfoCache.containsKey(internalName))
+			return gameClassInfoCache.get(internalName);
+		GameClassInfo info = null;
+		String resourceName = internalName + ".class";
+		try
+		{
+			URL gameResource = findResource(resourceName);
+			if (gameResource != null)
+			{
+				try (InputStream stream = gameResource.openStream())
+				{
+					ClassReader reader = new ClassReader(stream);
+					info = new GameClassInfo(reader.getSuperName(),
+							reader.getInterfaces(),
+							(reader.getAccess() & Opcodes.ACC_INTERFACE) != 0);
+				}
+			}
+			else
+			{
+				ClassLoader parent = getParent();
+				try
+				{
+					Class<?> parentClass = Class.forName(
+							internalName.replace('/', '.'), false, parent);
+					Class<?> parentSuper = parentClass.getSuperclass();
+					Class<?>[] parentInterfaces = parentClass.getInterfaces();
+					String[] interfaceNames = new String[parentInterfaces.length];
+					for (int index = 0; index < parentInterfaces.length; index++)
+					{
+						interfaceNames[index] =
+								parentInterfaces[index].getName().replace('.', '/');
+					}
+					info = new GameClassInfo(parentSuper == null ? null
+							: parentSuper.getName().replace('.', '/'), interfaceNames,
+							parentClass.isInterface());
+				}
+				catch (Throwable notVisibleFromParent)
+				{
+					InputStream stream = parent == null
+							? ClassLoader.getSystemResourceAsStream(resourceName)
+							: parent.getResourceAsStream(resourceName);
+					if (stream != null)
+					{
+						try (InputStream input = stream)
+						{
+							ClassReader reader = new ClassReader(input);
+							info = new GameClassInfo(reader.getSuperName(),
+									reader.getInterfaces(),
+									(reader.getAccess() & Opcodes.ACC_INTERFACE) != 0);
+						}
+					}
+				}
+			}
+		}
+		catch (Exception unavailableClass)
+		{
+			System.out.println("MIDletLoader: hierarchy metadata unavailable for "
+					+ internalName + ": " + unavailableClass.getClass().getSimpleName());
+		}
+		gameClassInfoCache.put(internalName, info);
+		return info;
+	}
+
+	private static final class GameClassInfo
+	{
+		final String superName;
+		final String[] interfaces;
+		final boolean isInterface;
+
+		GameClassInfo(String superName, String[] interfaces, boolean isInterface)
+		{
+			this.superName = superName;
+			this.interfaces = interfaces == null ? new String[0] : interfaces;
+			this.isInterface = isInterface;
+		}
 	}
 
 	private byte[] instrumentCaughtExceptions(byte[] bytecode, String bytecodeClassName) throws Exception
@@ -1049,12 +1238,11 @@ reader.accept(visitor, readerFlags);
 		}
 		catch(ArrayIndexOutOfBoundsException frameError)
 		{
-			if(bytecode.length < 8
-				|| (((bytecode[6] & 0xff) << 8) | (bytecode[7] & 0xff)) != Opcodes.V1_6)
+			if(!mayRetryWithoutStackMapFrames(bytecode))
 			{
 				throw frameError;
 			}
-			System.out.println("MIDletLoader: retrying Java 6 exception trace without StackMapTable: "
+			System.out.println("MIDletLoader: retrying legacy exception trace without StackMapTable: "
 				+ bytecodeClassName);
 			return instrument(bytecode, bytecodeClassName, ClassReader.SKIP_FRAMES);
 		}

@@ -28,6 +28,7 @@ import eightbitlab.com.blurview.BlurTarget;
 import eightbitlab.com.blurview.BlurView;
 import eightbitlab.com.blurview.BlurViewFacade;
 import java.util.ArrayList;
+import java.util.WeakHashMap;
 /** App-styled popup and progress surfaces for update checks and downloads. */
 final class AppUpdatePopup {
     private static final int COLOR_SURFACE = 0xFF192434;
@@ -35,8 +36,57 @@ final class AppUpdatePopup {
     private static final int COLOR_MUTED = 0x80FFFFFF;
     private static final int COLOR_ACCENT = 0xFFB9C3FF;
     private static final int COLOR_BORDER = 0xFF3D4A5E;
+    private static final WeakHashMap<Activity, ActivePopup> ACTIVE_POPUPS = new WeakHashMap<>();
 
     private AppUpdatePopup() {}
+
+    private static final class ActivePopup {
+        final PopupWindow window;
+        final View panel;
+        final ScrollView scroll;
+
+        ActivePopup(PopupWindow window, View panel, ScrollView scroll) {
+            this.window = window;
+            this.panel = panel;
+            this.scroll = scroll;
+        }
+    }
+
+    static void onConfigurationChanged(Activity activity) {
+        ActivePopup active = ACTIVE_POPUPS.get(activity);
+        if (active == null || activity.isFinishing() || activity.isDestroyed()) return;
+        View contentRoot = activity.findViewById(android.R.id.content);
+        if (contentRoot == null) return;
+        runAfterNextLayout(contentRoot, () -> {
+            if (ACTIVE_POPUPS.get(activity) != active || !active.window.isShowing()
+                    || activity.isFinishing() || activity.isDestroyed()) return;
+            int popupWidth = AppPopupViewport.popupWidth(activity);
+            if (active.scroll != null) {
+                AppPopupViewport.fitScrollView(activity, active.panel, active.scroll,
+                        popupWidth, AppPopupViewport.availableHeight(activity), 0);
+            }
+            active.window.update(0, AppPopupViewport.verticalCenterOffset(activity),
+                    popupWidth, ViewGroup.LayoutParams.WRAP_CONTENT);
+        });
+    }
+
+    private static void runAfterNextLayout(View view, Runnable action) {
+        android.view.ViewTreeObserver observer = view.getViewTreeObserver();
+        if (!observer.isAlive()) {
+            view.post(action);
+            return;
+        }
+        android.view.ViewTreeObserver.OnPreDrawListener[] listener =
+                new android.view.ViewTreeObserver.OnPreDrawListener[1];
+        listener[0] = () -> {
+            android.view.ViewTreeObserver current = view.getViewTreeObserver();
+            if (current.isAlive()) current.removeOnPreDrawListener(listener[0]);
+            view.post(action);
+            return true;
+        };
+        observer.addOnPreDrawListener(listener[0]);
+        view.requestLayout();
+    }
 
     static final class Action {
         final String label;
@@ -152,19 +202,11 @@ final class AppUpdatePopup {
 
     static void showResultMessage(Activity activity, String title, String message,
             boolean scrollable, boolean dismissOnOutside, Action... actions) {
-        showMessage(activity, title, message, scrollable, dismissOnOutside, false,
-                AppPopupDimensions.UPDATE_RESULT_FOOTER_GAP_DP, true, actions);
+        showMessage(activity, title, message, scrollable, dismissOnOutside, false, actions);
     }
 
     private static void showMessage(Activity activity, String title, String message,
             boolean scrollable, boolean dismissOnOutside, boolean markdown, Action... actions) {
-        showMessage(activity, title, message, scrollable, dismissOnOutside, markdown,
-                AppPopupDimensions.CONTENT_POPUP_FOOTER_GAP_DP, false, actions);
-    }
-
-    private static void showMessage(Activity activity, String title, String message,
-            boolean scrollable, boolean dismissOnOutside, boolean markdown,
-            int footerGapDp, boolean alignSingleActionEnd, Action... actions) {
         if (activity.isFinishing() || activity.isDestroyed()) return;
         LinearLayout panel = modalPanel(activity, title);
         addMessageBody(activity, panel, message, scrollable, markdown);
@@ -175,59 +217,60 @@ final class AppUpdatePopup {
 
         ArrayList<TextView> buttons = new ArrayList<>(actions.length);
         if (actions.length > 0) {
-            LinearLayout actionRow = new LinearLayout(activity);
-            actionRow.setOrientation(LinearLayout.HORIZONTAL);
-            actionRow.setGravity(Gravity.CENTER_VERTICAL);
-            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    dp(activity, AppPopupDimensions.CONTENT_POPUP_FOOTER_HEIGHT_DP));
-            rowParams.topMargin = dp(activity, footerGapDp);
-            panel.addView(actionRow, rowParams);
             if (actions.length == 1) {
-                if (alignSingleActionEnd)
-                    actionRow.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
                 TextView button = actionButton(activity, actions[0].label, actions[0].accent);
-                button.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-                actionRow.addView(button, new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                AppPopupFooter.add(activity, panel, null, null, button);
                 buttons.add(button);
-            } else if (actions.length == 3) {
+            } else if (actions.length == 2) {
                 TextView cancel = actionButton(activity, actions[0].label, actions[0].accent);
-                cancel.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-                actionRow.addView(cancel, new LinearLayout.LayoutParams(
-                        0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+                TextView primary = actionButton(activity, actions[1].label, actions[1].accent);
+                AppPopupFooter.add(activity, panel, null, cancel, primary);
                 buttons.add(cancel);
-
-                LinearLayout rightActions = new LinearLayout(activity);
-                rightActions.setOrientation(LinearLayout.HORIZONTAL);
-                rightActions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-                actionRow.addView(rightActions, new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT));
-                for (int i = 1; i < actions.length; i++) {
-                    Action action = actions[i];
-                    TextView button = actionButton(activity, action.label, action.accent);
-                    button.setGravity(Gravity.CENTER);
-                    LinearLayout.LayoutParams buttonParams = new LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT);
-                    if (i > 1)
-                        buttonParams.leftMargin = dp(activity, AppPopupDimensions.SPACE_2_DP);
-                    rightActions.addView(button, buttonParams);
-                    buttons.add(button);
-                }
+                buttons.add(primary);
+            } else if (actions.length == 3) {
+                TextView left = actionButton(activity, actions[0].label, actions[0].accent);
+                TextView cancel = actionButton(activity, actions[1].label, actions[1].accent);
+                TextView primary = actionButton(activity, actions[2].label, actions[2].accent);
+                AppPopupFooter.add(activity, panel, left, cancel, primary);
+                buttons.add(left);
+                buttons.add(cancel);
+                buttons.add(primary);
             } else {
+                LinearLayout actionRow = new LinearLayout(activity);
+                actionRow.setOrientation(LinearLayout.HORIZONTAL);
+                actionRow.setGravity(Gravity.CENTER_VERTICAL);
+                LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        dp(activity, AppPopupDimensions.FOOTER_HEIGHT_DP));
+                rowParams.topMargin = dp(activity,
+                        AppPopupDimensions.FOOTER_TOP_GAP_DP);
+                rowParams.leftMargin = dp(activity,
+                        AppPopupDimensions.FOOTER_EDGE_CLEARANCE_DP) - panel.getPaddingLeft();
+                rowParams.rightMargin = dp(activity,
+                        AppPopupDimensions.FOOTER_EDGE_CLEARANCE_DP) - panel.getPaddingRight();
+                rowParams.bottomMargin = dp(activity,
+                        AppPopupDimensions.FOOTER_EDGE_CLEARANCE_DP) - panel.getPaddingBottom();
+                panel.addView(actionRow, rowParams);
                 for (int i = 0; i < actions.length; i++) {
                     Action action = actions[i];
                     TextView button = actionButton(activity, action.label, action.accent);
                     int horizontalGravity = i == 0 ? Gravity.START : Gravity.END;
                     button.setGravity(horizontalGravity | Gravity.CENTER_VERTICAL);
+                    button.setMinimumHeight(dp(activity,
+                            AppPopupDimensions.FOOTER_HEIGHT_DP));
                     LinearLayout.LayoutParams buttonParams = new LinearLayout.LayoutParams(
                             0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
                     actionRow.addView(button, buttonParams);
                     buttons.add(button);
                 }
             }
+        }
+
+        ScrollView scroll = findPopupScrollView(panel);
+        if (scroll != null && actions.length > 0) {
+            ScrollCueOverlay.installAtFooterSeam(activity, panel, scroll,
+                    AppPopupDimensions.FOOTER_TOP_GAP_DP,
+                    updatePopupGlassBlurTarget(activity));
         }
 
         PopupWindow popup = showModal(activity, panel, dismissOnOutside);
@@ -254,25 +297,39 @@ final class AppUpdatePopup {
         if (markdown) content = formatReleaseMarkdown(activity, content.toString());
         TextView body = bodyText(activity, content);
         if (markdown) body.setTextIsSelectable(true);
-        if (scrollable && message.length() > 320) {
+        int popupWidth = AppPopupViewport.popupWidth(activity);
+        int bodyWidth = Math.max(0, popupWidth
+                - dp(activity, AppPopupDimensions.PANEL_HORIZONTAL_PADDING_DP * 2));
+        body.measure(View.MeasureSpec.makeMeasureSpec(bodyWidth, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        int measuredBodyHeight = body.getMeasuredHeight();
+        int maxBodyHeight = maxUpdateBodyHeight(activity);
+        if (scrollable || measuredBodyHeight > maxBodyHeight) {
             ScrollView scroll = new EdgeFadeScrollView(activity);
             scroll.setFillViewport(false);
             scroll.setVerticalScrollBarEnabled(false);
             scroll.addView(body, new ScrollView.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            int maxHeight = Math.min(dp(activity, AppPopupDimensions.MAX_SCROLL_CONTENT_HEIGHT_DP),
-                    activity.getResources().getDisplayMetrics().heightPixels / 2);
+            int maxHeight = Math.max(0, Math.min(maxBodyHeight, measuredBodyHeight));
             LinearLayout.LayoutParams scrollParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, maxHeight);
             scrollParams.topMargin = dp(activity, AppPopupDimensions.CONTENT_POPUP_BODY_TOP_GAP_DP);
             panel.addView(scroll, scrollParams);
-            ScrollCueOverlay.install(activity, scroll, 10, updatePopupGlassBlurTarget(activity));
         } else {
             body.setPadding(0, dp(activity, AppPopupDimensions.CONTENT_POPUP_BODY_TOP_GAP_DP),
                     0, 0);
             panel.addView(body, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
+    }
+
+    private static int maxUpdateBodyHeight(Activity activity) {
+        View contentRoot = activity.findViewById(android.R.id.content);
+        int availableHeight = AppPopupViewport.availableHeight(activity);
+        int fixedDp = AppPopupDimensions.UPDATE_POPUP_FIXED_CHROME_DP;
+        int availableBodyHeight = AppPopupViewport.maxPanelHeight(activity, availableHeight)
+                - dp(activity, fixedDp);
+        return Math.max(0, availableBodyHeight);
     }
 
     private static LinearLayout modalPanel(Activity activity, String title) {
@@ -285,9 +342,9 @@ final class AppUpdatePopup {
         GradientDrawable background = new GradientDrawable();
         background.setColor(COLOR_SURFACE);
         background.setCornerRadius(dp(activity, AppPopupDimensions.UPDATE_PANEL_CORNER_RADIUS_DP));
-        background.setStroke(dp(activity, 1), COLOR_BORDER);
+        background.setStroke(dp(activity, 1), Color.TRANSPARENT);
         panel.setBackground(background);
-        panel.setElevation(dp(activity, AppPopupDimensions.PANEL_ELEVATION_DP));
+        panel.setElevation(0);
 
         TextView heading = new TextView(activity);
         heading.setText(AppLocalization.text(activity, title));
@@ -403,19 +460,21 @@ final class AppUpdatePopup {
     }
 
     private static PopupWindow showModal(Activity activity, View panel, boolean dismissOnOutside) {
+        AppPopupScrollbars.hide(panel);
         FrameLayout contentRoot = activity.findViewById(android.R.id.content);
-        View dim = new View(activity);
-        dim.setBackgroundColor(0x80000000);
-        dim.setClickable(true);
-        contentRoot.addView(dim, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        int screenWidth = activity.getResources().getDisplayMetrics().widthPixels;
-        int popupWidth = Math.min(dp(activity, AppPopupDimensions.MAX_POPUP_WIDTH_DP),
-                Math.max(dp(activity, AppPopupDimensions.MIN_POPUP_WIDTH_DP),
-                        screenWidth - dp(activity, AppPopupDimensions.SCREEN_EDGE_GUTTER_DP * 2)));
         RuntimeActivity runtimeActivity = activity instanceof RuntimeActivity
                 ? (RuntimeActivity) activity : null;
+        AppPopupDimLayer popupDim = new AppPopupDimLayer(activity, 0x80000000,
+                AppPopupDimensions.UPDATE_PANEL_CORNER_RADIUS_DP);
+        contentRoot.addView(popupDim, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        int popupWidth = AppPopupViewport.popupWidth(activity);
+        ScrollView scroll = findPopupScrollView(panel);
+        if (scroll != null) {
+            AppPopupViewport.fitScrollView(activity, panel, scroll, popupWidth,
+                    AppPopupViewport.availableHeight(activity), 0);
+        }
         BlurTarget blurTarget = updatePopupGlassBlurTarget(activity);
         View popupContent = panel;
         final BlurViewFacade[] glassController = new BlurViewFacade[1];
@@ -462,22 +521,38 @@ final class AppUpdatePopup {
         }
         PopupWindow popup = new PopupWindow(popupContent, popupWidth,
                 ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        ActivePopup active = new ActivePopup(popup, panel, findPopupScrollView(panel));
+        ACTIVE_POPUPS.put(activity, active);
         popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        popup.setElevation(dp(activity, AppPopupDimensions.POPUP_ELEVATION_DP));
+        popup.setElevation(0);
         popup.setOutsideTouchable(dismissOnOutside);
         popup.setInputMethodMode(PopupWindow.INPUT_METHOD_NOT_NEEDED);
         popup.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        if (dismissOnOutside) dim.setOnClickListener(view -> popup.dismiss());
+        if (dismissOnOutside) popupDim.setOnClickListener(view -> popup.dismiss());
         popup.setOnDismissListener(() -> {
+            if (ACTIVE_POPUPS.get(activity) == active) ACTIVE_POPUPS.remove(activity);
             if (glassController[0] != null) glassController[0].setBlurAutoUpdate(false);
             if (runtimeActivity != null && runtimeGlassView[0] != null)
                 runtimeActivity.unregisterRuntimePopupGlassBlurView(runtimeGlassView[0]);
-            if (dim.getParent() instanceof ViewGroup) {
-                ((ViewGroup) dim.getParent()).removeView(dim);
+            if (popupDim.getParent() instanceof ViewGroup) {
+                ((ViewGroup) popupDim.getParent()).removeView(popupDim);
             }
         });
-        popup.showAtLocation(contentRoot, Gravity.CENTER, 0, 0);
+        popup.showAtLocation(contentRoot, Gravity.CENTER, 0,
+                AppPopupViewport.verticalCenterOffset(activity));
+        popupDim.attach(popup, contentRoot);
         return popup;
+    }
+
+    private static ScrollView findPopupScrollView(View view) {
+        if (view instanceof ScrollView) return (ScrollView) view;
+        if (!(view instanceof ViewGroup)) return null;
+        ViewGroup group = (ViewGroup) view;
+        for (int index = 0; index < group.getChildCount(); index++) {
+            ScrollView found = findPopupScrollView(group.getChildAt(index));
+            if (found != null) return found;
+        }
+        return null;
     }
 
     private static BlurTarget updatePopupGlassBlurTarget(Activity activity) {

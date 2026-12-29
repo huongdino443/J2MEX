@@ -59,8 +59,13 @@ bytecode = adaptMissingInterfaceAbstractFlag(bytecode, className);
 			return definer.define(bytecode);
 		} catch (ClassFormatError originalError) {
 			String message = originalError.getMessage();
-			byte[] adapted = message != null && message.contains("Invalid code attribute name index")
-					? adaptLegacy45CodeAttributeVersion(bytecode) : bytecode;
+			byte[] adapted = bytecode;
+			if (message != null && message.contains("Invalid pc in LineNumberTable")) {
+				adapted = stripInvalidClassDebugAttributes(bytecode);
+			} else if (message != null
+					&& message.contains("Invalid code attribute name index")) {
+				adapted = adaptLegacy45CodeAttributeVersion(bytecode);
+			}
 			if (adapted == bytecode) {
 				System.out.println("ClassFileCompatibility: ClassFormatError loading " + className
 						+ " [" + classByteSummary(bytecode) + "]");
@@ -68,19 +73,46 @@ bytecode = adaptMissingInterfaceAbstractFlag(bytecode, className);
 			}
 
 			System.out.println("ClassFileCompatibility: retrying " + className
-					+ " as classfile 45.3 after a legacy Code attribute parse failure"
+					+ " after a narrowly scoped class-file compatibility repair"
 					+ " [" + classByteSummary(bytecode) + "]");
 			try {
 				Class<?> loaded = definer.define(adapted);
-				System.out.println("ClassFileCompatibility: classfile 45.3 retry succeeded: "
+				System.out.println("ClassFileCompatibility: compatibility retry succeeded: "
 						+ className);
 				return loaded;
 			} catch (ClassFormatError retryError) {
 				originalError.addSuppressed(retryError);
-				System.out.println("ClassFileCompatibility: classfile 45.3 retry failed for "
+				System.out.println("ClassFileCompatibility: compatibility retry failed for "
 						+ className + ": " + retryError);
 				throw originalError;
 			}
+		}
+	}
+
+	/**
+	 * Some legacy producers write LineNumberTable entries at code_length, which
+	 * Android's class loader rejects even though line numbers are debug-only.
+	 * Only after that exact ClassFormatError, retry without class debug metadata.
+	 */
+	static byte[] stripInvalidClassDebugAttributes(byte[] bytecode) {
+		if (bytecode == null || bytecode.length < 10
+				|| (bytecode[0] & 0xff) != 0xca || (bytecode[1] & 0xff) != 0xfe
+				|| (bytecode[2] & 0xff) != 0xba || (bytecode[3] & 0xff) != 0xbe) {
+			return bytecode;
+		}
+		int major = readU2(bytecode, 6);
+		if (major < 45 || major > 52) return bytecode;
+		try {
+			ClassWriter writer = new ClassWriter(0);
+			new ClassReader(bytecode).accept(writer, ClassReader.SKIP_DEBUG);
+			byte[] adapted = writer.toByteArray();
+			System.out.println("ClassFileCompatibility: removed rejected debug metadata"
+					+ " from legacy classfile " + major);
+			return adapted;
+		} catch (RuntimeException malformedOrUnsupportedClass) {
+			return bytecode;
+		} catch (LinkageError unavailableOrUnsupportedAsm) {
+			return bytecode;
 		}
 	}
 

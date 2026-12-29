@@ -4,6 +4,8 @@ import android.widget.EditText;
 
 /** Applies the shared LCDUI TextField colors and focused outline to app inputs. */
 public final class NativeTextFieldStyle {
+    public static final int CORNER_RADIUS_DP = 8;
+
     private NativeTextFieldStyle() {}
 
     public static void apply(EditText field) {

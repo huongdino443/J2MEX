@@ -4,6 +4,14 @@ import java.io.File;
 import java.net.URL;
 
 public final class ManagedMemoryEditorSmoke {
+    private static final class TrackedExternalConnection
+            implements javax.microedition.io.Connection,
+            MemoryEditorGuard.ForceDisconnectable {
+        private boolean closed;
+        public void close() { closed = true; }
+        public void forceDisconnect() { closed = true; }
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length != 1) throw new IllegalArgumentException("fixture directory required");
         URL fixtureUrl = new File(args[0]).toURI().toURL();
@@ -209,6 +217,17 @@ public final class ManagedMemoryEditorSmoke {
                 throw new AssertionError("Edit history was lost after close and reopen");
             MemoryEditorGuard.closeEditor();
         }
+        MemoryEditorGuard.resetSession();
+        TrackedExternalConnection activeConnection = new TrackedExternalConnection();
+        MemoryEditorGuard.registerConnection("socket://game.example:1234", activeConnection);
+        if (!MemoryEditorGuard.openEditor(true) || !activeConnection.closed)
+            throw new AssertionError("Opening the memory editor did not disconnect an active game connection");
+        MemoryEditorGuard.resetSession();
+        TrackedExternalConnection localConnection = new TrackedExternalConnection();
+        MemoryEditorGuard.registerConnection("socket://127.0.0.1:1234", localConnection);
+        if (!MemoryEditorGuard.openEditor(true) || localConnection.closed)
+            throw new AssertionError("Opening the memory editor disconnected a local connection");
+        MemoryEditorGuard.resetSession();
         System.out.println("ManagedMemoryEditorSmoke passed");
     }
 

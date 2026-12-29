@@ -12,12 +12,23 @@ import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.Locale;
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.Map;
+import javax.microedition.io.Connection;
 
 /** Applies a confirmed memory-editor session lock to external game connections. */
 public final class MemoryEditorGuard {
     private static boolean editorOpen;
     private static boolean editorUsed;
     private static int pendingExternalConnections;
+    private static final Map<Connection, Boolean> activeExternalConnections =
+            new IdentityHashMap<Connection, Boolean>();
+
+    /** A network connection that can forcibly terminate its active transport. */
+    public interface ForceDisconnectable {
+        void forceDisconnect();
+    }
 
     private MemoryEditorGuard() { }
 
@@ -25,13 +36,28 @@ public final class MemoryEditorGuard {
         editorOpen = false;
         editorUsed = false;
         pendingExternalConnections = 0;
+        activeExternalConnections.clear();
     }
 
-    public static synchronized boolean openEditor(boolean confirmationAccepted) {
-        if (!confirmationAccepted) return false;
-        if (pendingExternalConnections > 0) return false;
-        editorOpen = true;
-        editorUsed = true;
+    public static boolean openEditor(boolean confirmationAccepted) {
+        ArrayList<Connection> toDisconnect;
+        synchronized (MemoryEditorGuard.class) {
+            if (!confirmationAccepted || pendingExternalConnections > 0) return false;
+            editorOpen = true;
+            editorUsed = true;
+            toDisconnect = new ArrayList<Connection>(activeExternalConnections.keySet());
+            activeExternalConnections.clear();
+        }
+        for (Connection connection : toDisconnect) {
+            try {
+                if (connection instanceof ForceDisconnectable)
+                    ((ForceDisconnectable) connection).forceDisconnect();
+                else
+                    connection.close();
+            } catch (Exception ignored) {
+                // The session lock still blocks reconnection if a transport is already failing.
+            }
+        }
         return true;
     }
 
@@ -60,6 +86,36 @@ public final class MemoryEditorGuard {
     public static synchronized void finishConnection(boolean external) {
         if (!external) return;
         if (pendingExternalConnections > 0) pendingExternalConnections--;
+    }
+
+    /** Track an established external connection so opening the editor ends it immediately. */
+    public static void registerConnection(String connectionName, Connection connection)
+            throws IOException {
+        if (connection == null || !isExternalConnection(connectionName)) return;
+        boolean reject;
+        synchronized (MemoryEditorGuard.class) {
+            reject = editorOpen || editorUsed;
+            if (!reject) activeExternalConnections.put(connection, Boolean.TRUE);
+        }
+        if (reject) {
+            try {
+                if (connection instanceof ForceDisconnectable)
+                    ((ForceDisconnectable) connection).forceDisconnect();
+                else
+                    connection.close();
+            } catch (Exception closeError) {
+                IOException error = new IOException(
+                        "External connection blocked for the memory-editor session");
+                error.addSuppressed(closeError);
+                throw error;
+            }
+            throw new IOException(
+                    "External connection blocked for the memory-editor session");
+        }
+    }
+
+    public static synchronized void unregisterConnection(Connection connection) {
+        if (connection != null) activeExternalConnections.remove(connection);
     }
 
     private static boolean isExternalConnection(String connectionName) {

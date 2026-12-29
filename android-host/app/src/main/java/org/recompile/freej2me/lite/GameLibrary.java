@@ -1,8 +1,10 @@
 package org.recompile.freej2me.lite;
 
 import android.app.Activity;
+import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.os.SystemClock;
 import android.util.Log;
 import java.io.File;
 import java.io.IOException;
@@ -24,10 +26,12 @@ final class GameLibrary {
         final File jar;
         final String title;
         final String sourceName;
+        final String metadataTitle;
         final Bitmap icon;
         final String previousJarPath;
         final String vendor;
         final String version;
+        final boolean cacheable;
 
         Game(File jar, String title, String sourceName, Bitmap icon) {
             this(jar, title, sourceName, icon, null, null, null);
@@ -39,13 +43,26 @@ final class GameLibrary {
 
         Game(File jar, String title, String sourceName, Bitmap icon, String previousJarPath,
                 String vendor, String version) {
+            this(jar, title, sourceName, icon, previousJarPath, vendor, version, true);
+        }
+
+        Game(File jar, String title, String sourceName, Bitmap icon, String previousJarPath,
+                String vendor, String version, boolean cacheable) {
+            this(jar, title, sourceName, icon, previousJarPath, vendor, version,
+                    cacheable, title);
+        }
+
+        Game(File jar, String title, String sourceName, Bitmap icon, String previousJarPath,
+                String vendor, String version, boolean cacheable, String metadataTitle) {
             this.jar = jar;
             this.title = title;
             this.sourceName = sourceName;
+            this.metadataTitle = metadataTitle == null ? title : metadataTitle;
             this.icon = icon;
             this.previousJarPath = previousJarPath;
             this.vendor = vendor == null ? "" : vendor.trim();
             this.version = version == null ? "" : version.trim();
+            this.cacheable = cacheable;
         }
     }
 
@@ -106,7 +123,11 @@ final class GameLibrary {
     private GameLibrary() { }
 
     static List<Game> scan(Activity activity) throws IOException {
+        long scanStarted = SystemClock.elapsedRealtime();
         ArrayList<Game> games = new ArrayList<>();
+        GameLibraryDiskCache cache = GameLibraryDiskCache.open(activity);
+        int cacheHits = 0;
+        int cacheMisses = 0;
         File root = GameStorage.gamesDirectory(activity);
         File[] directories = root.listFiles();
         if (directories == null)
@@ -118,24 +139,41 @@ final class GameLibrary {
             File nameFile = new File(directory, "display-name.txt");
             String sourceName = readName(nameFile);
             if (sourceName.isEmpty()) sourceName = "MIDlet.jar";
-            Game game;
-            try {
-                game = readGame(jar, sourceName);
-            } catch (IOException error) {
-                Log.w(TAG, "Could not read game metadata: " + jar.getName(), error);
-                game = new Game(jar, withoutExtension(sourceName), sourceName, null);
+            Game game = cache.read(jar, sourceName);
+            if (game != null) {
+                cacheHits++;
+            } else {
+                cacheMisses++;
+                try {
+                    game = readGame(jar, sourceName);
+                } catch (IOException error) {
+                    Log.w(TAG, "Could not read game metadata: " + jar.getName(), error);
+                    game = new Game(jar, withoutExtension(sourceName), sourceName,
+                            null, null, null, null, false);
+                }
             }
 
+            String customTitle = loadCustomTitle(directory);
+            if (!customTitle.isEmpty()) game = withDisplayTitle(game, customTitle);
             File renamedDirectory = migrateHashOnlyDirectory(root, directory, game.title);
             if (renamedDirectory != directory) {
                 String previousJarPath = jar.getAbsolutePath();
                 jar = new File(renamedDirectory, "game.jar");
                 game = new Game(jar, game.title, game.sourceName, game.icon, previousJarPath,
-                        game.vendor, game.version);
+                        game.vendor, game.version, game.cacheable, game.metadataTitle);
             }
             games.add(game);
         }
+        if (BuildConfig.DEBUG) {
+            Log.d(TAG, "Scanned " + games.size() + " games in "
+                    + (SystemClock.elapsedRealtime() - scanStarted)
+                    + "ms; cache hits=" + cacheHits + ", misses=" + cacheMisses);
+        }
         return games;
+    }
+
+    static void persistDiskCache(Context context, List<Game> games) throws IOException {
+        GameLibraryDiskCache.persist(context, games);
     }
 
     static String directoryName(String title, String hash) {
@@ -271,6 +309,28 @@ final class GameLibrary {
     static void saveDisplayName(File gameDirectory, String displayName) throws IOException {
         HostFiles.writeFile(new File(gameDirectory, "display-name.txt"),
                 displayName.getBytes(StandardCharsets.UTF_8));
+    }
+
+    static void saveCustomTitle(File gameDirectory, String title) throws IOException {
+        if (gameDirectory == null || title == null || title.trim().isEmpty())
+            throw new IOException("Nhập tên game");
+        GameStorage.writeAtomic(new File(gameDirectory, "custom-title.txt"),
+                title.trim().getBytes(StandardCharsets.UTF_8));
+    }
+
+    static void restoreDefaultTitle(File gameDirectory) throws IOException {
+        if (gameDirectory == null || !gameDirectory.isDirectory())
+            throw new IOException("Không tìm thấy thư mục game.");
+        new android.util.AtomicFile(new File(gameDirectory, "custom-title.txt")).delete();
+    }
+
+    static Game withDisplayTitle(Game game, String title) {
+        return new Game(game.jar, title, game.sourceName, game.icon, game.previousJarPath,
+                game.vendor, game.version, game.cacheable, game.metadataTitle);
+    }
+
+    static String loadCustomTitle(File gameDirectory) {
+        return readName(new File(gameDirectory, "custom-title.txt"));
     }
 
     private static Bitmap readIcon(JarFile jar, String path) throws IOException {

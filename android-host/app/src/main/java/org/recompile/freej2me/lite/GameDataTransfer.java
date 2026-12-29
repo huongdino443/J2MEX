@@ -10,13 +10,12 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 
-/** Inspects and safely copies a game's saved RMS and private FileConnection data. */
+/** Inspects game saves and safely replaces one game's data with another's. */
 final class GameDataTransfer {
     private static final byte[] EMPTY_RECORD_MARKER = {'R', 'M', 'S', 'E'};
     private static final String RMS_DIRECTORY = "rms";
     private static final String PRIVATE_FILES_DIRECTORY = "jsr75-files";
     private static final String STAGING_DIRECTORY = ".j2mex-data-sync-staging";
-    private static final String BACKUP_DIRECTORY = ".j2mex-data-sync-backup";
 
     static final class Summary {
         final int rmsStores;
@@ -57,7 +56,7 @@ final class GameDataTransfer {
 
     private GameDataTransfer() { }
 
-    static Summary inspect(File gamesRoot, File jar) throws IOException {
+    static synchronized Summary inspect(File gamesRoot, File jar) throws IOException {
         File gameDirectory = validateGameDirectory(gamesRoot, jar);
         File dataDirectory = new File(gameDirectory, "data");
         if (!dataDirectory.exists()) return Summary.empty();
@@ -82,21 +81,14 @@ final class GameDataTransfer {
 
         File targetData = new File(targetDirectory, "data");
         File staging = new File(targetDirectory, STAGING_DIRECTORY);
-        File backup = new File(targetDirectory, BACKUP_DIRECTORY);
-        recoverInterruptedCopy(targetData, staging, backup);
         if (targetData.exists() && !targetData.isDirectory())
             throw new IOException("Thư mục dữ liệu game đích không hợp lệ.");
         if (targetData.exists()) requireSafeTree(targetData);
-        Summary targetSummary = targetData.isDirectory()
-                ? inspectDataDirectory(targetData) : Summary.empty();
-        if (targetSummary.hasData())
-            throw new IOException("Game đích đã có dữ liệu lưu.");
 
         deleteTree(staging);
         ensureDirectory(staging);
-        boolean committed = false;
         try {
-            copyNonSaveFiles(targetData, staging);
+            copyNonSaveFiles(sourceData, staging);
             copyRmsData(new File(sourceData, RMS_DIRECTORY),
                     new File(staging, RMS_DIRECTORY),
                     sanitizeSuiteName(sourceSuiteName),
@@ -108,32 +100,10 @@ final class GameDataTransfer {
             if (!copied.hasData())
                 throw new IOException("Không tìm thấy dữ liệu hợp lệ để sao chép.");
 
-            boolean hadTargetData = targetData.exists();
-            if (hadTargetData) moveDirectory(targetData, backup);
-            try {
-                moveDirectory(staging, targetData);
-                committed = true;
-            } catch (IOException commitFailure) {
-                if (hadTargetData && backup.exists()) {
-                    try {
-                        moveDirectory(backup, targetData);
-                    } catch (IOException restoreFailure) {
-                        commitFailure.addSuppressed(restoreFailure);
-                    }
-                }
-                throw commitFailure;
-            }
-            if (backup.exists()) {
-                try {
-                    deleteTree(backup);
-                } catch (IOException ignored) {
-                    // A completed copy remains valid; the backup is cleaned on the next run.
-                }
-            }
+            deleteTree(targetData);
+            moveDirectory(staging, targetData);
         } finally {
             if (staging.exists()) deleteTree(staging);
-            if (!committed && !targetData.exists() && backup.exists())
-                moveDirectory(backup, targetData);
         }
     }
 
@@ -267,7 +237,7 @@ final class GameDataTransfer {
     private static void copyNonSaveFiles(File sourceData, File staging) throws IOException {
         if (!sourceData.isDirectory()) return;
         File[] entries = sourceData.listFiles();
-        if (entries == null) throw new IOException("Không thể đọc dữ liệu game đích.");
+        if (entries == null) throw new IOException("Không thể đọc dữ liệu game nguồn.");
         for (File entry : entries) {
             if (RMS_DIRECTORY.equals(entry.getName())
                     || PRIVATE_FILES_DIRECTORY.equals(entry.getName())) continue;
@@ -360,13 +330,6 @@ final class GameDataTransfer {
     private static void moveDirectory(File source, File target) throws IOException {
         if (target.exists() || !source.renameTo(target))
             throw new IOException("Không thể thay thế dữ liệu game.");
-    }
-
-    private static void recoverInterruptedCopy(File data, File staging, File backup)
-            throws IOException {
-        if (!data.exists() && backup.exists()) moveDirectory(backup, data);
-        if (data.exists() && backup.exists()) deleteTree(backup);
-        if (staging.exists()) deleteTree(staging);
     }
 
     private static void deleteTree(File file) throws IOException {

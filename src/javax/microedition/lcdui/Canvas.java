@@ -99,7 +99,7 @@ private long requestRepaint(int x, int y, int repaintWidth, int repaintHeight)
 			hasPendingRepaint = true;
 		}
 		generation = ++repaintRequestedGeneration;
-		if (!repaintQueued)
+		if (!repaintQueued && !display.isMIDletStartupPaintDeferred())
 		{
 			repaintQueued = true;
 			schedule = true;
@@ -107,6 +107,22 @@ private long requestRepaint(int x, int y, int repaintWidth, int repaintHeight)
 	}
 	if (schedule) display.callSerially(queuedRepaint);
 	return generation;
+}
+
+void resumeDeferredRepaints()
+{
+	Display display = Mobile.getDisplay();
+	if (display == null || display.isMIDletStartupPaintDeferred()) return;
+	boolean schedule = false;
+	synchronized (repaintLock)
+	{
+		if (hasPendingRepaint && !repaintQueued && isShown())
+		{
+			repaintQueued = true;
+			schedule = true;
+		}
+	}
+	if (schedule) display.callSerially(queuedRepaint);
 }
 
 private void processQueuedRepaint()
@@ -189,6 +205,8 @@ platformImage.setRenderingSurface(true);
 
 	public int getGameAction(int keyCode)
 	{
+		if (Mobile.getPlatform() != null
+				&& Mobile.getPlatform().shouldTreatPhysicalKeypadAsDigits(keyCode)) return 0;
 		switch(keyCode)
 		{
 			case Mobile.KEY_NUM2: return UP;
@@ -378,6 +396,11 @@ public boolean hasPointerMotionEvents() { return pointerInputEnabled; }
 			return;
 		}
 		Display display = Mobile.getDisplay();
+		if (display != null && display.isMIDletStartupThread())
+		{
+			processQueuedRepaint();
+			return;
+		}
 		if (display != null && display.isSerialCallThread())
 		{
 			processQueuedRepaint();

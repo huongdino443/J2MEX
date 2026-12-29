@@ -14,6 +14,7 @@ import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.util.TypedValue;
+import android.view.View;
 import android.widget.Button;
 import android.widget.TextView;
 import android.widget.ProgressBar;
@@ -26,8 +27,8 @@ final class NativeUiStyle {
     static final int GROUPED_BACKGROUND = 0xFF0E1826;
     static final int SURFACE = 0xFF192434;
     static final int MENU_SURFACE = 0xFF192434;
-    static final int FIELD_SURFACE = 0xFF1C2838;
-    static final int INTERACTIVE_SURFACE = 0xFF192434;
+    static final int FIELD_SURFACE = 0xFF172235;
+    static final int INTERACTIVE_SURFACE = 0xFF172235;
     static final int BUTTON_SURFACE = 0xFF192434;
     static final int LIST_SELECTED_SURFACE = 0xFF2B3548;
     static final int DIVIDER = 0xFF26354A;
@@ -127,6 +128,11 @@ final class NativeUiStyle {
         return shape(context, MENU_SURFACE, outline(MENU_OUTLINE), MENU_RADIUS_DP);
     }
 
+    static Drawable commandMenuSurface(Context context) {
+        return gradient(context, MENU_SURFACE, Color.TRANSPARENT,
+                dp(context, MENU_RADIUS_DP));
+    }
+
     static Drawable dropdownSurface(Context context) {
         return menuSurface(context);
     }
@@ -211,24 +217,41 @@ final class NativeUiStyle {
     }
 
     static Drawable listRowSelector(Context context) {
+        return listRowSelector(context, true);
+    }
+
+    static Drawable activeListRowSelector(Context context) {
+        return listRowSelector(context, false);
+    }
+
+    private static Drawable listRowSelector(Context context, boolean includeFocus) {
         StateListDrawable states = new StateListDrawable();
-        states.addState(new int[]{android.R.attr.state_focused},
-                shape(context, listRowFocusFill(), Color.TRANSPARENT, 0));
-        int activeFill = frostedGlassEnabled ? GLASS_ACTIVE_OVERLAY : LIST_SELECTED_SURFACE;
+        if (includeFocus) {
+            states.addState(new int[]{android.R.attr.state_focused},
+                    shape(context, listRowFocusFill(), Color.TRANSPARENT, 0));
+        }
         int[][] activeStates = {
                 {android.R.attr.state_activated},
                 {android.R.attr.state_selected},
                 {android.R.attr.state_pressed}
         };
         for (int[] state : activeStates) {
-            states.addState(state, shape(context, activeFill, Color.TRANSPARENT, 0));
+            states.addState(state, activeListRow(context));
         }
         states.addState(new int[0], shape(context, Color.TRANSPARENT, Color.TRANSPARENT, 0));
         return states;
     }
 
     static Drawable activeListRow(Context context) {
+        return shape(context, listRowActiveFill(), Color.TRANSPARENT, 0);
+    }
+
+    static Drawable focusedListRow(Context context) {
         return shape(context, listRowFocusFill(), Color.TRANSPARENT, 0);
+    }
+
+    private static int listRowActiveFill() {
+        return frostedGlassEnabled ? GLASS_ACTIVE_OVERLAY : LIST_SELECTED_SURFACE;
     }
 
     private static int listRowFocusFill() {
@@ -284,6 +307,10 @@ final class NativeUiStyle {
     }
 
     private static Drawable buttonBackground(Context context) {
+        return buttonBackground(context, true);
+    }
+
+    private static Drawable buttonBackground(Context context, boolean glassRim) {
         if (!frostedGlassEnabled) {
             return ripple(context, BUTTON_SURFACE, FILTER_BUTTON_OUTLINE,
                     COMMAND_BUTTON_RADIUS_DP);
@@ -296,11 +323,21 @@ final class NativeUiStyle {
                 {android.R.attr.state_pressed}
         };
         for (int[] state : activeStates) {
-            states.addState(state, activeControl(context, BUTTON_SURFACE,
-                    outline(FILTER_BUTTON_OUTLINE), COMMAND_BUTTON_RADIUS_DP));
+            if (glassRim) {
+                states.addState(state, activeControl(context, BUTTON_SURFACE,
+                        outline(FILTER_BUTTON_OUTLINE), COMMAND_BUTTON_RADIUS_DP));
+            } else {
+                states.addState(state, new LayerDrawable(new Drawable[]{
+                        shape(context, BUTTON_SURFACE, Color.TRANSPARENT,
+                                COMMAND_BUTTON_RADIUS_DP),
+                        shape(context, GLASS_ACTIVE_OVERLAY, Color.TRANSPARENT,
+                                COMMAND_BUTTON_RADIUS_DP)
+                }));
+            }
         }
         states.addState(new int[0],
-                ripple(context, BUTTON_SURFACE, outline(FILTER_BUTTON_OUTLINE),
+                ripple(context, BUTTON_SURFACE,
+                        glassRim ? outline(FILTER_BUTTON_OUTLINE) : Color.TRANSPARENT,
                         COMMAND_BUTTON_RADIUS_DP));
         return states;
     }
@@ -452,7 +489,8 @@ final class NativeUiStyle {
             button.setBackground(formButton(context, true));
         } else {
             button.setTextColor(PRIMARY_TEXT);
-            button.setBackground(buttonBackground(context));
+            button.setBackground(buttonBackground(context, false));
         }
     }
+
 }

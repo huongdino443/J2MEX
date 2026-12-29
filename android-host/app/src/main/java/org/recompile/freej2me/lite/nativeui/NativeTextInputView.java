@@ -1,6 +1,7 @@
 package org.recompile.freej2me.lite.nativeui;
 
 import org.recompile.freej2me.lite.AppLocalization;
+import org.recompile.freej2me.lite.AppInputHintStyle;
 import org.recompile.freej2me.lite.R;
 import eightbitlab.com.blurview.BlurTarget;
 
@@ -15,6 +16,7 @@ import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.util.ArrayList;
@@ -24,12 +26,14 @@ import java.util.List;
 public final class NativeTextInputView extends LinearLayout {
     public interface Listener {
         void submit(String text, int commandIndex);
+        void cancel();
     }
 
     private final EditText editor;
     private final NativeCommandBar commandBar;
     private final Listener listener;
     private final int defaultCommand;
+    private int backCommandIndex = -1;
 
     public NativeTextInputView(Context context, String title, String value, int maxSize, int constraints,
             String[] commands, int[] commandTypes, int defaultCommand, Listener listener) {
@@ -45,6 +49,8 @@ public final class NativeTextInputView extends LinearLayout {
         this.listener = listener;
         this.defaultCommand = defaultCommand;
         setOrientation(VERTICAL);
+        setClipChildren(false);
+        setClipToPadding(false);
         setFocusableInTouchMode(true);
         setPadding(dp(16), 0, dp(16), dp(6));
         setBackgroundColor(NativeUiStyle.backgroundColor(
@@ -70,6 +76,7 @@ public final class NativeTextInputView extends LinearLayout {
         editor.setTextColor(NativeUiStyle.primaryText(uiContext));
         editor.setHintTextColor(NativeUiStyle.secondaryText(uiContext));
         editor.setHint(AppLocalization.text(context, "Nhập văn bản…"));
+        AppInputHintStyle.apply(editor);
         editor.setBackgroundTintList(null);
         editor.setBackground(NativeUiStyle.control(uiContext));
         editor.setPadding(dp(14), dp(10), dp(14), dp(10));
@@ -116,6 +123,8 @@ public final class NativeTextInputView extends LinearLayout {
             for (int i = 0; i < commands.length; i++) {
                 int type = commandTypes != null && i < commandTypes.length
                         ? commandTypes[i] : -1;
+                if (backCommandIndex < 0 && (type == 2 || type == 3))
+                    backCommandIndex = i;
                 actions.add(new NativeCommandBar.Action(i, type, i, commands[i]));
             }
         }
@@ -141,6 +150,18 @@ public final class NativeTextInputView extends LinearLayout {
                 NativeUiStyle.GROUPED_BACKGROUND));
         editor.setBackground(NativeUiStyle.control(getContext()));
         commandBar.setFrostedGlassEnabled(enabled);
+    }
+
+    public void setCommandPopupDimHost(FrameLayout host,
+            NativeCommandBar.PopupDimListener dimListener) {
+        commandBar.setPopupDimHost(host, dimListener);
+    }
+
+    public void handleSystemBack() {
+        if (backCommandIndex >= 0)
+            listener.submit(editor.getText().toString(), backCommandIndex);
+        else
+            listener.cancel();
     }
 
     private void clampScrollToExpandedViewport() {

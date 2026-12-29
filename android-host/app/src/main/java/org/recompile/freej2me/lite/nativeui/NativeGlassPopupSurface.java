@@ -31,6 +31,13 @@ final class NativeGlassPopupSurface extends FrameLayout {
 
     NativeGlassPopupSurface(Context context, BlurTarget target, View content,
             int cornerRadiusDp, boolean blurAutoUpdate, int blurLevel) {
+        this(context, target, content, cornerRadiusDp,
+                blurAutoUpdate, blurLevel, true);
+    }
+
+    NativeGlassPopupSurface(Context context, BlurTarget target, View content,
+            int cornerRadiusDp, boolean blurAutoUpdate, int blurLevel,
+            boolean showOutline) {
         super(context);
         int radius = NativeUiStyle.dp(context, cornerRadiusDp);
         GradientDrawable clip = rounded(context, radius, Color.TRANSPARENT);
@@ -59,13 +66,15 @@ final class NativeGlassPopupSurface extends FrameLayout {
         addView(content, new LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
-        View outline = new View(context);
-        outline.setBackground(NativeUiStyle.glassEdge(context, cornerRadiusDp));
-        outline.setClickable(false);
-        outline.setFocusable(false);
-        outline.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        addView(outline, new LayoutParams(
-                LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        if (showOutline) {
+            View outline = new View(context);
+            outline.setBackground(NativeUiStyle.glassEdge(context, cornerRadiusDp));
+            outline.setClickable(false);
+            outline.setFocusable(false);
+            outline.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            addView(outline, new LayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        }
     }
 
     void stopBlur() {
