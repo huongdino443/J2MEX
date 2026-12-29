@@ -26,6 +26,7 @@
 
 #### Graphics and display
 
+- Fix the game canvas disappearing on some Android versions when its outline is disabled.
 - Fix black letterbox areas when the CRT Grid or LCD filter is enabled.
 
 #### Interface
