@@ -63,7 +63,9 @@ final class CanvasDecorationView extends View {
     }
 
     void refreshBackdropVisibility() {
-        setVisibility(View.VISIBLE);
+        boolean hasWallpaper = wallpaperBackdrop != null
+                && wallpaperBackdrop.hasLoadedWallpaper();
+        setVisibility(enabled || hasWallpaper ? View.VISIBLE : View.GONE);
         invalidate();
     }
 
@@ -71,6 +73,7 @@ final class CanvasDecorationView extends View {
         super.onDraw(canvas);
         LauncherWallpaperView backdrop = wallpaperBackdrop;
         boolean hasWallpaper = backdrop != null && backdrop.hasLoadedWallpaper();
+        if (!enabled && !hasWallpaper) return;
         int width = sourceWidth;
         int height = sourceHeight;
         int viewportWidth = getWidth();

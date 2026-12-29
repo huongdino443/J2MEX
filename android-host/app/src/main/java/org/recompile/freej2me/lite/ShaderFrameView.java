@@ -24,6 +24,9 @@ import javax.microedition.khronos.opengles.GL10;
 /** GLES2 single-pass presentation for the optional CRT Grid and LCD filters. */
 final class ShaderFrameView extends GLSurfaceView implements FramePresentation {
     private static final String TAG = "J2MEX-FILTER";
+    private static final float BACKGROUND_RED = 14f / 255f;
+    private static final float BACKGROUND_GREEN = 24f / 255f;
+    private static final float BACKGROUND_BLUE = 38f / 255f;
     private final FrameView.Pointer pointer;
     private final RendererImpl renderer;
     private final int filterMode;
@@ -392,7 +395,7 @@ final class ShaderFrameView extends GLSurfaceView implements FramePresentation {
         }
 
         private void clearViewport() {
-            GLES20.glClearColor(0f, 0f, 0f, 0f);
+            GLES20.glClearColor(BACKGROUND_RED, BACKGROUND_GREEN, BACKGROUND_BLUE, 1f);
             GLES20.glClear(GL_COLOR_BUFFER_BIT);
         }
 

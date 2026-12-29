@@ -24,6 +24,10 @@
 - Improve loading of older MIDlets with incomplete or malformed class-file metadata, and prevent early Canvas painting from blocking startup.
 - Close active network connections when memory editing begins, keeping memory editing isolated from online activity.
 
+#### Graphics and display
+
+- Fix black letterbox areas when the CRT Grid or LCD filter is enabled.
+
 #### Interface
 
 - Standardize popup sizing, spacing, scrolling, and footer placement across game settings, the launcher, collections, EdgeSwipe, the memory editor, and update prompts.
