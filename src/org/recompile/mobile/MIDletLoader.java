@@ -63,6 +63,7 @@ public class MIDletLoader extends URLClassLoader
 	public String name;
 	public String icon;
 	private String className;
+	private Set<String> midletStartupClassNames;
 
 	public String suitename;
 
@@ -763,6 +764,19 @@ name.startsWith("com.mascotcapsule") || name.startsWith("com.vodafone") || name.
 				&& ("lib/MIDlet".equals(bytecodeName) || "lib/Display".equals(bytecodeName)
 				|| cloneClassSpace != null && cloneClassSpace.isFactory(name));
 byte[] source = original;
+if (isMidletStartupClass(name)
+		&& containsAscii(source, "java/lang/Thread")
+		&& containsAscii(source, "Ljava/lang/Runnable;")
+		&& containsAscii(source, "startApp"))
+{
+byte[] adapted = StartupThreadCompatibility.adapt(source);
+if (adapted != source)
+{
+source = adapted;
+System.out.println("MIDletLoader: synchronous startup Thread.run adapted to Thread.start for "
+		+ name);
+}
+}
 if (containsAscii(original, "<clinit>"))
 {
 try { source = instrumentMemoryClassInitializer(source, bytecodeName); }
@@ -827,6 +841,32 @@ return adaptResourceCalls(source, name);
 }
 }
 return adaptResourceCalls(source, name);
+	}
+
+	private boolean isMidletStartupClass(String candidateName)
+	{
+		if (candidateName == null || className == null) return false;
+		if (midletStartupClassNames == null)
+		{
+			HashSet<String> hierarchy = new HashSet<String>();
+			String current = className.replace('.', '/');
+			while (current != null && !"java/lang/Object".equals(current)
+					&& hierarchy.add(current))
+			{
+				URL classResource = findResource(current + ".class");
+				if (classResource == null) break;
+				try (InputStream stream = classResource.openStream())
+				{
+					current = new ClassReader(stream).getSuperName();
+				}
+				catch (Exception unavailableSuperclass)
+				{
+					break;
+				}
+			}
+			midletStartupClassNames = hierarchy;
+		}
+		return midletStartupClassNames.contains(candidateName.replace('.', '/'));
 	}
 
 	private static boolean containsTimingCall(byte[] bytecode)

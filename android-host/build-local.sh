@@ -497,6 +497,23 @@ javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
 java -Djava.awt.headless=true \
     -cp app/src/main/assets/engine.jar:build/startup-paint-barrier-test \
     MIDletStartupPaintBarrierSmoke
+if [ -n "${STARTUP_THREAD_TEST_JAR:-}" ]; then
+    mkdir -p build/startup-thread-test/fixture build/startup-thread-test/classes
+    javac --release 8 -encoding UTF-8 \
+        -d build/startup-thread-test/fixture \
+        tools/fixtures/GenericStartupMidlet.java \
+        tools/fixtures/BaseStartupMidlet.java
+    javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \
+        -d build/startup-thread-test/classes \
+        tools/StartupThreadCompatibilitySmoke.java
+    java -Djava.awt.headless=true \
+        -cp app/src/main/assets/engine.jar:build/startup-thread-test/classes \
+        org.recompile.mobile.StartupThreadCompatibilitySmoke \
+        "$STARTUP_THREAD_TEST_JAR" \
+        build/startup-thread-test/fixture/GenericStartupMidlet.class \
+        build/startup-thread-test/fixture/BaseStartupMidlet.class \
+        "${ARMY_TEST_JAR:-}" "${ASPHALT_TEST_JAR:-}"
+fi
 java -cp app/src/main/assets/engine.jar:build/canvas-visibility-test CanvasVisibilitySmoke
 java -Djava.awt.headless=true -cp app/src/main/assets/engine.jar:build/canvas-visibility-test CanvasReentrancySmoke
 javac --release 8 -encoding UTF-8 -cp app/src/main/assets/engine.jar \

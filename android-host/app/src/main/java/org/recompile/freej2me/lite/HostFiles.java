@@ -10,7 +10,7 @@ final class HostFiles {
     static final int EXPORT_LOG = 72;
     private static final String INSTALL_VERSION = "v6-runtime-trim-1";
     private static final String HOST_ASSETS_VERSION =
-			"v160-java5-frame-retry";
+			"v162-generic-startup-thread";
     static File log(Activity activity) {
         File filesRoot = activity.getFilesDir();
         RuntimeSessionStore.Session active = RuntimeSessionStore.foreground(activity);

@@ -22,6 +22,7 @@
 - Add direct video playback support for MIDlets that use MMAPI VideoControl.
 - Improve MMAPI audio playback, player state handling, and media-file discovery.
 - Improve loading of older MIDlets with incomplete or malformed class-file metadata, and prevent early Canvas painting from blocking startup.
+- Fix delayed Canvas startup in MIDlets that run a newly created setup thread synchronously from startApp.
 - Close active network connections when memory editing begins, keeping memory editing isolated from online activity.
 
 #### Graphics and display
