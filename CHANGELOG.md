@@ -1,5 +1,19 @@
 # J2MEX Changelog
 
+## J2MEX 0.2.1
+
+#### Interface
+
+- Refine Frosted Glass surfaces and popup layouts.
+- Improve collection cards, task overview, and long-title display.
+
+#### Fixes
+
+- Fix Android 10 crashes when scrolling an open collection in landscape.
+- Keep system bars consistent around popups and remain in task overview after stopping a game.
+
+**Install this update over 0.2.0 without uninstalling; existing app and game data will be retained.**
+
 ## J2MEX 0.2.0
 
 #### Game settings and controls

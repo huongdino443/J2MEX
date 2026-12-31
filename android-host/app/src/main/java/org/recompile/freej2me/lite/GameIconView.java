@@ -18,7 +18,7 @@ final class GameIconView extends View {
     private static final int SURFACE = Color.rgb(35, 43, 57);
     private static final int ACCENT = Color.rgb(185, 195, 255);
     private static final int TEXT = Color.rgb(232, 239, 247);
-    static final int BACKGROUND_RUNNING_COLOR = 0xFF00E52E;
+    static final int BACKGROUND_RUNNING_COLOR = ACCENT;
     private static final int ROUNDED_EDGE_ALPHA_THRESHOLD = 200;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private Bitmap bitmap;
@@ -26,6 +26,7 @@ final class GameIconView extends View {
     private boolean fullBleedSquare;
     private boolean sessionIconStyle;
     private boolean glassAppearance;
+    private boolean glassOutlineVisible = true;
     private boolean runningInBackground;
     private float cornerRadiusDp = 14f;
     private int artworkSurface = SURFACE;
@@ -71,6 +72,12 @@ final class GameIconView extends View {
         invalidate();
     }
 
+    void setGlassOutlineVisible(boolean visible) {
+        if (glassOutlineVisible == visible) return;
+        glassOutlineVisible = visible;
+        invalidate();
+    }
+
     void setRunningInBackground(boolean running) {
         if (runningInBackground == running) return;
         runningInBackground = running;
@@ -81,6 +88,13 @@ final class GameIconView extends View {
         return new LinearGradient(0f, bounds.top, 0f, bounds.bottom,
                 new int[]{0x24F4F4F4, 0x18EEEEEE, 0x10EEEEEE, 0x20CCCCCC},
                 new float[]{0f, 0.28f, 0.72f, 1f}, Shader.TileMode.CLAMP);
+    }
+
+    static LinearGradient createGlassReflectionGradient(RectF bounds, float radius) {
+        return new LinearGradient(bounds.left + radius, bounds.top + 1f,
+                bounds.right - radius, bounds.top + 1f,
+                new int[]{0x00FFFFFF, 0x20FFFFFF, 0x2AFFFFFF, 0x20FFFFFF, 0x00FFFFFF},
+                new float[]{0f, 0.22f, 0.5f, 0.78f, 1f}, Shader.TileMode.CLAMP);
     }
 
     @Override protected void onDraw(Canvas canvas) {
@@ -102,14 +116,14 @@ final class GameIconView extends View {
         paint.setAlpha(255);
         if (bitmap != null && !bitmap.isRecycled()) {
             float scale;
-            if (sessionIconStyle) {
-                scale = Math.max(bounds.width() / bitmap.getWidth(),
-                        bounds.height() / bitmap.getHeight());
-            } else if (fullBleedSquare) {
+            if (fullBleedSquare) {
                 scale = Math.max(bounds.width() / bitmap.getWidth(),
                         bounds.height() / bitmap.getHeight());
             } else {
-                float available = Math.min(bounds.width(), bounds.height()) - dp(14);
+                float minSide = Math.min(bounds.width(), bounds.height());
+                float artworkInset = sessionIconStyle
+                        ? Math.min(dp(14), minSide * 0.24f) : dp(14);
+                float available = minSide - artworkInset;
                 scale = Math.min(available / bitmap.getWidth(),
                         available / bitmap.getHeight());
             }
@@ -139,14 +153,11 @@ final class GameIconView extends View {
         }
         canvas.restore();
 
-        if (glassAppearance) {
+        if (glassAppearance && glassOutlineVisible) {
             glassEdgePaint.setShader(createGlassEdgeGradient(bounds));
             canvas.drawRoundRect(bounds, radius, radius, glassEdgePaint);
             glassEdgePaint.setShader(null);
-            glassReflectionPaint.setShader(new LinearGradient(bounds.left + radius,
-                    bounds.top + 1f, bounds.right - radius, bounds.top + 1f,
-                    new int[]{0x00FFFFFF, 0x20FFFFFF, 0x2AFFFFFF, 0x20FFFFFF, 0x00FFFFFF},
-                    new float[]{0f, 0.22f, 0.5f, 0.78f, 1f}, Shader.TileMode.CLAMP));
+            glassReflectionPaint.setShader(createGlassReflectionGradient(bounds, radius));
             canvas.drawLine(bounds.left + radius, bounds.top + 1f,
                     bounds.right - radius, bounds.top + 1f, glassReflectionPaint);
             glassReflectionPaint.setShader(null);
@@ -280,18 +291,21 @@ final class GameIconView extends View {
     private void drawFallback(Canvas canvas, RectF bounds) {
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(0x1EB9C3FF);
-        float unit = dp(8);
+        float minSide = Math.min(bounds.width(), bounds.height());
+        float unit = Math.min(dp(8), minSide * 0.1f);
         float left = bounds.left + bounds.width() * 0.18f;
         float top = bounds.top + bounds.height() * 0.18f;
         canvas.drawRect(left, top, left + unit * 2, top + unit, paint);
         canvas.drawRect(left, top + unit * 1.5f, left + unit, top + unit * 3, paint);
-        canvas.drawRect(bounds.right - unit * 3, bounds.bottom - unit * 2,
-                bounds.right - unit, bounds.bottom - unit, paint);
+        float right = bounds.right - bounds.width() * 0.18f;
+        float bottom = bounds.bottom - bounds.height() * 0.18f;
+        canvas.drawRect(right - unit * 2, bottom - unit, right, bottom, paint);
         paint.setColor(TEXT);
         paint.setTextAlign(Paint.Align.CENTER);
         paint.setTypeface(Typeface.create("monospace", Typeface.BOLD));
         paint.setTextSize(Math.min(bounds.width(), bounds.height()) * 0.34f);
-        String initial = title.trim().isEmpty() ? "J" : title.trim().substring(0, 1).toUpperCase();
+        String initial = title.trim().isEmpty()
+                ? "J" : title.trim().substring(0, 1).toUpperCase();
         Paint.FontMetrics metrics = paint.getFontMetrics();
         float baseline = bounds.centerY() - (metrics.ascent + metrics.descent) / 2f;
         canvas.drawText(initial, bounds.centerX(), baseline, paint);

@@ -302,8 +302,8 @@ final class ScrollCueOverlay {
             } else {
                 float inset = borderPaint.getStrokeWidth() * 0.5f;
                 capsuleBounds.inset(inset, inset);
-                canvas.drawRoundRect(capsuleBounds, getHeight() * 0.5f,
-                        getHeight() * 0.5f, borderPaint);
+                float radius = Math.max(0f, getHeight() * 0.5f - inset);
+                canvas.drawRoundRect(capsuleBounds, radius, radius, borderPaint);
             }
 
             int left = Math.round(centerX - arrowSize / 2f);

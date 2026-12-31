@@ -247,6 +247,16 @@ public final class GameSettingsActivity extends LocalizedActivity {
         title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         title.setGravity(Gravity.CENTER);
         title.setSingleLine(true);
+        title.addOnLayoutChangeListener((view, left, top, right, bottom,
+                oldLeft, oldTop, oldRight, oldBottom) -> {
+            int availableWidth = title.getWidth()
+                    - title.getTotalPaddingLeft() - title.getTotalPaddingRight();
+            if (availableWidth <= 0) return;
+            String fittedTitle = MainActivity.fitTextWithLiteralDots(
+                    gameTitle, title.getPaint(), availableWidth, 1);
+            if (!fittedTitle.contentEquals(title.getText()))
+                title.setText(fittedTitle);
+        });
         LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         titleParams.setMargins(dp(8), 0, dp(8), 0);
@@ -1035,8 +1045,10 @@ public final class GameSettingsActivity extends LocalizedActivity {
             glass.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             BlurViewFacade controller = glass.setupWith(settingsBackdropTarget)
                     .setFrameClearDrawable(new ColorDrawable(Color.TRANSPARENT))
-                    .setBlurRadius(GlassEffectLevels.blurRadius(GlassEffectLevels.MORE_CARDS))
-                    .setOverlayColor(GlassEffectLevels.overlayColor(GlassEffectLevels.MORE_CARDS))
+                    .setBlurRadius(GlassEffectLevels.blurRadius(
+                            GlassEffectLevels.GAME_SETTINGS_CARDS))
+                    .setOverlayColor(GlassEffectLevels.overlayColor(
+                            GlassEffectLevels.GAME_SETTINGS_CARDS))
                     .setBlurAutoUpdate(true);
             settingsBlurControllers.add(controller);
             surface.addView(glass, new FrameLayout.LayoutParams(
@@ -2457,9 +2469,16 @@ public final class GameSettingsActivity extends LocalizedActivity {
         if (popupSystemBarsDimmed) return;
         popupStatusBarColor = getWindow().getStatusBarColor();
         popupNavigationBarColor = getWindow().getNavigationBarColor();
+        boolean dimStatusBar = !frostedGlassActive
+                || Color.alpha(popupStatusBarColor) == 255;
+        boolean dimNavigationBar = !frostedGlassActive
+                || Color.alpha(popupNavigationBarColor) == 255;
+        if (!dimStatusBar && !dimNavigationBar) return;
         popupSystemBarsDimmed = true;
-        getWindow().setStatusBarColor(dimSystemBarColor(popupStatusBarColor));
-        getWindow().setNavigationBarColor(dimSystemBarColor(popupNavigationBarColor));
+        if (dimStatusBar)
+            getWindow().setStatusBarColor(dimSystemBarColor(popupStatusBarColor));
+        if (dimNavigationBar)
+            getWindow().setNavigationBarColor(dimSystemBarColor(popupNavigationBarColor));
     }
 
     private int dimSystemBarColor(int color) {

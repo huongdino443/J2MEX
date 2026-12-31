@@ -81,8 +81,9 @@ public final class SessionOverviewActivity extends LocalizedActivity {
     private LinearLayout portraitHeader;
     private GameIconView portraitHeaderIcon;
     private TextView portraitHeaderTitle;
-    private TextView portraitHeaderClose;
+    private LinearLayout bottomActions;
     private TextView homeButton;
+    private ImageView exitButton;
     private TextView heapValue;
     private PopupWindow activeTaskPopup;
     private BlurViewFacade activeTaskPopupGlassController;
@@ -218,6 +219,8 @@ public final class SessionOverviewActivity extends LocalizedActivity {
         portraitHeader.setVisibility(View.GONE);
         portraitHeader.setElevation(dp(this, 18));
         portraitHeaderIcon = new GameIconView(this);
+        portraitHeaderIcon.setGlassAppearance(frostedGlassActive);
+        portraitHeaderIcon.setGlassOutlineVisible(false);
         portraitHeader.addView(portraitHeaderIcon, new LinearLayout.LayoutParams(
                 dp(this, 30), dp(this, 30)));
         portraitHeaderTitle = new TextView(this);
@@ -230,15 +233,11 @@ public final class SessionOverviewActivity extends LocalizedActivity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         portraitTitleParams.setMargins(dp(this, 10), 0, dp(this, 6), 0);
         portraitHeader.addView(portraitHeaderTitle, portraitTitleParams);
-        portraitHeaderClose = createPlainCloseButton(this);
-        portraitHeaderClose.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-        portraitHeaderClose.setOnClickListener(view -> {
-            RuntimeSessionStore.Session selected = findSession(selectedSessionId);
-            if (selected != null) confirmClose(selected);
-        });
-        portraitHeader.addView(portraitHeaderClose);
         carousel.addView(portraitHeader);
 
+        bottomActions = new LinearLayout(this);
+        bottomActions.setOrientation(LinearLayout.HORIZONTAL);
+        bottomActions.setGravity(Gravity.CENTER);
         homeButton = new TextView(this);
         homeButton.setText(AppLocalization.text(this, "Trang chủ"));
         homeButton.setTextColor(COLOR_BACKGROUND);
@@ -251,6 +250,27 @@ public final class SessionOverviewActivity extends LocalizedActivity {
         homeButton.setClickable(true);
         homeButton.setFocusable(true);
         homeButton.setOnClickListener(view -> returnToHome());
+        bottomActions.addView(homeButton, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(this, 42)));
+
+        exitButton = new ImageView(this);
+        exitButton.setImageResource(R.drawable.edge_exit);
+        exitButton.setImageTintList(android.content.res.ColorStateList.valueOf(COLOR_BACKGROUND));
+        exitButton.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        exitButton.setPadding(dp(this, 11), dp(this, 11), dp(this, 11), dp(this, 11));
+        exitButton.setBackground(pill(COLOR_ACCENT, dp(this, 21), 0));
+        exitButton.setContentDescription(AppLocalization.text(this, "Dừng game"));
+        exitButton.setElevation(0f);
+        exitButton.setClickable(true);
+        exitButton.setFocusable(true);
+        exitButton.setOnClickListener(view -> {
+            RuntimeSessionStore.Session selected = findSession(selectedSessionId);
+            if (selected != null) confirmClose(selected);
+        });
+        LinearLayout.LayoutParams exitParams = new LinearLayout.LayoutParams(
+                dp(this, 42), dp(this, 42));
+        exitParams.leftMargin = dp(this, 8);
+        bottomActions.addView(exitButton, exitParams);
 
         heapValue = new TextView(this);
         heapValue.setText("--/-- MiB");
@@ -474,7 +494,7 @@ public final class SessionOverviewActivity extends LocalizedActivity {
         carousel.removeAllViews();
         cards.clear();
         if (sessions.isEmpty()) {
-            homeButton.setVisibility(View.GONE);
+            bottomActions.setVisibility(View.GONE);
             if (!emptyReturnScheduled) {
                 emptyReturnScheduled = true;
                 mainHandler.postDelayed(emptyReturnAction, 1_000L);
@@ -511,14 +531,14 @@ public final class SessionOverviewActivity extends LocalizedActivity {
             loadAssets(session);
         }
         carousel.addView(portraitHeader);
-        FrameLayout.LayoutParams homeParams = new FrameLayout.LayoutParams(
+        FrameLayout.LayoutParams actionsParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, dp(this, 42),
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        homeParams.bottomMargin = dp(this, 24);
-        if (homeButton.getParent() == null) root.addView(homeButton, homeParams);
-        else homeButton.setLayoutParams(homeParams);
-        homeButton.bringToFront();
-        homeButton.setVisibility(View.VISIBLE);
+        actionsParams.bottomMargin = dp(this, 24);
+        if (bottomActions.getParent() == null) root.addView(bottomActions, actionsParams);
+        else bottomActions.setLayoutParams(actionsParams);
+        bottomActions.bringToFront();
+        bottomActions.setVisibility(View.VISIBLE);
         carousel.addView(heapValue, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         heapValue.setVisibility(View.VISIBLE);
@@ -561,8 +581,6 @@ public final class SessionOverviewActivity extends LocalizedActivity {
                 setSlideTitle(portraitHeaderTitle, selected.title);
                 portraitHeaderIcon.setSessionArtwork(
                         gameIcons.get(selected.id), selected.title);
-                portraitHeaderClose.setContentDescription(AppLocalization.text(this,
-                        "Dừng game"));
             }
         }
         for (RuntimeSessionStore.Session session : sessions) {
@@ -900,12 +918,20 @@ public final class SessionOverviewActivity extends LocalizedActivity {
         Window window = getWindow();
         taskPopupStatusBarColor = window.getStatusBarColor();
         taskPopupNavigationBarColor = window.getNavigationBarColor();
+        boolean dimStatusBar = !frostedGlassActive
+                || Color.alpha(taskPopupStatusBarColor) == 255;
+        boolean dimNavigationBar = !frostedGlassActive
+                || Color.alpha(taskPopupNavigationBarColor) == 255;
+        if (!dimStatusBar && !dimNavigationBar) return;
         taskPopupSystemBarsDimmed = true;
-        window.setStatusBarColor(dimSystemBarColor(taskPopupStatusBarColor));
-        window.setNavigationBarColor(dimSystemBarColor(taskPopupNavigationBarColor));
+        if (dimStatusBar)
+            window.setStatusBarColor(dimTaskPopupSystemBarColor(taskPopupStatusBarColor));
+        if (dimNavigationBar)
+            window.setNavigationBarColor(dimTaskPopupSystemBarColor(
+                    taskPopupNavigationBarColor));
     }
 
-    private int dimSystemBarColor(int color) {
+    private int dimTaskPopupSystemBarColor(int color) {
         if (Color.alpha(color) < 255) return 0x80000000;
         return Color.rgb(Color.red(color) / 2,
                 Color.green(color) / 2, Color.blue(color) / 2);
@@ -1038,21 +1064,6 @@ public final class SessionOverviewActivity extends LocalizedActivity {
         return result;
     }
 
-    private TextView createPlainCloseButton(Context context) {
-        TextView close = new TextView(context);
-        close.setText(AppLocalization.text(context, "Đóng"));
-        close.setTextColor(COLOR_ACCENT);
-        close.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        close.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        close.setGravity(Gravity.CENTER);
-        close.setContentDescription(AppLocalization.text(context, "Dừng game"));
-        close.setMinWidth(dp(context, 52));
-        close.setMinHeight(dp(context, 40));
-        close.setClickable(true);
-        close.setFocusable(true);
-        return close;
-    }
-
     private final class TaskCardGlassView extends BlurView {
         final SessionCard owner;
 
@@ -1133,16 +1144,20 @@ public final class SessionOverviewActivity extends LocalizedActivity {
                         int heapHeight = child.getMeasuredHeight();
                         if (landscape) {
                             int cardLeft = (width - cardWidth) / 2;
-                            int heapLeft = Math.max(0, (cardLeft - heapWidth) / 2);
                             int cardTop = (height - cardHeight) / 2
                                     - dp(SessionOverviewActivity.this, 16);
-                            child.layout(heapLeft, cardTop,
-                                    heapLeft + heapWidth, cardTop + heapHeight);
+                            int heapLeft = Math.max(cardLeft,
+                                    cardLeft + cardWidth
+                                            - dp(SessionOverviewActivity.this, 14) - heapWidth);
+                            int heapTop = cardTop
+                                    + (dp(SessionOverviewActivity.this, 64) - heapHeight) / 2;
+                            child.layout(heapLeft, heapTop,
+                                    heapLeft + heapWidth, heapTop + heapHeight);
                         } else {
-                            FrameLayout.LayoutParams homeParams =
-                                    (FrameLayout.LayoutParams) homeButton.getLayoutParams();
-                            int homeTop = height - homeParams.bottomMargin
-                                    - homeButton.getMeasuredHeight();
+                            FrameLayout.LayoutParams actionsParams =
+                                    (FrameLayout.LayoutParams) bottomActions.getLayoutParams();
+                            int homeTop = height - actionsParams.bottomMargin
+                                    - bottomActions.getMeasuredHeight();
                             int cardTop = (height - cardHeight) / 2
                                     - dp(SessionOverviewActivity.this, 16);
                             int cardBottom = cardTop + cardHeight;
@@ -1336,6 +1351,8 @@ public final class SessionOverviewActivity extends LocalizedActivity {
             fallback.setBackgroundColor(
                     frostedGlassActive ? Color.TRANSPARENT : COLOR_TASK_PREVIEW_FALLBACK);
             iconView = new GameIconView(context);
+            iconView.setGlassAppearance(frostedGlassActive);
+            iconView.setGlassOutlineVisible(false);
             fallback.addView(iconView, new LinearLayout.LayoutParams(
                     dp(context, 72), dp(context, 72)));
             TextView unavailable = new TextView(context);
@@ -1374,6 +1391,8 @@ public final class SessionOverviewActivity extends LocalizedActivity {
             addView(topBar, topParams);
 
             GameIconView headerIcon = new GameIconView(context);
+            headerIcon.setGlassAppearance(frostedGlassActive);
+            headerIcon.setGlassOutlineVisible(false);
             headerIcon.setContentDescription(
                     AppLocalization.text(context, "Icon game"));
             topBarContent.addView(headerIcon, new LinearLayout.LayoutParams(
@@ -1393,13 +1412,16 @@ public final class SessionOverviewActivity extends LocalizedActivity {
             titleParams.setMargins(dp(context, 10), 0, dp(context, 8), 0);
             topBarContent.addView(title, titleParams);
 
-            TextView close = createPlainCloseButton(context);
-            close.setOnClickListener(view -> confirmClose(session));
-            topBarContent.addView(close);
+            View heapSlot = new View(context);
+            heapSlot.setVisibility(View.INVISIBLE);
+            heapSlot.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            topBarContent.addView(heapSlot, new LinearLayout.LayoutParams(
+                    dp(context, 84), dp(context, 40)));
 
             stateView = new TextView(context);
             stateView.setTextColor(COLOR_TEXT);
             stateView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            stateView.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
             stateView.setPadding(dp(context, 12), dp(context, 7),
                     dp(context, 12), dp(context, 7));
             FrameLayout.LayoutParams stateParams = new FrameLayout.LayoutParams(
@@ -1442,7 +1464,7 @@ public final class SessionOverviewActivity extends LocalizedActivity {
             fallbackGlassView = (TaskCardGlassView) createGlassView(
                     new TaskCardGlassView(getContext(), this), getContext(),
                     TASK_CARD_CORNER_RADIUS_DP,
-                    GlassEffectLevels.LEVEL_1, backdropTarget, false);
+                    GlassEffectLevels.MORE_CARDS, backdropTarget, false);
             if (fallbackGlassView == null) return;
             fallbackGlassView.setClickable(false);
             fallbackGlassView.setFocusable(false);
@@ -1529,11 +1551,11 @@ public final class SessionOverviewActivity extends LocalizedActivity {
             canvas.clipPath(cardClipPath);
             super.dispatchDraw(canvas);
             canvas.restoreToCount(clipSave);
-            float inset = dp(getContext(), 1);
             borderPaint.setStyle(Paint.Style.STROKE);
             borderPaint.setStrokeWidth(dp(getContext(), session.foreground ? 1.7f : 1f));
             borderPaint.setColor(session.foreground ? COLOR_ACCENT
                     : frostedGlassActive ? 0x88FFFFFF : COLOR_BORDER);
+            float inset = borderPaint.getStrokeWidth() * 0.5f;
             RectF bounds = new RectF(inset, inset, getWidth() - inset, getHeight() - inset);
             float borderRadius = Math.max(0f, radius - inset);
             canvas.drawRoundRect(bounds, borderRadius, borderRadius, borderPaint);

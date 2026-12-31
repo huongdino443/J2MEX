@@ -37,7 +37,8 @@ public final class GlassEdgeDrawable extends Drawable {
         paint.setShader(new LinearGradient(outer.left, outer.top, outer.right, outer.bottom,
                 new int[]{0x88FFFFFF, 0x24FFFFFF, 0x62FFFFFF},
                 new float[]{0f, 0.52f, 1f}, Shader.TileMode.CLAMP));
-        canvas.drawRoundRect(outer, cornerRadius, cornerRadius, paint);
+        float outerRadius = Math.max(0f, cornerRadius - strokeWidth * 0.5f);
+        canvas.drawRoundRect(outer, outerRadius, outerRadius, paint);
         canvas.restoreToCount(save);
     }
 

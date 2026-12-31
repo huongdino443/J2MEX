@@ -47,18 +47,14 @@ public final class NavigationGlassEdgeView extends View {
 
     @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
         super.onSizeChanged(width, height, oldWidth, oldHeight);
-        float inset = density * 0.75f;
+        float inset = edgePaint.getStrokeWidth() * 0.5f;
         bounds.set(inset, inset, width - inset, height - inset);
         if (bounds.width() <= 0 || bounds.height() <= 0) return;
-        radius = Math.min(cornerRadiusDp * density,
+        radius = Math.min(Math.max(0f, cornerRadiusDp * density - inset),
                 Math.min(bounds.width(), bounds.height()) * 0.5f);
-        verticalEdgeShader = new LinearGradient(0f, bounds.top, 0f, bounds.bottom,
-                new int[]{0x24F4F4F4, 0x18EEEEEE, 0x10EEEEEE, 0x20CCCCCC},
-                new float[]{0f, 0.28f, 0.72f, 1f}, Shader.TileMode.CLAMP);
-        horizontalReflectionShader = new LinearGradient(bounds.left + radius,
-                bounds.top + 1f, bounds.right - radius, bounds.top + 1f,
-                new int[]{0x00FFFFFF, 0x20FFFFFF, 0x2AFFFFFF, 0x20FFFFFF, 0x00FFFFFF},
-                new float[]{0f, 0.22f, 0.5f, 0.78f, 1f}, Shader.TileMode.CLAMP);
+        verticalEdgeShader = GameIconView.createGlassEdgeGradient(bounds);
+        horizontalReflectionShader =
+                GameIconView.createGlassReflectionGradient(bounds, radius);
     }
 
     @Override protected void onDraw(Canvas canvas) {

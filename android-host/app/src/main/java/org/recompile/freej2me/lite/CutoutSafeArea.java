@@ -45,6 +45,11 @@ final class CutoutSafeArea {
     }
 
     static void install(View contentRoot, boolean reserveNavigationBars) {
+        install(contentRoot, reserveNavigationBars, reserveNavigationBars);
+    }
+
+    static void install(View contentRoot, boolean reserveNavigationBars,
+            boolean reserveNavigationBottom) {
         final int baseLeft = contentRoot.getPaddingLeft();
         final int baseTop = contentRoot.getPaddingTop();
         final int baseRight = contentRoot.getPaddingRight();
@@ -118,8 +123,10 @@ final class CutoutSafeArea {
                 if (possibleImeBottom > minimumImeInset)
                     imeBottom = possibleImeBottom;
             }
-            int bottom = baseBottom + Math.max(Math.max(safeBottom, navigationBottom),
-                    imeBottom);
+            int reservedNavigationBottom = reserveNavigationBottom
+                    ? navigationBottom : 0;
+            int bottom = baseBottom + Math.max(Math.max(safeBottom,
+                    reservedNavigationBottom), imeBottom);
             if (view.getPaddingLeft() != left || view.getPaddingTop() != top
                     || view.getPaddingRight() != right || view.getPaddingBottom() != bottom) {
                 view.setPadding(left, top, right, bottom);

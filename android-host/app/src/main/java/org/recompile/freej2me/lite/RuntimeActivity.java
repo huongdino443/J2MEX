@@ -321,8 +321,11 @@ public class RuntimeActivity extends LocalizedActivity {
             new IdentityHashMap<>();
     private final IdentityHashMap<Dialog, View.OnAttachStateChangeListener>
             runtimeDialogSystemBarListeners = new IdentityHashMap<>();
+    private final IdentityHashMap<Dialog, ViewTreeObserver.OnGlobalLayoutListener>
+            runtimeDialogImeListeners = new IdentityHashMap<>();
     private int undimmedStatusBarColor;
     private int undimmedNavigationBarColor;
+    private int gameplayNavigationBarColor = UI_BACKGROUND;
     private final ArrayList<BlurView> externalRuntimeGlassBlurViews = new ArrayList<>();
     private final ArrayList<BlurView> nonOccludingRuntimeGlassBlurViews = new ArrayList<>();
     private final IdentityHashMap<BlurView, Integer> externalRuntimeGlassBlurRadii = new IdentityHashMap<>();
@@ -454,6 +457,7 @@ public class RuntimeActivity extends LocalizedActivity {
     private volatile int displayRefreshHz;
     private int statusBarInsetTop;
     private int visibleStatusBarInsetTop;
+    private int popupStableStatusBarInsetTop;
     private int cutoutSafeInsetLeft;
     private int cutoutSafeInsetTop;
     private int cutoutSafeInsetRight;
@@ -810,8 +814,10 @@ public class RuntimeActivity extends LocalizedActivity {
         Window window = getWindow();
         if (window == null) return;
         int color = wallpaperSelected ? Color.TRANSPARENT : UI_BACKGROUND;
+        gameplayNavigationBarColor = color;
         window.setStatusBarColor(color);
-        window.setNavigationBarColor(color);
+        window.setNavigationBarColor(isLegacyFrostedTextInputActive()
+                ? Color.TRANSPARENT : color);
         if (Build.VERSION.SDK_INT >= 29) {
             window.setStatusBarContrastEnforced(false);
             window.setNavigationBarContrastEnforced(false);
@@ -865,6 +871,15 @@ public class RuntimeActivity extends LocalizedActivity {
         Window window = dialog.getWindow();
         if (window == null || runtimeDialogSystemBarListeners.containsKey(dialog)) return;
         View decor = window.getDecorView();
+        final boolean[] imeVisible = { isRuntimeImeVisible(decor) };
+        ViewTreeObserver.OnGlobalLayoutListener imeListener = () -> {
+            boolean nextImeVisible = isRuntimeImeVisible(decor);
+            if (imeVisible[0] == nextImeVisible) return;
+            imeVisible[0] = nextImeVisible;
+            if (dialog.isShowing()) applyStatusBarPreference(window);
+        };
+        runtimeDialogImeListeners.put(dialog, imeListener);
+        decor.getViewTreeObserver().addOnGlobalLayoutListener(imeListener);
         View.OnAttachStateChangeListener listener = new View.OnAttachStateChangeListener() {
             @Override public void onViewAttachedToWindow(View view) {
                 updateRuntimePopupSystemBarDim(dialog, window.getAttributes().dimAmount);
@@ -872,6 +887,10 @@ public class RuntimeActivity extends LocalizedActivity {
 
             @Override public void onViewDetachedFromWindow(View view) {
                 updateRuntimePopupSystemBarDim(dialog, 0f);
+                ViewTreeObserver observer = view.getViewTreeObserver();
+                if (observer.isAlive())
+                    observer.removeOnGlobalLayoutListener(imeListener);
+                runtimeDialogImeListeners.remove(dialog);
                 view.removeOnAttachStateChangeListener(this);
                 runtimeDialogSystemBarListeners.remove(dialog);
             }
@@ -967,16 +986,22 @@ public class RuntimeActivity extends LocalizedActivity {
     }
 
     private boolean shouldHideNavigationBarWithStatusPreference() {
-        return !statusBarVisible;
+        return isFullScreenModeEnabled();
     }
 
     private boolean isFullScreenModeEnabled() {
-        return !statusBarVisible;
+        return isGameplayCanvasActive() && !statusBarVisible;
     }
 
     private boolean isCanvasStretchToFillActive() {
-        return gameSettings != null && gameSettings.canvasStretchToFill
+        return isGameplayCanvasActive()
+                && gameSettings != null && gameSettings.canvasStretchToFill
                 && !gameSettings.reserveGamepadArea;
+    }
+
+    private boolean isGameplayCanvasActive() {
+        return initialDisplayReady && !stopping && !nativeVisible
+                && textInputPanel == null;
     }
 
     private boolean shouldLayCanvasBehindSystemSafeAreas() {
@@ -996,18 +1021,34 @@ public class RuntimeActivity extends LocalizedActivity {
         return inset + dp(8);
     }
 
+    private boolean isRuntimeImeVisible(View source) {
+        View decor = source != null && source.isAttachedToWindow()
+                ? source.getRootView() : getWindow().getDecorView().getRootView();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsets insets = decor.getRootWindowInsets();
+            return insets != null && insets.isVisible(WindowInsets.Type.ime());
+        }
+        Rect visibleFrame = new Rect();
+        decor.getWindowVisibleDisplayFrame(visibleFrame);
+        android.graphics.Point displaySize = new android.graphics.Point();
+        getWindowManager().getDefaultDisplay().getRealSize(displaySize);
+        return displaySize.y - visibleFrame.bottom >= dp(120);
+    }
+
     private void applyStatusBarPreference(Window targetWindow) {
         if (targetWindow == null) return;
         boolean editingTextInput = isTextInputAdjustingForIme();
         boolean legacyTextInput = Build.VERSION.SDK_INT < Build.VERSION_CODES.R
                 && editingTextInput;
-        boolean hideStatusBar = !statusBarVisible;
-        boolean hideNavigationBar = (shouldHideNavigationBarWithStatusPreference()
-                || isCanvasStretchToFillActive()) && !legacyTextInput;
+        boolean legacyFrostedTextInput = isLegacyFrostedTextInputActive();
+        boolean hideStatusBar = isFullScreenModeEnabled();
+        boolean hideNavigationBar = shouldHideNavigationBarWithStatusPreference()
+                || isCanvasStretchToFillActive();
         int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE;
         if (!editingTextInput || legacyTextInput)
             flags |= View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN;
-        if (targetWindow == getWindow() && !legacyTextInput)
+        if (targetWindow == getWindow()
+                && (!legacyTextInput || legacyFrostedTextInput))
             flags |= View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
         if (hideNavigationBar)
             flags |= View.SYSTEM_UI_FLAG_HIDE_NAVIGATION;
@@ -1027,6 +1068,13 @@ public class RuntimeActivity extends LocalizedActivity {
             targetWindow.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         }
         targetWindow.getDecorView().setSystemUiVisibility(flags);
+        if (targetWindow == getWindow()) {
+            if (legacyFrostedTextInput) {
+                targetWindow.setNavigationBarColor(Color.TRANSPARENT);
+            } else if (runtimePopupSystemBarDimRequests.isEmpty()) {
+                targetWindow.setNavigationBarColor(gameplayNavigationBarColor);
+            }
+        }
         if (Build.VERSION.SDK_INT >= 30) {
             WindowInsetsController controller = targetWindow.getInsetsController();
             if (controller != null) {
@@ -1048,6 +1096,11 @@ public class RuntimeActivity extends LocalizedActivity {
     private boolean isTextInputAdjustingForIme() {
         return textInputPanel != null
                 || Build.VERSION.SDK_INT < Build.VERSION_CODES.R && nativeTextFieldFocused;
+    }
+
+    private boolean isLegacyFrostedTextInputActive() {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.R
+                && frostedGlassActive && isTextInputAdjustingForIme();
     }
 
     private void onNativeTextFieldFocusChanged(boolean focused) {
@@ -1196,7 +1249,6 @@ public class RuntimeActivity extends LocalizedActivity {
             popup.setOutsideTouchable(cancelable);
             popup.setInputMethodMode(PopupWindow.INPUT_METHOD_NEEDED);
             popup.setSoftInputMode(softInputMode);
-
             boolean dimInsideParent = additionalDimHost != null
                     && additionalDimHost != root;
             if (!dimInsideParent) {
@@ -1697,6 +1749,8 @@ public class RuntimeActivity extends LocalizedActivity {
 
     private void applyRuntimeInsets(WindowInsets insets) {
         if (root == null || gamePane == null || controlsLayer == null) return;
+        boolean statusBarVisibleInCurrentMode =
+                !isGameplayCanvasActive() || statusBarVisible;
         int safeLeft = 0;
         int safeTop = 0;
         int safeRight = 0;
@@ -1704,6 +1758,7 @@ public class RuntimeActivity extends LocalizedActivity {
         int navigationLeft = 0;
         int navigationRight = 0;
         int navigationBottom = 0;
+        int stableNavigationBottom = 0;
         int imeBottomInset = 0;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
                 && insets.isVisible(WindowInsets.Type.ime())) {
@@ -1715,11 +1770,18 @@ public class RuntimeActivity extends LocalizedActivity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             visibleStatusBarInsetTop =
                     insets.getInsets(WindowInsets.Type.statusBars()).top;
-        } else if (statusBarVisible) {
+            popupStableStatusBarInsetTop =
+                    insets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars()).top;
+            stableNavigationBottom =
+                    insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()).bottom;
+        } else if (statusBarVisibleInCurrentMode) {
             visibleStatusBarInsetTop = Math.max(
                     insets.getStableInsetTop(), insets.getSystemWindowInsetTop());
+            popupStableStatusBarInsetTop = visibleStatusBarInsetTop;
         } else {
             visibleStatusBarInsetTop = 0;
+            popupStableStatusBarInsetTop = Math.max(
+                    insets.getStableInsetTop(), insets.getSystemWindowInsetTop());
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             android.graphics.Insets navigationInsets =
@@ -1736,25 +1798,36 @@ public class RuntimeActivity extends LocalizedActivity {
             if (navigationBottom == 0 && !isTextInputAdjustingForIme())
                 navigationBottom = Math.max(0, insets.getSystemWindowInsetBottom());
         }
-        if (isCanvasStretchToFillActive()) {
-            navigationBarPopupInsetBottom = navigationBottom;
+        if (!isGameplayCanvasActive()
+                && navigationLeft == 0 && navigationRight == 0 && navigationBottom == 0) {
+            String dimensionName = isLandscapeViewport()
+                    ? "navigation_bar_width" : "navigation_bar_height";
+            int dimensionId = getResources().getIdentifier(
+                    dimensionName, "dimen", "android");
+            if (dimensionId != 0) {
+                int fallbackInset = getResources().getDimensionPixelSize(dimensionId);
+                if (isLandscapeViewport()) navigationRight = fallbackInset;
+                else navigationBottom = fallbackInset;
+            }
+        }
+        navigationBarPopupInsetBottom = Math.max(navigationBottom, stableNavigationBottom);
+        boolean preserveLegacyGlassInputInsets = isLegacyFrostedTextInputActive();
+        if (isCanvasStretchToFillActive() && !preserveLegacyGlassInputInsets) {
             // Canvas stretch intentionally uses the hidden navigation area.
             navigationLeft = 0;
             navigationRight = 0;
             navigationBottom = 0;
-        } else {
-            navigationBarPopupInsetBottom = navigationBottom;
         }
-        if (isFullScreenModeEnabled()) {
+        if (isFullScreenModeEnabled() && !preserveLegacyGlassInputInsets) {
             navigationLeft = 0;
             navigationRight = 0;
             navigationBottom = 0;
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R
-                && isTextInputAdjustingForIme()) {
-            // Legacy text input uses adjustResize. The system now fits the
-            // content around navigation bars, so applying their stable inset
-            // again would push the command bar below the usable viewport.
+                && isTextInputAdjustingForIme()
+                && !preserveLegacyGlassInputInsets) {
+            // Non-glass legacy input is already fitted around system bars.
+            // Glass input draws under the transparent navigation bar instead.
             navigationLeft = 0;
             navigationRight = 0;
             navigationBottom = 0;
@@ -1782,13 +1855,13 @@ public class RuntimeActivity extends LocalizedActivity {
         boolean stretchCanvas = isCanvasStretchToFillActive();
         int topInset;
         if (stretchCanvas) {
-            topInset = statusBarVisible ? insets.getStableInsetTop() : 0;
-            if (statusBarVisible && topInset <= 0)
+            topInset = statusBarVisibleInCurrentMode ? insets.getStableInsetTop() : 0;
+            if (statusBarVisibleInCurrentMode && topInset <= 0)
                 topInset = insets.getSystemWindowInsetTop();
         } else {
-            topInset = fitLegacyTextInput && statusBarVisible
+            topInset = fitLegacyTextInput && statusBarVisibleInCurrentMode
                     ? insets.getStableInsetTop() : 0;
-            if (fitLegacyTextInput && statusBarVisible && topInset <= 0)
+            if (fitLegacyTextInput && statusBarVisibleInCurrentMode && topInset <= 0)
                 topInset = insets.getSystemWindowInsetTop();
         }
         statusBarInsetTop = Math.max(0, topInset);
@@ -1912,11 +1985,16 @@ public class RuntimeActivity extends LocalizedActivity {
             int[] rootPosition = new int[2];
             root.getLocationOnScreen(rootPosition);
             int rootBottom = rootPosition[1] + root.getHeight();
-            int obscuredBottom = Math.max(0, rootBottom - visibleFrame.bottom);
+            android.graphics.Point displaySize = new android.graphics.Point();
+            getWindowManager().getDefaultDisplay().getRealSize(displaySize);
+            int obscuredBottom = Math.max(
+                    Math.max(0, rootBottom - visibleFrame.bottom),
+                    Math.max(0, displaySize.y - visibleFrame.bottom));
             if (obscuredBottom >= dp(120)) inset = obscuredBottom;
         }
         if (legacyImeBottomInset == inset) return;
         legacyImeBottomInset = inset;
+        applyStatusBarPreference();
         root.requestApplyInsets();
     }
 
@@ -2755,7 +2833,9 @@ public class RuntimeActivity extends LocalizedActivity {
                 landscapeLayout = landscape;
                 composeLayout(landscape);
             }
-            dialog.setVerticalOffset(landscape && !isFullScreenModeEnabled()
+            boolean centerInSafeViewport = isPortraitFullscreenPopupSafeViewport()
+                    || landscape && !isFullScreenModeEnabled();
+            dialog.setVerticalOffset(centerInSafeViewport
                     ? runtimePopupSafeCenterOffset() : 0);
             setDialogWindowSize(dialog, AppPopupDimensions.RUNTIME_DIALOG_SIDE_MARGIN_DP,
                     AppPopupDimensions.WIDE_DIALOG_MAX_WIDTH_DP, availableDialogHeight());
@@ -4104,6 +4184,13 @@ public class RuntimeActivity extends LocalizedActivity {
         if (window == null) return;
         int availableWidth = Math.max(dp(1), currentViewportWidthPx() - dp(sideMarginDp));
         window.setLayout(Math.min(availableWidth, dp(maxWidthDp)), height);
+        WindowManager.LayoutParams attributes = window.getAttributes();
+        int safeCenterOffset = isPortraitFullscreenPopupSafeViewport()
+                ? runtimePopupSafeCenterOffset() : 0;
+        if (attributes.y != safeCenterOffset) {
+            attributes.y = safeCenterOffset;
+            window.setAttributes(attributes);
+        }
     }
 
     private void registerResponsiveDialog(RuntimePopup dialog, Runnable resize,
@@ -4163,16 +4250,42 @@ public class RuntimeActivity extends LocalizedActivity {
         return (runtimePopupTopSafeInset() - runtimePopupBottomSafeInset()) / 2;
     }
 
+    private boolean isPortraitFullscreenPopupSafeViewport() {
+        return !isLandscapeViewport() && isGameplayCanvasActive()
+                && (isFullScreenModeEnabled() || isCanvasStretchToFillActive());
+    }
+
     private int runtimePopupTopSafeInset() {
-        return Math.max(visibleStatusBarInsetTop, cutoutSafeInsetTop);
+        int inset = Math.max(visibleStatusBarInsetTop, cutoutSafeInsetTop);
+        if (isPortraitFullscreenPopupSafeViewport()) {
+            inset = Math.max(inset, popupStableStatusBarInsetTop);
+            if (inset == 0) {
+                int dimensionId = getResources().getIdentifier(
+                        "status_bar_height", "dimen", "android");
+                if (dimensionId != 0)
+                    inset = getResources().getDimensionPixelSize(dimensionId);
+            }
+        }
+        return inset;
     }
 
     private int runtimePopupBottomSafeInset() {
         int bottomInset = cutoutSafeInsetBottom;
         boolean navigationVisible = !navigationBarHiddenByRuntime
                 && !isFullScreenModeEnabled() && !isCanvasStretchToFillActive();
-        if (navigationVisible)
+        boolean reserveNavigationArea = navigationVisible
+                || isPortraitFullscreenPopupSafeViewport();
+        if (reserveNavigationArea) {
             bottomInset = Math.max(bottomInset, navigationBarPopupInsetBottom);
+            if (isPortraitFullscreenPopupSafeViewport()
+                    && bottomInset <= cutoutSafeInsetBottom) {
+                int dimensionId = getResources().getIdentifier(
+                        "navigation_bar_height", "dimen", "android");
+                if (dimensionId != 0)
+                    bottomInset = Math.max(bottomInset,
+                            getResources().getDimensionPixelSize(dimensionId));
+            }
+        }
         return bottomInset;
     }
 
@@ -4181,10 +4294,17 @@ public class RuntimeActivity extends LocalizedActivity {
                 ? root.getHeight() : getResources().getDisplayMetrics().heightPixels;
         android.graphics.Rect visibleFrame = new android.graphics.Rect();
         getWindow().getDecorView().getWindowVisibleDisplayFrame(visibleFrame);
-        if (visibleFrame.height() > dp(200)) available = Math.min(available, visibleFrame.height());
+        boolean portraitFullscreenSafeArea = isPortraitFullscreenPopupSafeViewport();
+        if (!portraitFullscreenSafeArea && visibleFrame.height() > dp(200))
+            available = Math.min(available, visibleFrame.height());
         boolean landscape = isLandscapeViewport();
         int margin = dp(verticalMarginDp);
         int minimum = landscape ? dp(180) : dp(220);
+        if (portraitFullscreenSafeArea) {
+            available = Math.max(dp(1), available
+                    - runtimePopupTopSafeInset() - runtimePopupBottomSafeInset());
+            return Math.max(dp(1), available - margin);
+        }
         return Math.max(minimum, available - margin);
     }
 
@@ -7222,6 +7342,17 @@ public class RuntimeActivity extends LocalizedActivity {
                                     gamePane.setVisibility(View.VISIBLE);
                                 if (edgeMenu != null && textInputPanel == null)
                                     edgeMenu.setVisibility(View.VISIBLE);
+                                if (isGameplayCanvasActive()) {
+                                    applyStatusBarPreference();
+                                    if (root != null) {
+                                        root.requestApplyInsets();
+                                        root.postOnAnimation(() -> {
+                                            if (!isGameplayCanvasActive()) return;
+                                            applyStatusBarPreference();
+                                            root.requestApplyInsets();
+                                        });
+                                    }
+                                }
                                 updateFpsOverlayVisibility();
                                 updateCanvasLayout();
                             });
@@ -8546,6 +8677,8 @@ public class RuntimeActivity extends LocalizedActivity {
             nativeScreen.clear(); nativeScreen.setVisibility(View.GONE);
             gamePane.setVisibility(initialDisplayReady ? View.VISIBLE : View.INVISIBLE);
         }
+        applyStatusBarPreference();
+        if (root != null) root.requestApplyInsets();
         updateFpsOverlayVisibility();
         updateCanvasLayout();
     }
@@ -8695,8 +8828,6 @@ public class RuntimeActivity extends LocalizedActivity {
         keyboardRequested = false;
         getWindow().setSoftInputMode(
                 WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        applyStatusBarPreference();
-        if (root != null) root.requestApplyInsets();
         if (edgeMenu != null) edgeMenu.setVisibility(View.VISIBLE);
         if (nativeVisible) {
             nativeScreen.setVisibility(View.VISIBLE);
@@ -8705,6 +8836,8 @@ public class RuntimeActivity extends LocalizedActivity {
             gamePane.setVisibility(initialDisplayReady ? View.VISIBLE : View.INVISIBLE);
             nativeScreen.setVisibility(View.GONE);
         }
+        applyStatusBarPreference();
+        if (root != null) root.requestApplyInsets();
         updateFpsOverlayVisibility();
         updateCanvasLayout();
     }
