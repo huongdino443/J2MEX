@@ -10,7 +10,7 @@
 #### Fixes
 
 - Fix Android 10 crashes when scrolling an open collection in landscape.
-- Keep system bars consistent around popups and remain in task overview after stopping a game.
+- Keep the Android status and navigation bars visible while using LCDUI.
 
 **Install this update over 0.2.0 without uninstalling; existing app and game data will be retained.**
 
