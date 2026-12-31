@@ -234,6 +234,7 @@ public class RuntimeActivity extends LocalizedActivity {
     private BlurView nativeGlassBlurView;
     private View runtimeGlassBackdrop;
     private LauncherWallpaperView gameplayBackdropView;
+    private RuntimeSystemBarBackdropDrawable runtimeSystemBarBackdrop;
     private final ExecutorService gameplayBackdropWorker =
             Executors.newSingleThreadExecutor();
     private String gameplayBackdropUri;
@@ -325,6 +326,7 @@ public class RuntimeActivity extends LocalizedActivity {
             runtimeDialogImeListeners = new IdentityHashMap<>();
     private int undimmedStatusBarColor;
     private int undimmedNavigationBarColor;
+    private int gameplayStatusBarColor = UI_BACKGROUND;
     private int gameplayNavigationBarColor = UI_BACKGROUND;
     private final ArrayList<BlurView> externalRuntimeGlassBlurViews = new ArrayList<>();
     private final ArrayList<BlurView> nonOccludingRuntimeGlassBlurViews = new ArrayList<>();
@@ -814,10 +816,37 @@ public class RuntimeActivity extends LocalizedActivity {
         Window window = getWindow();
         if (window == null) return;
         int color = wallpaperSelected ? Color.TRANSPARENT : UI_BACKGROUND;
+        gameplayStatusBarColor = color;
         gameplayNavigationBarColor = color;
-        window.setStatusBarColor(color);
-        window.setNavigationBarColor(isLegacyFrostedTextInputActive()
-                ? Color.TRANSPARENT : color);
+        applyRuntimeSystemBarAppearance();
+    }
+
+    private boolean isFrostedNativeUiActive() {
+        return frostedGlassActive && (nativeVisible || textInputPanel != null);
+    }
+
+    private void applyRuntimeSystemBarAppearance() {
+        Window window = getWindow();
+        if (window == null) return;
+        if (isFrostedNativeUiActive()) {
+            if (runtimeSystemBarBackdrop == null) {
+                runtimeSystemBarBackdrop = new RuntimeSystemBarBackdropDrawable(
+                        null, UI_BACKGROUND,
+                        GlassEffectLevels.overlayColor(GlassEffectLevels.LEVEL_1));
+            }
+            runtimeSystemBarBackdrop.setWallpaper(gameplayBackdropView == null
+                    ? null : gameplayBackdropView.loadedWallpaperBitmap());
+            // Keep the default theme's fitted content layout. This drawable
+            // supplies the glass backdrop only in the uncovered system-bar area.
+            window.setBackgroundDrawable(runtimeSystemBarBackdrop);
+            window.setStatusBarColor(Color.TRANSPARENT);
+            window.setNavigationBarColor(Color.TRANSPARENT);
+        } else {
+            window.setBackgroundDrawable(new ColorDrawable(UI_BACKGROUND));
+            window.setStatusBarColor(gameplayStatusBarColor);
+            window.setNavigationBarColor(isLegacyFrostedTextInputActive()
+                    ? Color.TRANSPARENT : gameplayNavigationBarColor);
+        }
         if (Build.VERSION.SDK_INT >= 29) {
             window.setStatusBarContrastEnforced(false);
             window.setNavigationBarContrastEnforced(false);
@@ -961,6 +990,7 @@ public class RuntimeActivity extends LocalizedActivity {
         if (runtimeGlassDecorationSource != null)
             runtimeGlassDecorationSource.setVisibility(gameFrameVisibility);
         if (nativeGlassBlurView.isShown()) nativeGlassBlurView.postInvalidate();
+        applyRuntimeSystemBarAppearance();
         refreshRuntimeGlassVisibility();
     }
 
@@ -1068,13 +1098,8 @@ public class RuntimeActivity extends LocalizedActivity {
             targetWindow.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         }
         targetWindow.getDecorView().setSystemUiVisibility(flags);
-        if (targetWindow == getWindow()) {
-            if (legacyFrostedTextInput) {
-                targetWindow.setNavigationBarColor(Color.TRANSPARENT);
-            } else if (runtimePopupSystemBarDimRequests.isEmpty()) {
-                targetWindow.setNavigationBarColor(gameplayNavigationBarColor);
-            }
-        }
+        if (targetWindow == getWindow() && runtimePopupSystemBarDimRequests.isEmpty())
+            applyRuntimeSystemBarAppearance();
         if (Build.VERSION.SDK_INT >= 30) {
             WindowInsetsController controller = targetWindow.getInsetsController();
             if (controller != null) {
@@ -1795,39 +1820,31 @@ public class RuntimeActivity extends LocalizedActivity {
             navigationRight = Math.max(
                     insets.getSystemWindowInsetRight(), insets.getStableInsetRight());
             navigationBottom = Math.max(0, insets.getStableInsetBottom());
-            if (navigationBottom == 0 && !isTextInputAdjustingForIme())
+            // TextField focus alone does not mean the keyboard is visible.
+            // Use the current system inset when the IME is actually hidden,
+            // so transparent glass input still avoids a visible button bar.
+            if (navigationBottom == 0
+                    && !isRuntimeImeVisible(getWindow().getDecorView()))
                 navigationBottom = Math.max(0, insets.getSystemWindowInsetBottom());
         }
-        if (!isGameplayCanvasActive()
-                && navigationLeft == 0 && navigationRight == 0 && navigationBottom == 0) {
-            String dimensionName = isLandscapeViewport()
-                    ? "navigation_bar_width" : "navigation_bar_height";
-            int dimensionId = getResources().getIdentifier(
-                    dimensionName, "dimen", "android");
-            if (dimensionId != 0) {
-                int fallbackInset = getResources().getDimensionPixelSize(dimensionId);
-                if (isLandscapeViewport()) navigationRight = fallbackInset;
-                else navigationBottom = fallbackInset;
-            }
-        }
         navigationBarPopupInsetBottom = Math.max(navigationBottom, stableNavigationBottom);
-        boolean preserveLegacyGlassInputInsets = isLegacyFrostedTextInputActive();
-        if (isCanvasStretchToFillActive() && !preserveLegacyGlassInputInsets) {
+        if (isCanvasStretchToFillActive()) {
             // Canvas stretch intentionally uses the hidden navigation area.
             navigationLeft = 0;
             navigationRight = 0;
             navigationBottom = 0;
         }
-        if (isFullScreenModeEnabled() && !preserveLegacyGlassInputInsets) {
+        if (isFullScreenModeEnabled()) {
             navigationLeft = 0;
             navigationRight = 0;
             navigationBottom = 0;
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R
                 && isTextInputAdjustingForIme()
-                && !preserveLegacyGlassInputInsets) {
-            // Non-glass legacy input is already fitted around system bars.
-            // Glass input draws under the transparent navigation bar instead.
+                && !isLegacyFrostedTextInputActive()) {
+            // Android already fits non-glass input above system bars. Frosted
+            // input stays edge-to-edge so its backdrop reaches the nav bar;
+            // the native UI retains the actual insets above.
             navigationLeft = 0;
             navigationRight = 0;
             navigationBottom = 0;
@@ -1985,11 +2002,11 @@ public class RuntimeActivity extends LocalizedActivity {
             int[] rootPosition = new int[2];
             root.getLocationOnScreen(rootPosition);
             int rootBottom = rootPosition[1] + root.getHeight();
-            android.graphics.Point displaySize = new android.graphics.Point();
-            getWindowManager().getDefaultDisplay().getRealSize(displaySize);
-            int obscuredBottom = Math.max(
-                    Math.max(0, rootBottom - visibleFrame.bottom),
-                    Math.max(0, displaySize.y - visibleFrame.bottom));
+            // Measure only the part of this window still covered by the IME.
+            // Using the physical display bottom here also counts the navigation
+            // area that Android has already removed from a resized, non-glass
+            // window, pushing the LCDUI command bar up a second time.
+            int obscuredBottom = Math.max(0, rootBottom - visibleFrame.bottom);
             if (obscuredBottom >= dp(120)) inset = obscuredBottom;
         }
         if (legacyImeBottomInset == inset) return;

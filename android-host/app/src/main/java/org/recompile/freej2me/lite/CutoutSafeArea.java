@@ -89,20 +89,6 @@ final class CutoutSafeArea {
                     navigationBottom = Math.max(insets.getStableInsetBottom(),
                             insets.getSystemWindowInsetBottom());
                 }
-                if (navigationLeft == 0 && navigationRight == 0 && navigationBottom == 0) {
-                    boolean landscape = contentRoot.getResources().getConfiguration().orientation
-                            == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
-                    String dimensionName = landscape
-                            ? "navigation_bar_width" : "navigation_bar_height";
-                    int dimensionId = contentRoot.getResources().getIdentifier(
-                            dimensionName, "dimen", "android");
-                    if (dimensionId != 0) {
-                        int fallbackInset = contentRoot.getResources()
-                                .getDimensionPixelSize(dimensionId);
-                        if (landscape) navigationRight = fallbackInset;
-                        else navigationBottom = fallbackInset;
-                    }
-                }
             }
             int statusBarInset = insets.getStableInsetTop();
             if (statusBarInset <= 0) statusBarInset = insets.getSystemWindowInsetTop();

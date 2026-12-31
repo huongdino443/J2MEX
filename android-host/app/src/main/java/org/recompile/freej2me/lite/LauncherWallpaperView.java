@@ -10,6 +10,7 @@ import android.os.Looper;
 import android.util.DisplayMetrics;
 import android.view.View;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.BitmapDrawable;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import java.io.IOException;
@@ -76,6 +77,12 @@ final class LauncherWallpaperView extends FrameLayout {
 
     boolean hasLoadedWallpaper() {
         return imageView.getDrawable() != null;
+    }
+
+    Bitmap loadedWallpaperBitmap() {
+        Drawable drawable = imageView.getDrawable();
+        return drawable instanceof BitmapDrawable
+                ? ((BitmapDrawable) drawable).getBitmap() : null;
     }
 
     void drawWallpaper(Canvas canvas, int targetScreenX, int targetScreenY, int alpha) {
