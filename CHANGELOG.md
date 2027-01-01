@@ -8,6 +8,9 @@
 - Improve collection cards, task overview, and long-title display.
 - Match the game-data sync picker’s portrait spacing to the Auto Click popup.
 - Center the About popup within the visible area between the Android system bars.
+- Match the game-data sync search field’s corners to the app’s 8dp input style.
+- Recenter the sync confirmation after the search keyboard closes.
+- Shorten the game-data replacement warning.
 
 #### Fixes
 

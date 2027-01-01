@@ -3686,6 +3686,52 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
         input.hideSoftInputFromWindow(view.getWindowToken(), 0);
     }
 
+    private void hidePopupKeyboardThen(View view, Runnable action) {
+        InputMethodManager input = (InputMethodManager)
+                getSystemService(Context.INPUT_METHOD_SERVICE);
+        View decor = getWindow().getDecorView();
+        boolean keyboardWasVisible = isPopupKeyboardVisible(decor);
+        if (input != null) input.hideSoftInputFromWindow(view.getWindowToken(), 0);
+        if (!keyboardWasVisible) {
+            decor.post(action);
+            return;
+        }
+
+        final boolean[] completed = {false};
+        final android.view.ViewTreeObserver.OnGlobalLayoutListener[] listener = {null};
+        Runnable finish = new Runnable() {
+            @Override public void run() {
+                if (completed[0]) return;
+                completed[0] = true;
+                decor.removeCallbacks(this);
+                android.view.ViewTreeObserver observer = decor.getViewTreeObserver();
+                if (listener[0] != null && observer.isAlive())
+                    observer.removeOnGlobalLayoutListener(listener[0]);
+                if (!isFinishing() && !isDestroyed()) action.run();
+            }
+        };
+        listener[0] = () -> {
+            if (!isPopupKeyboardVisible(decor)) decor.post(finish);
+        };
+        decor.getViewTreeObserver().addOnGlobalLayoutListener(listener[0]);
+        decor.postDelayed(finish, 600);
+    }
+
+    private boolean isPopupKeyboardVisible(View decor) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            android.view.WindowInsets insets = decor.getRootWindowInsets();
+            if (insets != null)
+                return insets.isVisible(android.view.WindowInsets.Type.ime());
+        }
+        Rect visibleFrame = new Rect();
+        decor.getWindowVisibleDisplayFrame(visibleFrame);
+        int[] decorPosition = new int[2];
+        decor.getLocationOnScreen(decorPosition);
+        int screenBottom = Math.max(decorPosition[1] + decor.getRootView().getHeight(),
+                getResources().getDisplayMetrics().heightPixels);
+        return screenBottom - visibleFrame.bottom > dp(this, 120);
+    }
+
     private void showCollectionActions(View anchor,
             GameCollectionStore.Collection collection) {
         showStyledPopup(anchor, new String[]{"Thêm game", "Đổi tên", "Xóa bộ sưu tập"},
@@ -4789,8 +4835,10 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
         PopupInputGlass inputGlass = null;
         View searchSurface = search;
         if (isPopupGlassAvailable(glassBackdropTarget)) {
-            search.setBackground(popupGlassInputOutline(12));
-            inputGlass = new PopupInputGlass(search, 12, glassBackdropTarget);
+            search.setBackground(popupGlassInputOutline(
+                    NativeTextFieldStyle.CORNER_RADIUS_DP));
+            inputGlass = new PopupInputGlass(search,
+                    NativeTextFieldStyle.CORNER_RADIUS_DP, glassBackdropTarget);
             searchSurface = inputGlass;
         }
         LinearLayout.LayoutParams searchParams = new LinearLayout.LayoutParams(
@@ -4833,9 +4881,12 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
                 GameDataTransfer.Summary summary = gameDataSummaries.get(gamePath(source));
                 rows.addView(createGameDataSourceRow(source, summary, () -> {
                     PopupWindow popup = popupRef[0];
-                    if (popup != null) popup.dismiss();
-                    hidePopupKeyboard(search);
-                    showGameDataSyncConfirmation(source, target, summary);
+                    if (popup == null) return;
+                    hidePopupKeyboardThen(search, () -> {
+                        if (!popup.isShowing()) return;
+                        popup.dismiss();
+                        showGameDataSyncConfirmation(source, target, summary);
+                    });
                 }));
                 shown++;
             }
@@ -4959,17 +5010,11 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
                 ? "Copy data from “" + source.title + "” to “" + target.title + "”?\n\n"
                         + gameDataSummaryText(summary) + ".\n\n"
                         + "All existing data for “" + target.title
-                        + "” will be deleted and replaced with data from “" + source.title
-                        + "”. If an error occurs after deleting the destination data, "
-                        + "J2MEX will not restore it. The source data remains unchanged. "
-                        + "Save compatibility is not guaranteed."
+                        + "” will be deleted and replaced with data from “" + source.title + "”."
                 : "Sao chép dữ liệu từ “" + source.title + "” sang “" + target.title
                         + "”?\n\n" + gameDataSummaryText(summary) + ".\n\n"
                         + "Toàn bộ dữ liệu hiện có của “" + target.title
-                        + "” sẽ bị xóa và thay bằng dữ liệu của “" + source.title
-                        + "”. Nếu lỗi xảy ra sau khi xóa dữ liệu đích, J2MEX sẽ không khôi phục "
-                        + "dữ liệu cũ. Dữ liệu game nguồn vẫn được giữ nguyên. "
-                        + "Tính tương thích của dữ liệu lưu không được đảm bảo.";
+                        + "” sẽ bị xóa và thay bằng dữ liệu của “" + source.title + "”.";
         showStyledMessagePopup("Thay thế dữ liệu game?", message,
                 "Đồng bộ dữ liệu", "Hủy",
                 () -> startGameDataSync(source, target));
