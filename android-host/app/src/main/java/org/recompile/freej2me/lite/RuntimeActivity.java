@@ -2481,6 +2481,7 @@ public class RuntimeActivity extends LocalizedActivity {
         private boolean temporarilyHidden;
         private boolean hiddenForBatchEdit;
         private boolean keyboardVisibleBeforeHide;
+        private PopupValidationMessage.Field queryValidation;
         private String selectedFilter = "All";
         private int currentPage;
         private int currentPageCount = 1;
@@ -2582,17 +2583,26 @@ public class RuntimeActivity extends LocalizedActivity {
             int queryHeight = dp(AppPopupDimensions.STANDARD_ACTION_MIN_HEIGHT_DP);
             LinearLayout.LayoutParams queryParams = new LinearLayout.LayoutParams(
                     0, queryHeight, 1f);
+            View querySurface;
             if (frostedGlassActive) {
                 query.setBackgroundColor(Color.TRANSPARENT);
                 queryContainer.setBackground(memorySearchInputBackground(query.hasFocus()));
                 query.setOnFocusChangeListener((view, focused) ->
                         queryContainer.setBackground(memorySearchInputBackground(focused)));
-                searchRow.addView(queryContainer, queryParams);
+                querySurface = queryContainer;
             } else {
-                searchRow.addView(createNeumorphicControlSurface(
+                querySurface = createNeumorphicControlSurface(
                         queryContainer, NativeTextFieldStyle.CORNER_RADIUS_DP,
-                        COLOR_NEUMORPHIC_FACE, 4), queryParams);
+                        COLOR_NEUMORPHIC_FACE, 4);
             }
+            queryValidation = PopupValidationMessage.wrapField(
+                    RuntimeActivity.this, querySurface, query);
+            queryValidation.setOnVisibilityChangedListener(visible -> {
+                if (resetSearchAction != null)
+                    resetSearchAction.setVisibility(!visible && hasSearchBaseline && !historyMode
+                            ? View.VISIBLE : View.GONE);
+            });
+            searchRow.addView(queryValidation.view(), queryParams);
             searchAction = primaryDialogAction(
                     AppLocalization.text(RuntimeActivity.this, "Tìm kiếm"));
             searchAction.setTextColor(UI_BACKGROUND);
@@ -2683,14 +2693,19 @@ public class RuntimeActivity extends LocalizedActivity {
                         new FrameLayout.LayoutParams(-1, -1));
                 popupRoot.addView(popupContentBlurTarget,
                         new FrameLayout.LayoutParams(-1, -1));
-                dialog.setGlassContentView(popupRoot);
             } else {
                 popupRoot = new FrameLayout(RuntimeActivity.this);
                 popupRoot.setClipChildren(false);
                 popupRoot.setClipToPadding(false);
                 popupRoot.addView(card, new FrameLayout.LayoutParams(-1, -1));
-                dialog.setContentView(popupRoot);
             }
+            PopupValidationMessage.Host validationHost =
+                    PopupValidationMessage.wrapPopup(RuntimeActivity.this, popupRoot);
+            queryValidation.setHost(validationHost);
+            if (dialogGlassSurface != null)
+                dialog.setGlassContentView(validationHost);
+            else
+                dialog.setContentView(validationHost);
             dialog.setCancelable(true);
             dialog.setDimAmount(frostedGlassActive
                     ? RUNTIME_POPUP_DIM_AMOUNT : 0.60f);
@@ -3264,7 +3279,8 @@ public class RuntimeActivity extends LocalizedActivity {
             if (searchRequestPending || historyMode) return;
             String value = query.getText().toString().trim().replace(',', '.');
             if (value.isEmpty()) {
-                query.setError(AppLocalization.text(RuntimeActivity.this, "Nhập giá trị số"));
+                queryValidation.showError(AppLocalization.text(
+                        RuntimeActivity.this, "Nhập giá trị số"));
                 return;
             }
             boolean refine = hasSearchBaseline;
@@ -3299,7 +3315,6 @@ public class RuntimeActivity extends LocalizedActivity {
                     initialSearchTotal = reply.total;
                     if (hasSearchBaseline) {
                         query.setText("");
-                        query.setError(null);
                     }
                 }
                 selectedCandidateIds.clear();
@@ -3334,7 +3349,8 @@ public class RuntimeActivity extends LocalizedActivity {
             AppInputHintStyle.apply(query);
             if (resetSearchAction != null)
                 resetSearchAction.setVisibility(hasSearchBaseline && !historyMode
-                        ? View.VISIBLE : View.GONE);
+                        && (queryValidation == null || !queryValidation.hasError())
+                                ? View.VISIBLE : View.GONE);
             searchAction.setEnabled(!searchRequestPending);
             if (searchActionSurface != null)
                 searchActionSurface.setAlpha(searchRequestPending ? 0.62f : 1f);
@@ -3365,7 +3381,6 @@ public class RuntimeActivity extends LocalizedActivity {
             hasRefinedSearch = false;
             initialSearchTotal = 0;
             query.setText("");
-            query.setError(null);
             selectedCandidateIds.clear();
             candidateValues.clear();
             liveValueViews.clear();
@@ -3889,8 +3904,11 @@ public class RuntimeActivity extends LocalizedActivity {
 
             TextView metadata = new TextView(RuntimeActivity.this);
             int selectedCount = selectedCandidateIds.size();
-            metadata.setText(selectedCount + " "
-                    + AppLocalization.text(RuntimeActivity.this, "giá trị được chọn"));
+            String selectedCountLabel = selectedCount + " "
+                    + AppLocalization.text(RuntimeActivity.this, "giá trị được chọn");
+            metadata.setText(selectedCountLabel);
+            metadata.setSingleLine(true);
+            metadata.setEllipsize(android.text.TextUtils.TruncateAt.END);
             addRuntimePopupDescription(card, metadata);
 
             EditText value = new EditText(RuntimeActivity.this);
@@ -3911,6 +3929,7 @@ public class RuntimeActivity extends LocalizedActivity {
                             ? dp(AppPopupDimensions.STANDARD_ACTION_MIN_HEIGHT_DP)
                             : ViewGroup.LayoutParams.WRAP_CONTENT);
             valueParams.topMargin = dp(AppPopupDimensions.SPACE_4_DP);
+            View valueSurface;
             if (frostedGlassActive && popupContentBlurTarget != null) {
                 RuntimeGlassSurface valueGlass = createRuntimeGlassSurface(
                         NativeTextFieldStyle.CORNER_RADIUS_DP,
@@ -3918,19 +3937,13 @@ public class RuntimeActivity extends LocalizedActivity {
                 FrameLayout valueInputContainer = new FrameLayout(RuntimeActivity.this);
                 valueGlass.setContent(valueInputContainer);
                 valueInputContainer.addView(value, new FrameLayout.LayoutParams(-1, -1));
-                card.addView(valueGlass, valueParams);
+                valueSurface = valueGlass;
             } else {
-                card.addView(value, valueParams);
+                valueSurface = value;
             }
-
-            TextView error = new TextView(RuntimeActivity.this);
-            error.setTextColor(0xFFFF8B8B);
-            error.setTextSize(13);
-            error.setVisibility(View.GONE);
-            LinearLayout.LayoutParams errorParams = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            errorParams.topMargin = dp(5);
-            card.addView(error, errorParams);
+            PopupValidationMessage.Field valueValidation =
+                    PopupValidationMessage.wrapField(RuntimeActivity.this, valueSurface, value);
+            card.addView(valueValidation.view(), valueParams);
 
             TextView cancel = dialogAction(AppLocalization.text(RuntimeActivity.this, "Hủy"));
             TextView save = primaryDialogAction(
@@ -3938,11 +3951,14 @@ public class RuntimeActivity extends LocalizedActivity {
             save.setTextColor(UI_ACCENT);
             cancel.setTextColor(UI_MUTED);
             addEdgeSwipePopupFooter(card, null, cancel, save);
+            PopupValidationMessage.Host popupHost =
+                    PopupValidationMessage.wrapPopup(RuntimeActivity.this, card);
+            valueValidation.setHost(popupHost);
             cancel.setOnClickListener(view -> dismissBatchEditPopup());
             save.setOnClickListener(view -> {
                 String newValue = value.getText().toString().trim();
                 if (newValue.isEmpty()) {
-                    value.setError(AppLocalization.text(RuntimeActivity.this,
+                    valueValidation.showError(AppLocalization.text(RuntimeActivity.this,
                             "Nhập giá trị số"));
                     return;
                 }
@@ -3956,9 +3972,8 @@ public class RuntimeActivity extends LocalizedActivity {
                         currentPage, ids, reply -> {
                             save.setEnabled(true);
                             if (!reply.success) {
-                                error.setText(AppLocalization.text(RuntimeActivity.this,
-                                        reply.message));
-                                error.setVisibility(View.VISIBLE);
+                                valueValidation.showError(AppLocalization.text(RuntimeActivity.this,
+                                        "Giá trị không hợp lệ hoặc đã thay đổi."));
                                 return;
                             }
                             selectedCandidateIds.clear();
@@ -3975,7 +3990,7 @@ public class RuntimeActivity extends LocalizedActivity {
             // The runtime framebuffer is brighter than the launcher's popup backdrop.
             // Add a small neutral tint so the same glass level reads consistently.
             popup.setGlassOverlayColor(0x3D181818);
-            popup.setContentView(card);
+            popup.setContentView(popupHost);
             popup.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
                     | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
             setHiddenForBatchEdit(true);

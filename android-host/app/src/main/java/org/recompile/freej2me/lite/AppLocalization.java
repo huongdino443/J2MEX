@@ -641,6 +641,9 @@ public final class AppLocalization {
         add("Giá trị cần áp dụng", "Value to apply");
         add("Không thể sửa đồng loạt: giá trị không phù hợp hoặc đã mất.",
                 "Bulk edit failed: the value is invalid for a selection or an item is unavailable.");
+        add("Giá trị không hợp lệ hoặc đã thay đổi.",
+                "The value is invalid or has changed.");
+        add("Lỗi nhập liệu", "Input error");
         add("Một hoặc nhiều giá trị đã chọn không còn khả dụng.",
                 "One or more selected values are no longer available.");
         add("Chọn ít nhất một giá trị.", "Select at least one value.");

@@ -1369,8 +1369,11 @@ public final class GameSettingsActivity extends LocalizedActivity {
         inputParams.topMargin = dp(16);
         nameInput.setText(prefill);
         nameInput.setSelectAllOnFocus(true);
-        panel.addView(wrapGlassInput(nameInput,
-                NativeTextFieldStyle.CORNER_RADIUS_DP), inputParams);
+        PopupValidationMessage.Field validation = PopupValidationMessage.wrapField(this,
+                wrapGlassInput(nameInput, NativeTextFieldStyle.CORNER_RADIUS_DP), nameInput);
+        panel.addView(validation.view(), inputParams);
+        PopupValidationMessage.Host popupHost = PopupValidationMessage.wrapPopup(this, panel);
+        validation.setHost(popupHost);
 
         TextView overwrite = null;
         if (!profileEditor) {
@@ -1397,7 +1400,7 @@ public final class GameSettingsActivity extends LocalizedActivity {
             showOverwriteProfilePicker(nameInput.getText().toString().trim());
         });
 
-        PopupWindow popup = showPopup(panel,
+        PopupWindow popup = showPopup(popupHost,
                 WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
                         | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
                 PopupWindow.INPUT_METHOD_NEEDED);
@@ -1433,7 +1436,8 @@ public final class GameSettingsActivity extends LocalizedActivity {
                     finish();
                 }
             } catch (IllegalArgumentException error) {
-                nameInput.setError(AppLocalization.text(this, error.getMessage()));
+                validation.showError(
+                        AppLocalization.text(this, error.getMessage()));
                 nameInput.requestFocus();
             } catch (IOException error) {
                 showProfileError(error.getMessage());
@@ -2380,13 +2384,14 @@ public final class GameSettingsActivity extends LocalizedActivity {
 
         int popupWidth = AppPopupViewport.popupWidth(this);
         popupBaseYOffset = AppPopupViewport.verticalCenterOffset(this);
+        View popupPanel = PopupValidationMessage.contentOf(panel);
         View popupContent = panel;
         final BlurViewFacade[] popupGlassController = new BlurViewFacade[1];
         if (frostedGlassActive && settingsBackdropTarget != null) {
             int cornerRadius = AppPopupDimensions.PANEL_CORNER_RADIUS_DP;
-            panel.setBackground(new ColorDrawable(Color.TRANSPARENT));
-            panel.setClipToOutline(true);
-            panel.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+            popupPanel.setBackground(new ColorDrawable(Color.TRANSPARENT));
+            popupPanel.setClipToOutline(true);
+            popupPanel.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
 
             FrameLayout glassContainer = new FrameLayout(this);
             GradientDrawable shape = new GradientDrawable();
@@ -2426,8 +2431,8 @@ public final class GameSettingsActivity extends LocalizedActivity {
         dim.setOnClickListener(view -> popup.dismiss());
         activePopup = popup;
         activePopupDim = dim;
-        activePopupPanel = panel;
-        popupScrollableContent = findPopupScrollView(panel);
+        activePopupPanel = popupPanel;
+        popupScrollableContent = findPopupScrollView(popupPanel);
         popupFixedChromeHeight = popupScrollableContent == null ? 0
                 : dp(popupScrollableContent.getPopupFixedChromeDp());
         popup.setOnDismissListener(() -> {
@@ -2436,7 +2441,7 @@ public final class GameSettingsActivity extends LocalizedActivity {
                 popupGlassController[0].setBlurAutoUpdate(false);
                 settingsBlurControllers.remove(popupGlassController[0]);
             }
-            disableGlassSurfacesWithin(panel);
+            disableGlassSurfacesWithin(popupPanel);
             if (dim.getParent() instanceof ViewGroup) {
                 ((ViewGroup) dim.getParent()).removeView(dim);
             }
@@ -2452,11 +2457,11 @@ public final class GameSettingsActivity extends LocalizedActivity {
         });
         popup.showAtLocation(contentRoot, Gravity.CENTER, 0, popupBaseYOffset);
         if (popupScrollableContent != null) {
-            panel.measure(View.MeasureSpec.makeMeasureSpec(
+            popupPanel.measure(View.MeasureSpec.makeMeasureSpec(
                             popupWidth, View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
             popupFixedChromeHeight = Math.max(0,
-                    panel.getMeasuredHeight() - popupScrollableContent.getMeasuredHeight());
+                    popupPanel.getMeasuredHeight() - popupScrollableContent.getMeasuredHeight());
             updatePopupScrollLimit(popupScrollableContent, currentVisibleFrameHeight());
         }
         popup.update(0, popupBaseYOffset,

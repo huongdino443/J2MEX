@@ -3245,13 +3245,14 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
             activeStyledPopup.dismiss();
         }
         AppPopupScrollbars.hide(panel);
+        View popupPanel = PopupValidationMessage.contentOf(panel);
         boolean inputMethodRequired = needsInputMethod
-                || AppPopupInputMethod.containsEditor(panel);
+                || AppPopupInputMethod.containsEditor(popupPanel);
         boolean useGlass = isPopupGlassAvailable(blurSource);
         int cornerRadius = AppPopupDimensions.PANEL_CORNER_RADIUS_DP;
         View popupContent = panel;
         if (useGlass) {
-            preparePopupGlassSurface(panel, cornerRadius);
+            preparePopupGlassSurface(popupPanel, cornerRadius);
             popupContent = createPopupGlassContainer(
                     panel, cornerRadius, glassLevel, false, blurSource);
         }
@@ -3277,8 +3278,8 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
         if (dismissOnOutside) dim.setOnClickListener(view -> popup.dismiss());
         activeStyledPopup = popup;
         activePopupDim = dim;
-        activePopupPanel = panel;
-        activePopupScrollView = findPopupScrollView(panel);
+        activePopupPanel = popupPanel;
+        activePopupScrollView = findPopupScrollView(popupPanel);
         popup.setOnDismissListener(() -> {
             removeActiveInputPopupKeyboardListener();
             removeActivePopupGlass();
@@ -3634,13 +3635,17 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 dp(this, AppPopupDimensions.STANDARD_ACTION_MIN_HEIGHT_DP));
         inputParams.topMargin = dp(this, 16);
-        panel.addView(inputSurface, inputParams);
+        PopupValidationMessage.Field validation =
+                PopupValidationMessage.wrapField(this, inputSurface, input);
+        panel.addView(validation.view(), inputParams);
+        PopupValidationMessage.Host popupHost = PopupValidationMessage.wrapPopup(this, panel);
+        validation.setHost(popupHost);
 
         TextView cancel = styledActionButton("Hủy", false);
         TextView confirm = styledActionButton("Xác nhận", true);
         AppPopupFooter.add(this, panel, null, cancel, confirm);
 
-        PopupWindow popup = showModalPopup(panel, true, true,
+        PopupWindow popup = showModalPopup(popupHost, true, true,
                 new ColorDrawable(Color.TRANSPARENT), GlassEffectLevels.POPUP,
                 glassBackdropTarget);
         if (inputGlass != null)
@@ -3649,12 +3654,14 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
         confirm.setOnClickListener(v -> {
             String name = input.getText().toString().trim();
             if (name.isEmpty()) {
-                input.setError(AppLocalization.text(this, "Nhập tên bộ sưu tập"));
+                validation.showError(
+                        AppLocalization.text(this, "Nhập tên bộ sưu tập"));
                 input.requestFocus();
                 return;
             }
             if (collectionNameExists(name, ignoredCollectionId)) {
-                input.setError(AppLocalization.text(this, "Tên bộ sưu tập đã tồn tại"));
+                validation.showError(
+                        AppLocalization.text(this, "Tên bộ sưu tập đã tồn tại"));
                 input.requestFocus();
                 return;
             }
@@ -4706,14 +4713,18 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 dp(this, AppPopupDimensions.STANDARD_ACTION_MIN_HEIGHT_DP));
         inputParams.topMargin = dp(this, 16);
-        panel.addView(inputSurface, inputParams);
+        PopupValidationMessage.Field validation =
+                PopupValidationMessage.wrapField(this, inputSurface, input);
+        panel.addView(validation.view(), inputParams);
+        PopupValidationMessage.Host popupHost = PopupValidationMessage.wrapPopup(this, panel);
+        validation.setHost(popupHost);
 
         TextView restore = styledActionButton("Khôi phục", true);
         TextView cancel = styledActionButton("Hủy", false);
         TextView confirm = styledActionButton("Xác nhận", true);
         AppPopupFooter.add(this, panel, restore, cancel, confirm);
 
-        PopupWindow popup = showModalPopup(panel, true, true,
+        PopupWindow popup = showModalPopup(popupHost, true, true,
                 new ColorDrawable(Color.TRANSPARENT), GlassEffectLevels.POPUP,
                 glassBackdropTarget);
         if (inputGlass != null)
@@ -4727,7 +4738,8 @@ import org.recompile.freej2me.lite.nativeui.NativeTextFieldStyle;
         confirm.setOnClickListener(view -> {
             String title = input.getText().toString().trim();
             if (title.isEmpty()) {
-                input.setError(AppLocalization.text(this, "Nhập tên game"));
+                validation.showError(
+                        AppLocalization.text(this, "Nhập tên game"));
                 input.requestFocus();
                 return;
             }

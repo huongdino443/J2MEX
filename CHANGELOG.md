@@ -17,6 +17,7 @@
 - Fix Android 10 crashes when scrolling an open collection in landscape.
 - Keep the Android status and navigation bars visible throughout LCDUI, including text input.
 - Keep the wallpaper and Frosted Glass backdrop behind Android system bars during Android 10 text input.
+- Show input validation messages immediately, wrap them within the field width, and preserve the Memory Editor popup height.
 
 **Install this update over 0.2.0 without uninstalling; existing app and game data will be retained.**
 
