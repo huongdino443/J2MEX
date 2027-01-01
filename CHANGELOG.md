@@ -6,6 +6,8 @@
 
 - Refine Frosted Glass surfaces and popup layouts.
 - Improve collection cards, task overview, and long-title display.
+- Match the game-data sync picker’s portrait spacing to the Auto Click popup.
+- Center the About popup within the visible area between the Android system bars.
 
 #### Fixes
 

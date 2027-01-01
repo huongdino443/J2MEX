@@ -32,8 +32,10 @@ final class AppPopupViewport {
 
     static int availableHeight(Activity activity, View safeRoot) {
         if (safeRoot != null && safeRoot.getHeight() > 0) {
-            int height = safeRoot.getHeight() - safeRoot.getPaddingTop()
-                    - safeRoot.getPaddingBottom();
+            int[] insets = systemInsets(activity);
+            int topInset = Math.max(safeRoot.getPaddingTop(), insets[0]);
+            int bottomInset = Math.max(safeRoot.getPaddingBottom(), insets[1]);
+            int height = safeRoot.getHeight() - topInset - bottomInset;
             if (height > 0) return height;
         }
         int[] insets = systemInsets(activity);
@@ -81,8 +83,12 @@ final class AppPopupViewport {
             return Math.round((insets[0] - insets[1]) * 0.5f);
         }
         View safeRoot = safeRoot(activity);
-        if (safeRoot != null && safeRoot.getHeight() > 0)
-            return Math.round((safeRoot.getPaddingTop() - safeRoot.getPaddingBottom()) * 0.5f);
+        if (safeRoot != null && safeRoot.getHeight() > 0) {
+            int[] insets = systemInsets(activity);
+            int topInset = Math.max(safeRoot.getPaddingTop(), insets[0]);
+            int bottomInset = Math.max(safeRoot.getPaddingBottom(), insets[1]);
+            return Math.round((topInset - bottomInset) * 0.5f);
+        }
         int[] insets = systemInsets(activity);
         return Math.round((insets[0] - insets[1]) * 0.5f);
     }
